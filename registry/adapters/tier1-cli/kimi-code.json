@@ -1,0 +1,47 @@
+{
+  "id": "kimi-code",
+  "name": "Kimi Code",
+  "vendor": "Moonshot AI",
+  "tier": "tier1-cli",
+  "category": "coding-cli",
+  "description": "月之暗面官方新一代单二进制终端编程代理（取代旧版 kimi-cli），支持多模型协议与 ACP。",
+  "descriptionEn": "Moonshot AI official single-binary terminal coding agent with OpenAI/Anthropic/Gemini providers and ACP.",
+  "homepage": "https://github.com/MoonshotAI/kimi-code",
+  "binary": "kimi",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "github-release",
+    "repo": "MoonshotAI/kimi-code",
+    "command": "npm install -g @moonshot-ai/kimi-code",
+    "mirrorCommand": "npm install -g @moonshot-ai/kimi-code --registry=https://registry.npmmirror.com",
+    "url": "https://github.com/MoonshotAI/kimi-code/releases",
+    "requires": ["git"]
+  },
+  "config": {
+    "format": "toml",
+    "pathTemplate": "~/.config/kimi/config.toml",
+    "protocol": "multi",
+    "appendV1": true,
+    "defaultModel": "kimi-k3",
+    "envKeys": {
+      "baseUrl": "OPENAI_BASE_URL",
+      "apiKey": "OPENAI_API_KEY"
+    }
+  },
+  "session": {
+    "format": "generic-jsonl",
+    "pathTemplate": "~/.config/kimi/sessions",
+    "resumeCommand": "kimi --resume {sessionId}"
+  },
+  "assets": {
+    "skillsDir": "~/.config/kimi/skills",
+    "mcpConfigPath": "~/.config/kimi/mcp.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": "AGENTS.md"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

@@ -1,0 +1,46 @@
+{
+  "id": "minimax-code",
+  "name": "MiniMax Code (mcode)",
+  "vendor": "MiniMax",
+  "tier": "tier1-cli",
+  "category": "coding-cli",
+  "description": "MiniMax 官方自主编程终端工具（mcode），支持长程多步工程执行与子智能体协作。",
+  "descriptionEn": "MiniMax official autonomous coding CLI (mcode) built for long-horizon engineering workflows.",
+  "homepage": "https://agent.minimax.io",
+  "binary": "mcode",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "npm",
+    "packageName": "@minimax-ai/mcode",
+    "command": "npm install -g @minimax-ai/mcode",
+    "mirrorCommand": "npm install -g @minimax-ai/mcode --registry=https://registry.npmmirror.com",
+    "url": "https://agent.minimax.io",
+    "requires": ["node"]
+  },
+  "config": {
+    "format": "json",
+    "pathTemplate": "~/.mcode/settings.json",
+    "protocol": "anthropic",
+    "stripV1": true,
+    "defaultModel": "claude-sonnet-5-5",
+    "envKeys": {
+      "baseUrl": "ANTHROPIC_BASE_URL",
+      "apiKey": "ANTHROPIC_AUTH_TOKEN"
+    }
+  },
+  "session": {
+    "format": "generic-jsonl",
+    "pathTemplate": "~/.mcode/sessions"
+  },
+  "assets": {
+    "skillsDir": "~/.mcode/skills",
+    "mcpConfigPath": "~/.mcode/mcp.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": "AGENTS.md"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

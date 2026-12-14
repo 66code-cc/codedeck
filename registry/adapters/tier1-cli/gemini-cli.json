@@ -1,0 +1,48 @@
+{
+  "id": "gemini-cli",
+  "name": "Gemini CLI",
+  "vendor": "Google",
+  "tier": "tier1-cli",
+  "category": "coding-cli",
+  "description": "Google 开源终端编程智能体，支持超大上下文窗口、搜索增强与 MCP 扩展。",
+  "descriptionEn": "Google open-source terminal agent with large context window, grounding, and MCP support.",
+  "homepage": "https://github.com/google-gemini/gemini-cli",
+  "binary": "gemini",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "npm",
+    "packageName": "@google/gemini-cli",
+    "command": "npm install -g @google/gemini-cli",
+    "mirrorCommand": "npm install -g @google/gemini-cli --registry=https://registry.npmmirror.com",
+    "repo": "google-gemini/gemini-cli",
+    "url": "https://github.com/google-gemini/gemini-cli",
+    "requires": ["node"]
+  },
+  "config": {
+    "format": "json",
+    "pathTemplate": "~/.gemini/settings.json",
+    "protocol": "gemini",
+    "defaultModel": "gemini-4-neon",
+    "envKeys": {
+      "baseUrl": "GOOGLE_GEMINI_BASE_URL",
+      "apiKey": "GEMINI_API_KEY",
+      "model": "GEMINI_MODEL"
+    }
+  },
+  "session": {
+    "format": "gemini-json",
+    "pathTemplate": "~/.gemini/tmp",
+    "resumeCommand": "gemini --resume {sessionId}"
+  },
+  "assets": {
+    "skillsDir": "~/.gemini/skills",
+    "mcpConfigPath": "~/.gemini/settings.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": "GEMINI.md"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

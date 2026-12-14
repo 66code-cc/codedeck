@@ -1,0 +1,691 @@
+import React, { useEffect, useState } from 'react'
+import {
+  FolderPlus,
+  GitBranch,
+  Play,
+  Plus,
+  X,
+  FileDiff,
+  ExternalLink,
+  RefreshCw,
+  Trash2,
+  Terminal,
+  Copy,
+  Bell,
+} from 'lucide-react'
+import { ipc } from '@/lib/ipc'
+import { TerminalPane } from '@/components/TerminalPane'
+import type {
+  DetectedAgentStatus,
+  GitDiffFile,
+  ProviderConfig,
+  PtySessionInfo,
+  WorkspaceProject,
+  WorktreeInfo,
+} from '@codedeck/shared/types'
+
+interface WorkspacePageProps {
+  agents: DetectedAgentStatus[]
+  providers: ProviderConfig[]
+  pendingHandoff: { agentId: string; projectPath: string; prompt: string } | null
+  onConsumeHandoff: () => void
+  onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
+}
+
+export const WorkspacePage: React.FC<WorkspacePageProps> = ({
+  agents,
+  providers,
+  pendingHandoff,
+  onConsumeHandoff,
+  onToast,
+}) => {
+  const [projects, setProjects] = useState<WorkspaceProject[]>([])
+  const [selectedProject, setSelectedProject] = useState<WorkspaceProject | null>(null)
+  const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([])
+  const [selectedWorktree, setSelectedWorktree] = useState<WorktreeInfo | null>(null)
+  const [sessions, setSessions] = useState<PtySessionInfo[]>([])
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [diffOpen, setDiffOpen] = useState(true)
+  const [diffFiles, setDiffFiles] = useState<GitDiffFile[]>([])
+  const [selectedDiffFile, setSelectedDiffFile] = useState<GitDiffFile | null>(null)
+
+  // New session / worktree modal state
+  const [newModalOpen, setNewModalOpen] = useState(false)
+  const [newBranch, setNewBranch] = useState('')
+  const [createNewWt, setCreateNewWt] = useState(false)
+  const [launchAgentId, setLaunchAgentId] = useState('claude-code')
+  const [launchProviderId, setLaunchProviderId] = useState('66code-official')
+  const [launchModel, setLaunchModel] = useState('claude-sonnet-5-5')
+  const [useProxy, setUseProxy] = useState(true)
+  const [routingOn, setRoutingOn] = useState(true)
+  const [launching, setLaunching] = useState(false)
+
+  const cliAgents = agents.filter((a) => a.adapter.supportsEmbeddedPty)
+
+  const loadProjects = async () => {
+    const list = await ipc.listWorkspaces()
+    setProjects(list)
+    if (list.length > 0 && !selectedProject) {
+      setSelectedProject(list[0])
+    }
+  }
+
+  const loadWorktreesAndDiff = async (proj: WorkspaceProject) => {
+    try {
+      const wts = await ipc.listWorktrees(proj.rootPath)
+      setWorktrees(wts)
+      const active = wts[0] || null
+      setSelectedWorktree(active)
+      if (active) {
+        const diffs = await ipc.getWorktreeDiff(active.path)
+        setDiffFiles(diffs)
+        setSelectedDiffFile(diffs[0] || null)
+      }
+    } catch {
+      const fallback: WorktreeInfo = {
+        path: proj.rootPath,
+        branch: proj.defaultBranch || 'main',
+        head: 'working',
+        isMain: true,
+        dirtyCount: 0,
+      }
+      setWorktrees([fallback])
+      setSelectedWorktree(fallback)
+      setDiffFiles([])
+      setSelectedDiffFile(null)
+    }
+  }
+
+  useEffect(() => {
+    void loadProjects()
+    void ipc.listPtySessions().then((list) => {
+      if (list.length > 0) {
+        setSessions(list)
+        setActiveSessionId(list[0].id)
+      }
+    })
+  }, [])
+
+  useEffect(() => {
+    if (selectedProject) {
+      void loadWorktreesAndDiff(selectedProject)
+    }
+  }, [selectedProject])
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null
+    void ipc
+      .listenEvent<{ sessionId: string; status: PtySessionInfo['status'] }>('pty:status', (ev) => {
+        setSessions((prev) =>
+          prev.map((s) => (s.id === ev.sessionId ? { ...s, status: ev.status } : s)),
+        )
+        if (ev.status === 'needs-approval') {
+          onToast('有终端 Agent 正在等待你的交互确认', 'info')
+        }
+      })
+      .then((fn) => {
+        unlisten = fn
+      })
+    return () => {
+      if (unlisten) unlisten()
+    }
+  }, [onToast])
+
+  // Auto-open terminal session when coming from Cross-Agent Handoff
+  useEffect(() => {
+    if (!pendingHandoff) return
+    const run = async () => {
+      try {
+        const info = await ipc.spawnPtySession({
+          title: `接力 · ${pendingHandoff.agentId}`,
+          agentId: pendingHandoff.agentId,
+          projectPath: pendingHandoff.projectPath,
+          worktreePath: pendingHandoff.projectPath,
+          branch: 'handoff',
+          providerId: providers[0]?.id || '66code-official',
+          model: undefined,
+          useLocalProxy: true,
+          routingEnabled: true,
+          cols: 110,
+          rows: 30,
+        })
+        setSessions((prev) => [info, ...prev])
+        setActiveSessionId(info.id)
+        try {
+          await navigator.clipboard.writeText(pendingHandoff.prompt)
+        } catch {
+          // ignore
+        }
+        onToast(`已在 ${pendingHandoff.agentId} 拉起新终端，交接上下文已复制到剪贴板`, 'success')
+      } catch (err) {
+        onToast(String(err), 'error')
+      } finally {
+        onConsumeHandoff()
+      }
+    }
+    void run()
+  }, [pendingHandoff, providers, onConsumeHandoff, onToast])
+
+  const handleAddProject = async () => {
+    const folder = await ipc.pickFolder()
+    if (!folder) return
+    const name = folder.split(/[\\/]/).filter(Boolean).pop() || 'Project'
+    const ws = await ipc.addWorkspace(name, folder)
+    setProjects((prev) => [ws, ...prev.filter((p) => p.id !== ws.id)])
+    setSelectedProject(ws)
+    onToast(`已添加工作区 ${name}`, 'success')
+  }
+
+  const handleRefreshDiff = async () => {
+    const target = activeSession?.worktreePath || selectedWorktree?.path
+    if (!target) return
+    try {
+      const diffs = await ipc.getWorktreeDiff(target)
+      setDiffFiles(diffs)
+      setSelectedDiffFile(diffs[0] || null)
+    } catch {
+      setDiffFiles([])
+    }
+  }
+
+  const handleLaunchSession = async () => {
+    if (!selectedProject) {
+      onToast('请先添加一个本地项目目录', 'error')
+      return
+    }
+    setLaunching(true)
+    try {
+      let targetWt = selectedWorktree?.path || selectedProject.rootPath
+      let branch = selectedWorktree?.branch || selectedProject.defaultBranch || 'main'
+
+      if (createNewWt && newBranch.trim()) {
+        const wt = await ipc.createWorktree(selectedProject.rootPath, newBranch.trim())
+        targetWt = wt.path
+        branch = wt.branch
+        setWorktrees((prev) => [...prev, wt])
+        setSelectedWorktree(wt)
+      }
+
+      const info = await ipc.spawnPtySession({
+        title: `${launchAgentId} · ${branch}`,
+        agentId: launchAgentId,
+        projectPath: selectedProject.rootPath,
+        worktreePath: targetWt,
+        branch,
+        providerId: launchProviderId,
+        model: launchModel.trim() || undefined,
+        useLocalProxy: useProxy,
+        routingEnabled: routingOn,
+        cols: 112,
+        rows: 32,
+      })
+
+      setSessions((prev) => [info, ...prev])
+      setActiveSessionId(info.id)
+      setNewModalOpen(false)
+      setNewBranch('')
+      setCreateNewWt(false)
+      onToast(`已启动 ${launchAgentId}（${useProxy ? '进程级 127.0.0.1 智能代理' : 'Direct 直连'}）`, 'success')
+    } catch (err) {
+      onToast(String(err), 'error')
+    } finally {
+      setLaunching(false)
+    }
+  }
+
+  const handleCloseSession = async (id: string) => {
+    await ipc.closePtySession(id)
+    setSessions((prev) => {
+      const next = prev.filter((s) => s.id !== id)
+      if (activeSessionId === id) {
+        setActiveSessionId(next[0]?.id || null)
+      }
+      return next
+    })
+  }
+
+  const activeSession = sessions.find((s) => s.id === activeSessionId) || null
+
+  return (
+    <div className="h-full flex overflow-hidden">
+      {/* Left Project & Worktree Tree */}
+      <div
+        className="w-[248px] shrink-0 h-full flex flex-col"
+        style={{ background: 'var(--bg-1)', borderRight: '1px solid var(--border-subtle)' }}
+      >
+        <div
+          className="px-3.5 h-12 flex items-center justify-between"
+          style={{ borderBottom: '1px solid var(--border-subtle)' }}
+        >
+          <span className="text-[13px] font-semibold text-fg">项目与 Worktree</span>
+          <button onClick={handleAddProject} className="btn-ghost !h-7 !px-2 text-[12px]" title="添加项目">
+            <FolderPlus size={14} />
+            <span>添加</span>
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3">
+          {projects.map((proj) => {
+            const isSel = selectedProject?.id === proj.id
+            return (
+              <div key={proj.id} className="flex flex-col gap-1">
+                <div
+                  onClick={() => setSelectedProject(proj)}
+                  className="flex items-center justify-between px-2.5 py-2 rounded-[8px] cursor-pointer transition-colors"
+                  style={{
+                    background: isSel ? 'var(--bg-3)' : 'transparent',
+                    color: isSel ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <div className="truncate">
+                    <div className="text-[13px] font-medium truncate">{proj.name}</div>
+                    <div className="font-mono text-[11px] text-fg-tertiary truncate">{proj.rootPath}</div>
+                  </div>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void ipc.removeWorkspace(proj.id).then(loadProjects)
+                    }}
+                    className="btn-ghost !h-6 !w-6 !p-0 opacity-60 hover:opacity-100"
+                    title="移除"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+
+                {isSel && (
+                  <div className="pl-2.5 flex flex-col gap-1">
+                    {worktrees.map((wt) => {
+                      const wtSel = selectedWorktree?.path === wt.path
+                      return (
+                        <button
+                          key={wt.path}
+                          onClick={() => {
+                            setSelectedWorktree(wt)
+                            void ipc.getWorktreeDiff(wt.path).then((d) => {
+                              setDiffFiles(d)
+                              setSelectedDiffFile(d[0] || null)
+                            })
+                          }}
+                          className="w-full flex items-center justify-between px-2.5 h-8 rounded-[7px] text-[12px] cursor-pointer text-left transition-colors"
+                          style={{
+                            background: wtSel ? 'var(--select-bg)' : 'transparent',
+                            color: wtSel ? 'var(--accent-text)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          <span className="flex items-center gap-1.5 truncate">
+                            <GitBranch size={12} />
+                            <span className="font-mono truncate">{wt.branch}</span>
+                          </span>
+                          {wt.dirtyCount > 0 && (
+                            <span
+                              className="num font-mono text-[11px] px-1.5 rounded-full"
+                              style={{ background: 'var(--warning-soft)', color: 'var(--warning-text)' }}
+                            >
+                              {wt.dirtyCount}
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+
+          {projects.length === 0 && (
+            <div className="p-4 text-center text-[12px] text-fg-tertiary">
+              点击右上角添加本地 Git 仓库，即可创建隔离 Worktree 并行启动多个 Agent。
+            </div>
+          )}
+        </div>
+
+        <div className="p-2.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+          <button onClick={() => setNewModalOpen(true)} className="btn-primary w-full">
+            <Plus size={14} />
+            <span>新建 Agent 终端</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Center Multi-Terminal PTY Area */}
+      <div className="flex-1 min-w-0 h-full flex flex-col bg-surface-0">
+        {/* Session Tabs + Action Toolbar */}
+        <div
+          className="h-12 px-3 flex items-center justify-between gap-2 shrink-0"
+          style={{ background: 'var(--bg-1)', borderBottom: '1px solid var(--border-subtle)' }}
+        >
+          <div className="flex items-center gap-1.5 overflow-x-auto flex-1">
+            {sessions.map((s) => {
+              const active = s.id === activeSessionId
+              return (
+                <div
+                  key={s.id}
+                  onClick={() => setActiveSessionId(s.id)}
+                  className="flex items-center gap-2 h-8 px-2.5 rounded-[7px] text-[12px] cursor-pointer shrink-0 transition-colors"
+                  style={{
+                    background: active ? 'var(--bg-3)' : 'transparent',
+                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    border: active ? '1px solid var(--border-default)' : '1px solid transparent',
+                  }}
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full"
+                    style={{
+                      background:
+                        s.status === 'needs-approval'
+                          ? 'var(--probe-warn)'
+                          : s.status === 'exited'
+                            ? 'var(--text-tertiary)'
+                            : 'var(--probe-ok)',
+                    }}
+                  />
+                  <span className="font-medium truncate max-w-[140px]">{s.title}</span>
+                  {s.status === 'needs-approval' && <Bell size={11} style={{ color: 'var(--warning-text)' }} />}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void handleCloseSession(s.id)
+                    }}
+                    className="hover:text-fg opacity-60 hover:opacity-100 cursor-pointer"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              )
+            })}
+            <button onClick={() => setNewModalOpen(true)} className="btn-ghost !h-8 !px-2 text-[12px]">
+              <Plus size={14} />
+              <span>启动</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {selectedWorktree && (
+              <>
+                <button
+                  onClick={() => void ipc.openExternalTool('vscode', activeSession?.worktreePath || selectedWorktree.path)}
+                  className="btn-ghost !h-8 text-[12px]"
+                  title="在 VS Code 中打开当前 Worktree"
+                >
+                  <ExternalLink size={13} />
+                  <span>VS Code</span>
+                </button>
+                <button
+                  onClick={() => void ipc.openExternalTool('terminal', activeSession?.worktreePath || selectedWorktree.path)}
+                  className="btn-ghost !h-8 text-[12px]"
+                  title="在外部系统终端打开"
+                >
+                  <Terminal size={13} />
+                  <span>外部终端</span>
+                </button>
+              </>
+            )}
+            <button
+              onClick={() => setDiffOpen((v) => !v)}
+              className="btn-secondary !h-8 text-[12px]"
+              style={diffOpen ? { borderColor: 'var(--accent-border)', color: 'var(--accent-text)' } : undefined}
+            >
+              <FileDiff size={13} />
+              <span className="num">Diff ({diffFiles.length})</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Embedded PTY Terminal Viewport */}
+        <div className="flex-1 min-h-0 relative" style={{ background: 'var(--code-bg)' }}>
+          {sessions.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center p-8 text-center">
+              <div
+                className="w-12 h-12 rounded-[12px] flex items-center justify-center mb-4"
+                style={{ background: 'var(--bg-2)', border: '1px solid var(--border-default)' }}
+              >
+                <Terminal size={22} style={{ color: 'var(--brand)' }} />
+              </div>
+              <h2 className="text-[16px] font-semibold text-fg mb-1.5">多 Agent 并行 Worktree 终端</h2>
+              <p className="text-[13px] text-fg-secondary max-w-md mb-5">
+                每个终端按进程隔离注入 66code / BYOK Key 与本地 127.0.0.1 智能省钱代理，支持自动创建独立 Git Worktree，绝不污染全局环境。
+              </p>
+              <div className="flex items-center gap-2.5">
+                <button onClick={() => setNewModalOpen(true)} className="btn-primary">
+                  <Play size={14} />
+                  <span>一键启动 Agent 终端</span>
+                </button>
+                <button onClick={handleAddProject} className="btn-secondary">
+                  <FolderPlus size={14} />
+                  <span>选择本地项目</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            sessions.map((s) => (
+              <TerminalPane
+                key={s.id}
+                sessionId={s.id}
+                agentId={s.agentId}
+                worktreePath={s.worktreePath}
+                branch={s.branch}
+                model={s.model}
+                active={s.id === activeSessionId}
+              />
+            ))
+          )}
+        </div>
+      </div>
+
+      {/* Right Collapsible Git Diff Review Drawer */}
+      {diffOpen && (
+        <div
+          className="w-[340px] shrink-0 h-full flex flex-col"
+          style={{ background: 'var(--bg-1)', borderLeft: '1px solid var(--border-subtle)' }}
+        >
+          <div
+            className="px-3.5 h-12 flex items-center justify-between"
+            style={{ borderBottom: '1px solid var(--border-subtle)' }}
+          >
+            <span className="text-[13px] font-semibold text-fg flex items-center gap-1.5">
+              <FileDiff size={14} />
+              变更审查
+            </span>
+            <button onClick={handleRefreshDiff} className="btn-ghost !h-7 !px-2 text-[12px]">
+              <RefreshCw size={12} />
+              <span>刷新</span>
+            </button>
+          </div>
+
+          <div className="p-2.5 flex flex-col gap-1 max-h-[210px] overflow-y-auto" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+            {diffFiles.map((f) => {
+              const sel = selectedDiffFile?.path === f.path
+              return (
+                <button
+                  key={f.path}
+                  onClick={() => setSelectedDiffFile(f)}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[7px] text-[12px] cursor-pointer text-left"
+                  style={{
+                    background: sel ? 'var(--select-bg)' : 'transparent',
+                    color: sel ? 'var(--accent-text)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <span className="font-mono truncate mr-2">
+                    <span className="mr-1.5 font-semibold">{f.status}</span>
+                    {f.path}
+                  </span>
+                  <span className="num font-mono text-[11px] shrink-0">
+                    <span style={{ color: 'var(--success-text)' }}>+{f.additions}</span>{' '}
+                    <span style={{ color: 'var(--danger-text)' }}>-{f.deletions}</span>
+                  </span>
+                </button>
+              )
+            })}
+            {diffFiles.length === 0 && (
+              <div className="py-6 text-center text-[12px] text-fg-tertiary">当前工作区干净，无未提交改动</div>
+            )}
+          </div>
+
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {selectedDiffFile ? (
+              <>
+                <div className="px-3 py-2 flex items-center justify-between bg-surface-2">
+                  <span className="font-mono text-[11px] text-fg-secondary truncate">
+                    {selectedDiffFile.path}
+                  </span>
+                  {activeSession && (
+                    <button
+                      onClick={() => {
+                        void ipc.writePtyInput(
+                          activeSession.id,
+                          `请审查文件 ${selectedDiffFile.path} 的最新变更。\r`,
+                        )
+                        onToast('已将该文件路径发送到当前终端', 'info')
+                      }}
+                      className="btn-ghost !h-6 !px-2 text-[11px]"
+                    >
+                      <Copy size={11} />
+                      <span>送入终端</span>
+                    </button>
+                  )}
+                </div>
+                <pre
+                  className="flex-1 overflow-auto p-3 m-0 font-mono text-[11.5px] leading-[18px]"
+                  style={{ background: 'var(--code-bg)', color: 'var(--code-text)' }}
+                >
+                  {selectedDiffFile.patch.split('\n').map((line, i) => {
+                    const color = line.startsWith('+')
+                      ? 'var(--success-text)'
+                      : line.startsWith('-')
+                        ? 'var(--danger-text)'
+                        : line.startsWith('@@')
+                          ? 'var(--accent-text)'
+                          : 'var(--code-text)'
+                    return (
+                      <div key={i} style={{ color }}>
+                        {line || ' '}
+                      </div>
+                    )
+                  })}
+                </pre>
+              </>
+            ) : (
+              <div className="flex-1 flex items-center justify-center text-[12px] text-fg-tertiary p-4 text-center">
+                点击上方变更文件查看统一 Diff 补丁
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* New Agent Session Modal */}
+      {newModalOpen && (
+        <div className="modal-backdrop" onClick={() => setNewModalOpen(false)}>
+          <div className="modal-panel p-5" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-[15px] font-semibold text-fg">新建并行 Agent 终端</h3>
+              <button onClick={() => setNewModalOpen(false)} className="btn-ghost !h-7 !w-7 !p-0">
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-3.5">
+              <div>
+                <label className="block text-[12px] text-fg-secondary mb-1.5">选择终端 CLI Agent</label>
+                <select
+                  value={launchAgentId}
+                  onChange={(e) => {
+                    setLaunchAgentId(e.target.value)
+                    const found = cliAgents.find((a) => a.adapter.id === e.target.value)
+                    if (found?.adapter.config.defaultModel) {
+                      setLaunchModel(found.adapter.config.defaultModel)
+                    }
+                  }}
+                  className="input-field"
+                >
+                  {cliAgents.map((a) => (
+                    <option key={a.adapter.id} value={a.adapter.id}>
+                      {a.adapter.name} ({a.adapter.vendor}) {a.installed ? '· 已安装' : '· 未安装'}
+                    </option>
+                  ))}
+                  <option value="shell">纯系统终端（带环境变量注入）</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[12px] text-fg-secondary mb-1.5">上游供应商 / Key</label>
+                  <select
+                    value={launchProviderId}
+                    onChange={(e) => setLaunchProviderId(e.target.value)}
+                    className="input-field"
+                  >
+                    {providers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[12px] text-fg-secondary mb-1.5">默认模型 ID</label>
+                  <input
+                    value={launchModel}
+                    onChange={(e) => setLaunchModel(e.target.value)}
+                    placeholder="如 claude-sonnet-5-5 / gpt-6.1-sol"
+                    className="input-field font-mono"
+                  />
+                </div>
+              </div>
+
+              <div
+                className="p-3 rounded-[10px] flex flex-col gap-2.5"
+                style={{ background: 'var(--bg-2)', border: '1px solid var(--border-default)' }}
+              >
+                <label className="flex items-center justify-between text-[13px] cursor-pointer">
+                  <span>为此任务新建独立 Git Worktree 分支（防多 Agent 改冲突）</span>
+                  <input
+                    type="checkbox"
+                    checked={createNewWt}
+                    onChange={(e) => setCreateNewWt(e.target.checked)}
+                  />
+                </label>
+                {createNewWt && (
+                  <input
+                    value={newBranch}
+                    onChange={(e) => setNewBranch(e.target.value)}
+                    placeholder="新分支名，如 feat/auth-refresh"
+                    className="input-field font-mono"
+                  />
+                )}
+              </div>
+
+              <div
+                className="p-3 rounded-[10px] flex flex-col gap-2"
+                style={{ background: 'var(--bg-2)', border: '1px solid var(--border-default)' }}
+              >
+                <label className="flex items-center justify-between text-[13px] cursor-pointer">
+                  <span>进程级走本地 127.0.0.1 智能代理（零污染全局配置）</span>
+                  <input type="checkbox" checked={useProxy} onChange={(e) => setUseProxy(e.target.checked)} />
+                </label>
+                {useProxy && (
+                  <label className="flex items-center justify-between text-[12px] text-fg-secondary cursor-pointer">
+                    <span>启用「主力 + 轻享」意图省钱分流与 404 兜底</span>
+                    <input type="checkbox" checked={routingOn} onChange={(e) => setRoutingOn(e.target.checked)} />
+                  </label>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 mt-5">
+              <button onClick={() => setNewModalOpen(false)} className="btn-secondary">
+                取消
+              </button>
+              <button onClick={handleLaunchSession} disabled={launching} className="btn-primary">
+                <Play size={14} />
+                <span>{launching ? '启动中...' : '立即启动'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

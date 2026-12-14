@@ -1,0 +1,45 @@
+name: CodeDeck CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile || pnpm install
+      - run: pnpm validate:adapters
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm --filter @codedeck/desktop build
+
+  rust-check-and-test:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux Tauri system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Prepare empty frontendDist for cargo test
+        shell: bash
+        run: |
+          mkdir -p apps/desktop/dist
+          echo "<!doctype html><html><body></body></html>" > apps/desktop/dist/index.html
+      - name: Run Rust unit & integration tests
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml

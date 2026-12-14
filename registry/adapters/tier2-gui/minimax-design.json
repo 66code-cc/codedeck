@@ -1,0 +1,44 @@
+{
+  "id": "minimax-design",
+  "name": "MiniMax Design / Desktop",
+  "vendor": "MiniMax",
+  "tier": "tier2-gui",
+  "category": "design-agent",
+  "description": "MiniMax 官方多模态设计与工程桌面端（支持 UI/3D/WebGL 原型与 Agent Team 编排），一键直达官方安装包。",
+  "descriptionEn": "MiniMax official multimodal design & engineering desktop studio with Agent Team workflows.",
+  "homepage": "https://agent.minimax.io",
+  "detectPaths": {
+    "windows": [
+      "%LOCALAPPDATA%\\Programs\\MiniMax\\MiniMax.exe",
+      "%LOCALAPPDATA%\\Programs\\MiniMax Agent\\MiniMax Agent.exe"
+    ],
+    "macos": ["/Applications/MiniMax.app", "/Applications/MiniMax Agent.app"],
+    "linux": ["/usr/bin/minimax-agent"]
+  },
+  "install": {
+    "kind": "official-url",
+    "url": "https://agent.minimax.io",
+    "windowsUrl": "https://agent.minimax.io",
+    "macosUrl": "https://agent.minimax.io",
+    "notes": "Official MiniMax Desktop / Design studio installer."
+  },
+  "config": {
+    "format": "none",
+    "pathTemplate": "~/.minimax/config.json",
+    "protocol": "anthropic"
+  },
+  "session": {
+    "format": "none",
+    "pathTemplate": ""
+  },
+  "assets": {
+    "skillsDir": "~/.minimax/skills",
+    "mcpConfigPath": "~/.minimax/mcp.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": "AGENTS.md"
+  },
+  "supportsEmbeddedPty": false,
+  "supportsWorktree": false,
+  "supportsCustomBaseUrl": false,
+  "builtin": true
+}

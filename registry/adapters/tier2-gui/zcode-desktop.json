@@ -1,0 +1,41 @@
+{
+  "id": "zcode-desktop",
+  "name": "ZCode Desktop",
+  "vendor": "Z.ai / Zhipu",
+  "tier": "tier2-gui",
+  "category": "ide-gui",
+  "description": "Z.ai 开源桌面代理工作区，支持直接写入 ~/.zcode/v2/config.json 接入 66code 与外部一键启动。",
+  "descriptionEn": "Z.ai open-source desktop coding workspace supporting direct config injection into ~/.zcode/v2/config.json.",
+  "homepage": "https://github.com/zai-org/ZCode",
+  "detectPaths": {
+    "windows": ["%LOCALAPPDATA%\\Programs\\ZCode\\ZCode.exe"],
+    "macos": ["/Applications/ZCode.app"],
+    "linux": ["/usr/bin/zcode-desktop"]
+  },
+  "install": {
+    "kind": "github-release",
+    "repo": "zai-org/ZCode",
+    "url": "https://github.com/zai-org/ZCode/releases"
+  },
+  "config": {
+    "format": "json",
+    "pathTemplate": "~/.zcode/v2/config.json",
+    "protocol": "openai-chat",
+    "appendV1": true,
+    "defaultModel": "glm-5.3"
+  },
+  "session": {
+    "format": "none",
+    "pathTemplate": ""
+  },
+  "assets": {
+    "skillsDir": "~/.zcode/v2/skills",
+    "mcpConfigPath": "~/.zcode/v2/mcp.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": "AGENTS.md"
+  },
+  "supportsEmbeddedPty": false,
+  "supportsWorktree": false,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

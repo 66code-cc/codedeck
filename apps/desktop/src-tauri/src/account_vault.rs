@@ -1,0 +1,542 @@
+use crate::db::{Database, ProviderRow};
+use chrono::Utc;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+pub const CODEDECK_UA: &str = "CodeDeck/1.0.0 (Desktop; MIT; +https://github.com/66code-cc/codedeck)";
+pub const DEFAULT_66CODE_API: &str = "https://api.66code.cc";
+pub const DEFAULT_66CODE_WEB: &str = "https://www.66code.cc";
+const KEYRING_SERVICE: &str = "cc.66code.codedeck";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthStateView {
+    pub logged_in: bool,
+    pub user: Option<Value>,
+    pub api_base: String,
+    pub web_base: String,
+    pub selected_key_id: Option<i64>,
+}
+
+pub struct AccountVault {
+    pub http: Client,
+    fallback_secrets: Mutex<HashMap<String, String>>,
+    fallback_path: PathBuf,
+}
+
+impl AccountVault {
+    pub fn new() -> Result<Self, String> {
+        let http = Client::builder()
+            .user_agent(CODEDECK_UA)
+            .timeout(std::time::Duration::from_secs(90))
+            .build()
+            .map_err(|e| format!("init http client: {e}"))?;
+
+        let base_dir = dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".codedeck");
+        let _ = std::fs::create_dir_all(&base_dir);
+        let fallback_path = base_dir.join(".secrets.json");
+        let loaded = std::fs::read_to_string(&fallback_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
+            .unwrap_or_default();
+
+        Ok(Self {
+            http,
+            fallback_secrets: Mutex::new(loaded),
+            fallback_path,
+        })
+    }
+
+    pub fn store_secret(&self, key: &str, value: &str) -> Result<(), String> {
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
+            if entry.set_password(value).is_ok() {
+                return Ok(());
+            }
+        }
+        // Fallback store if OS keychain is unavailable (e.g. headless CI)
+        let mut map = self
+            .fallback_secrets
+            .lock()
+            .map_err(|_| "secret lock poisoned".to_string())?;
+        map.insert(key.to_string(), value.to_string());
+        if let Ok(json) = serde_json::to_string(&*map) {
+            let _ = std::fs::write(&self.fallback_path, json);
+        }
+        Ok(())
+    }
+
+    pub fn read_secret(&self, key: &str) -> Option<String> {
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
+            if let Ok(pw) = entry.get_password() {
+                if !pw.is_empty() {
+                    return Some(pw);
+                }
+            }
+        }
+        self.fallback_secrets
+            .lock()
+            .ok()
+            .and_then(|m| m.get(key).cloned())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn delete_secret(&self, key: &str) {
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
+            let _ = entry.delete_credential();
+        }
+        if let Ok(mut map) = self.fallback_secrets.lock() {
+            map.remove(key);
+            if let Ok(json) = serde_json::to_string(&*map) {
+                let _ = std::fs::write(&self.fallback_path, json);
+            }
+        }
+    }
+
+    pub fn api_base(&self, db: &Database) -> String {
+        db.get_setting("sixsixcode_api_base")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_66CODE_API.to_string())
+            .trim_end_matches('/')
+            .to_string()
+    }
+
+    pub fn web_base(&self, db: &Database) -> String {
+        db.get_setting("sixsixcode_web_base")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_66CODE_WEB.to_string())
+            .trim_end_matches('/')
+            .to_string()
+    }
+
+    pub fn get_access_token(&self) -> Option<String> {
+        self.read_secret("66code:access_token")
+    }
+
+    pub fn save_tokens(&self, access_token: &str, refresh_token: Option<&str>) -> Result<(), String> {
+        self.store_secret("66code:access_token", access_token)?;
+        if let Some(rt) = refresh_token {
+            if !rt.is_empty() {
+                self.store_secret("66code:refresh_token", rt)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clear_tokens(&self) {
+        self.delete_secret("66code:access_token");
+        self.delete_secret("66code:refresh_token");
+    }
+
+    pub async fn api_request(
+        &self,
+        db: &Database,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+        require_auth: bool,
+    ) -> Result<Value, String> {
+        let base = self.api_base(db);
+        let url = format!("{base}/api/v1{path}");
+        let mut req = self.http.request(method.clone(), &url);
+        req = req.header("User-Agent", CODEDECK_UA);
+        req = req.header("Accept", "application/json");
+
+        if require_auth {
+            let token = self
+                .get_access_token()
+                .ok_or_else(|| "未登录 66code 账号，请先登录".to_string())?;
+            req = req.bearer_auth(token);
+        }
+        if let Some(b) = body.clone() {
+            req = req.json(&b);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("请求 66code 失败 ({path}): {e}"))?;
+        let status = resp.status();
+
+        // Single retry with refresh token on 401
+        if status.as_u16() == 401 && require_auth {
+            if self.try_refresh_token(db).await.is_ok() {
+                let mut retry = self.http.request(method, &url);
+                retry = retry.header("User-Agent", CODEDECK_UA);
+                retry = retry.header("Accept", "application/json");
+                if let Some(tok) = self.get_access_token() {
+                    retry = retry.bearer_auth(tok);
+                }
+                if let Some(b) = body {
+                    retry = retry.json(&b);
+                }
+                let r2 = retry
+                    .send()
+                    .await
+                    .map_err(|e| format!("刷新令牌后重试失败: {e}"))?;
+                return parse_sub2api_envelope(r2).await;
+            }
+        }
+
+        parse_sub2api_envelope_from_response(status, resp).await
+    }
+
+    pub async fn try_refresh_token(&self, db: &Database) -> Result<(), String> {
+        let rt = self
+            .read_secret("66code:refresh_token")
+            .ok_or_else(|| "缺少 refresh_token".to_string())?;
+        let base = self.api_base(db);
+        let resp = self
+            .http
+            .post(format!("{base}/api/v1/auth/refresh"))
+            .header("User-Agent", CODEDECK_UA)
+            .json(&json!({ "refresh_token": rt }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let data = parse_sub2api_envelope(resp).await?;
+        let new_at = data
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "刷新响应缺少 access_token".to_string())?;
+        let new_rt = data.get("refresh_token").and_then(|v| v.as_str());
+        self.save_tokens(new_at, new_rt)
+    }
+
+    pub async fn login(&self, db: &Database, email: &str, password: &str) -> Result<Value, String> {
+        let data = self
+            .api_request(
+                db,
+                reqwest::Method::POST,
+                "/auth/login",
+                Some(json!({ "email": email, "password": password })),
+                false,
+            )
+            .await?;
+
+        if data.get("requires_2fa").and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(data);
+        }
+
+        if let Some(at) = data.get("access_token").and_then(|v| v.as_str()) {
+            let rt = data.get("refresh_token").and_then(|v| v.as_str());
+            self.save_tokens(at, rt)?;
+        }
+        Ok(data)
+    }
+
+    pub async fn login_2fa(&self, db: &Database, temp_token: &str, totp_code: &str) -> Result<Value, String> {
+        let data = self
+            .api_request(
+                db,
+                reqwest::Method::POST,
+                "/auth/login/2fa",
+                Some(json!({ "temp_token": temp_token, "totp_code": totp_code })),
+                false,
+            )
+            .await?;
+        if let Some(at) = data.get("access_token").and_then(|v| v.as_str()) {
+            let rt = data.get("refresh_token").and_then(|v| v.as_str());
+            self.save_tokens(at, rt)?;
+        }
+        Ok(data)
+    }
+
+    /// Starts a temporary localhost loopback OAuth receiver and returns the authorize URL
+    /// to open in the system browser. Works with the minimal sub2api desktop OAuth patch.
+    pub async fn start_desktop_oauth(
+        self: &Arc<Self>,
+        db: Arc<Database>,
+        provider: &str,
+    ) -> Result<String, String> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("bind oauth loopback: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("loopback addr: {e}"))?
+            .port();
+
+        let callback_url = format!("http://127.0.0.1:{port}/oauth/callback");
+        // Use web_base (https://www.66code.cc) so OAuth state/redirect cookies share the exact callback host.
+        let base = self.web_base(&db);
+        let authorize_url = format!(
+            "{base}/api/v1/auth/oauth/{provider}/start?redirect={}",
+            urlencoding::encode(&callback_url)
+        );
+
+        let vault = Arc::clone(self);
+        tokio::spawn(async move {
+            let accept_res = tokio::time::timeout(
+                std::time::Duration::from_secs(300),
+                listener.accept(),
+            )
+            .await;
+
+            if let Ok(Ok((mut stream, _))) = accept_res {
+                let mut buf = vec![0u8; 8192];
+                if let Ok(n) = stream.read(&mut buf).await {
+                    let req_str = String::from_utf8_lossy(&buf[..n]);
+                    if let Some(first_line) = req_str.lines().next() {
+                        if let Some(raw_path) = first_line.split_whitespace().nth(1) {
+                            let full_url = format!("http://127.0.0.1:{port}{raw_path}");
+                            if let Ok(parsed) = url::Url::parse(&full_url) {
+                                let mut access_token = None;
+                                let mut refresh_token = None;
+                                let mut desktop_code = None;
+                                for (k, v) in parsed.query_pairs() {
+                                    match k.as_ref() {
+                                        "access_token" => access_token = Some(v.to_string()),
+                                        "refresh_token" => refresh_token = Some(v.to_string()),
+                                        "desktop_code" => desktop_code = Some(v.to_string()),
+                                        _ => {}
+                                    }
+                                }
+
+                                let ok = if let Some(code) = desktop_code {
+                                    // Exchange one-time desktop_code for tokens (no token in URL!)
+                                    vault
+                                        .api_request(
+                                            &db,
+                                            reqwest::Method::POST,
+                                            "/auth/oauth/desktop/exchange",
+                                            Some(json!({ "code": code })),
+                                            false,
+                                        )
+                                        .await
+                                        .ok()
+                                        .and_then(|d| {
+                                            let at = d.get("access_token")?.as_str()?.to_string();
+                                            let rt = d.get("refresh_token").and_then(|v| v.as_str()).map(str::to_string);
+                                            vault.save_tokens(&at, rt.as_deref()).ok()
+                                        })
+                                        .is_some()
+                                } else if let Some(at) = access_token {
+                                    vault.save_tokens(&at, refresh_token.as_deref()).is_ok()
+                                } else {
+                                    false
+                                };
+
+                                let body = if ok {
+                                    "<!doctype html><html><body style='background:#0d0d0f;color:#ededee;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div style='text-align:center'><h2>CodeDeck 登录成功</h2><p style='color:#a3a3a8'>现在可以关闭此标签页并返回 CodeDeck。</p></div></body></html>"
+                                } else {
+                                    "<!doctype html><html><body style='background:#0d0d0f;color:#ff7a7e;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div style='text-align:center'><h2>登录未完成</h2><p style='color:#a3a3a8'>请返回 CodeDeck 重试或改用邮箱密码登录。</p></div></body></html>"
+                                };
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                                let _ = stream.write_all(resp.as_bytes()).await;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(authorize_url)
+    }
+
+    pub fn save_byok_provider(
+        &self,
+        db: &Database,
+        id: String,
+        name: String,
+        kind: String,
+        base_url: String,
+        api_key: Option<String>,
+        priority: i32,
+        is_builtin_66code: bool,
+    ) -> Result<ProviderRow, String> {
+        let keychain_ref = format!("provider:{id}");
+        let masked = if let Some(raw) = api_key {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                self.store_secret(&keychain_ref, trimmed)?;
+                mask_key(trimmed)
+            } else {
+                db.list_providers()?
+                    .into_iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.api_key_masked)
+                    .unwrap_or_default()
+            }
+        } else {
+            db.list_providers()?
+                .into_iter()
+                .find(|p| p.id == id)
+                .map(|p| p.api_key_masked)
+                .unwrap_or_default()
+        };
+
+        let row = ProviderRow {
+            id,
+            name,
+            kind,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            api_key_masked: masked,
+            keychain_ref,
+            enabled: true,
+            priority,
+            is_builtin_66code,
+            updated_at: Utc::now().timestamp(),
+        };
+        db.upsert_provider(&row)?;
+        Ok(row)
+    }
+
+    pub fn resolve_provider_key(&self, db: &Database, provider_id: &str) -> Option<String> {
+        if provider_id == "66code-official" {
+            if let Some(k) = self.read_secret("66code:selected_api_key") {
+                return Some(k);
+            }
+        }
+        let providers = db.list_providers().ok()?;
+        let p = providers.into_iter().find(|p| p.id == provider_id)?;
+        self.read_secret(&p.keychain_ref)
+    }
+
+    pub async fn run_inference_prompt(
+        &self,
+        base_url: &str,
+        api_key: &str,
+        model: &str,
+        protocol: &str,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> Result<(String, i64, i64, i64), String> {
+        let started = std::time::Instant::now();
+        let clean_base = base_url.trim_end_matches('/').trim_end_matches("/v1");
+
+        if protocol == "anthropic" || model.to_lowercase().starts_with("claude") {
+            let url = format!("{clean_base}/v1/messages");
+            let resp = self
+                .http
+                .post(&url)
+                .header("User-Agent", CODEDECK_UA)
+                .header("x-api-key", api_key)
+                .header("Authorization", format!("Bearer {api_key}"))
+                .header("anthropic-version", "2023-06-01")
+                .json(&json!({
+                    "model": model,
+                    "max_tokens": max_tokens,
+                    "messages": [{ "role": "user", "content": prompt }]
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("Anthropic 请求失败: {e}"))?;
+            let status = resp.status();
+            let text_raw = resp.text().await.map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format!("HTTP {}: {}", status.as_u16(), &text_raw.chars().take(300).collect::<String>()));
+            }
+            let val: Value = serde_json::from_str(&text_raw).map_err(|e| e.to_string())?;
+            let content = val
+                .get("content")
+                .and_then(|c| c.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| item.get("text").and_then(|t| t.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("")
+                })
+                .unwrap_or_default();
+            let in_tok = val.pointer("/usage/input_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+            let out_tok = val.pointer("/usage/output_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+            return Ok((content, started.elapsed().as_millis() as i64, in_tok, out_tok));
+        }
+
+        let url = format!("{clean_base}/v1/chat/completions");
+        let resp = self
+            .http
+            .post(&url)
+            .header("User-Agent", CODEDECK_UA)
+            .bearer_auth(api_key)
+            .json(&json!({
+                "model": model,
+                "max_tokens": max_tokens,
+                "messages": [{ "role": "user", "content": prompt }]
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("OpenAI 兼容请求失败: {e}"))?;
+        let status = resp.status();
+        let text_raw = resp.text().await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(format!("HTTP {}: {}", status.as_u16(), &text_raw.chars().take(300).collect::<String>()));
+        }
+        let val: Value = serde_json::from_str(&text_raw).map_err(|e| e.to_string())?;
+        let content = val
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let in_tok = val.pointer("/usage/prompt_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+        let out_tok = val.pointer("/usage/completion_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+        Ok((content, started.elapsed().as_millis() as i64, in_tok, out_tok))
+    }
+}
+
+pub fn mask_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() <= 10 {
+        return "••••••••".to_string();
+    }
+    let head: String = chars[..6].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}••••{tail}")
+}
+
+async fn parse_sub2api_envelope(resp: reqwest::Response) -> Result<Value, String> {
+    let status = resp.status();
+    parse_sub2api_envelope_from_response(status, resp).await
+}
+
+async fn parse_sub2api_envelope_from_response(
+    status: reqwest::StatusCode,
+    resp: reqwest::Response,
+) -> Result<Value, String> {
+    let raw = resp.text().await.map_err(|e| format!("读取响应失败: {e}"))?;
+    let parsed: Value = serde_json::from_str(&raw).map_err(|_| {
+        format!(
+            "非 JSON 响应 (HTTP {}): {}",
+            status.as_u16(),
+            raw.chars().take(200).collect::<String>()
+        )
+    })?;
+
+    if !status.is_success() {
+        let msg = parsed
+            .get("message")
+            .or_else(|| parsed.pointer("/error/message"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("请求失败");
+        return Err(format!("HTTP {}: {msg}", status.as_u16()));
+    }
+
+    if let Some(code) = parsed.get("code").and_then(|v| v.as_i64()) {
+        if code != 0 {
+            let msg = parsed
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("接口返回异常");
+            return Err(format!("错误码 {code}: {msg}"));
+        }
+        if let Some(data) = parsed.get("data") {
+            return Ok(data.clone());
+        }
+    }
+    Ok(parsed)
+}

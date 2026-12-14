@@ -1,0 +1,48 @@
+{
+  "id": "dsh",
+  "name": "DeepSeek Harness (dsh)",
+  "vendor": "DeepSeek AI",
+  "tier": "tier1-cli",
+  "category": "harness",
+  "description": "DeepSeek 官方插件化智能体框架，支持 headless / web / sdk / acp 多种执行 Profile。",
+  "descriptionEn": "DeepSeek official plugin-first agent harness supporting headless, web, sdk, and acp profiles.",
+  "homepage": "https://github.com/deepseek-ai/deepseek-harness",
+  "binary": "dsh",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "npm",
+    "packageName": "@deepseek-ai/dsh",
+    "command": "npm install -g @deepseek-ai/dsh",
+    "mirrorCommand": "npm install -g @deepseek-ai/dsh --registry=https://registry.npmmirror.com",
+    "repo": "deepseek-ai/deepseek-harness",
+    "url": "https://github.com/deepseek-ai/deepseek-harness",
+    "requires": ["node"]
+  },
+  "config": {
+    "format": "json",
+    "pathTemplate": "~/.dsh/config.json",
+    "protocol": "openai-chat",
+    "appendV1": true,
+    "defaultModel": "deepseek-v4-pro",
+    "envKeys": {
+      "baseUrl": "DEEPSEEK_BASE_URL",
+      "apiKey": "DEEPSEEK_API_KEY",
+      "model": "DEEPSEEK_MODEL"
+    }
+  },
+  "session": {
+    "format": "generic-jsonl",
+    "pathTemplate": "~/.dsh/sessions"
+  },
+  "assets": {
+    "skillsDir": "~/.dsh/skills",
+    "mcpConfigPath": "~/.dsh/mcp.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": "AGENTS.md"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

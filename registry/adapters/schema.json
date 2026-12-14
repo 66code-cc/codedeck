@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codedeck.66code.cc/schemas/agent-adapter.schema.json",
+  "title": "CodeDeck Agent Adapter Manifest",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "vendor",
+    "tier",
+    "category",
+    "description",
+    "descriptionEn",
+    "homepage",
+    "install",
+    "config",
+    "session",
+    "assets",
+    "supportsEmbeddedPty",
+    "supportsWorktree",
+    "supportsCustomBaseUrl"
+  ],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+    "name": { "type": "string", "minLength": 1 },
+    "vendor": { "type": "string", "minLength": 1 },
+    "tier": { "type": "string", "enum": ["tier1-cli", "tier2-gui"] },
+    "category": { "type": "string", "enum": ["coding-cli", "harness", "ide-gui", "office-agent", "design-agent"] },
+    "description": { "type": "string" },
+    "descriptionEn": { "type": "string" },
+    "homepage": { "type": "string", "format": "uri" },
+    "binary": { "type": "string" },
+    "versionArgs": { "type": "array", "items": { "type": "string" } },
+    "install": { "type": "object", "required": ["kind"] },
+    "config": { "type": "object", "required": ["format", "pathTemplate", "protocol"] },
+    "session": { "type": "object", "required": ["format", "pathTemplate"] },
+    "assets": { "type": "object" },
+    "supportsEmbeddedPty": { "type": "boolean" },
+    "supportsWorktree": { "type": "boolean" },
+    "supportsCustomBaseUrl": { "type": "boolean" }
+  }
+}

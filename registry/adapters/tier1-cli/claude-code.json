@@ -1,0 +1,57 @@
+{
+  "id": "claude-code",
+  "name": "Claude Code",
+  "vendor": "Anthropic",
+  "tier": "tier1-cli",
+  "category": "coding-cli",
+  "description": "Anthropic 官方终端编程智能体，支持深度代码库理解、多文件重构与 MCP 工具调用。",
+  "descriptionEn": "Anthropic official terminal coding agent with deep codebase reasoning, multi-file edits, and MCP.",
+  "homepage": "https://claude.ai/code",
+  "binary": "claude",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "npm",
+    "packageName": "@anthropic-ai/claude-code",
+    "command": "npm install -g @anthropic-ai/claude-code",
+    "mirrorCommand": "npm install -g @anthropic-ai/claude-code --registry=https://registry.npmmirror.com",
+    "url": "https://docs.anthropic.com/en/docs/claude-code/overview",
+    "requires": ["node", "git"],
+    "notes": "Requires Node.js 18+ and Git. ANTHROPIC_BASE_URL must NOT include /v1."
+  },
+  "config": {
+    "format": "json",
+    "pathTemplate": "~/.claude/settings.json",
+    "protocol": "anthropic",
+    "stripV1": true,
+    "wireApi": "messages",
+    "defaultModel": "claude-sonnet-5-5",
+    "envKeys": {
+      "baseUrl": "ANTHROPIC_BASE_URL",
+      "apiKey": "ANTHROPIC_AUTH_TOKEN",
+      "model": "ANTHROPIC_MODEL",
+      "disableTelemetry": {
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_TELEMETRY": "1",
+        "DISABLE_ERROR_REPORTING": "1"
+      }
+    }
+  },
+  "session": {
+    "format": "claude-jsonl",
+    "pathTemplate": "~/.claude/projects",
+    "resumeCommand": "claude --resume {sessionId}",
+    "retentionWarningDays": 30
+  },
+  "assets": {
+    "skillsDir": "~/.claude/skills",
+    "rolesDir": "~/.claude/agents",
+    "mcpConfigPath": "~/.claude.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": "CLAUDE.md"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

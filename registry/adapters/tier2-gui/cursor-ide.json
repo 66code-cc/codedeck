@@ -1,0 +1,42 @@
+{
+  "id": "cursor-ide",
+  "name": "Cursor IDE",
+  "vendor": "Cursor",
+  "tier": "tier2-gui",
+  "category": "ide-gui",
+  "description": "主流 AI 桌面 IDE；支持官方下载、一键打开 Worktree 项目、同步 ~/.cursor/mcp.json 与 .cursor/rules。",
+  "descriptionEn": "AI-native code editor; supports official download, worktree launch, MCP & .cursor/rules sync.",
+  "homepage": "https://cursor.com/downloads",
+  "binary": "cursor",
+  "detectPaths": {
+    "windows": ["%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"],
+    "macos": ["/Applications/Cursor.app"],
+    "linux": ["/usr/bin/cursor"]
+  },
+  "install": {
+    "kind": "official-url",
+    "url": "https://cursor.com/downloads",
+    "windowsUrl": "https://cursor.com/downloads",
+    "macosUrl": "https://cursor.com/downloads",
+    "linuxUrl": "https://cursor.com/downloads"
+  },
+  "config": {
+    "format": "none",
+    "pathTemplate": "~/.cursor/mcp.json",
+    "protocol": "openai-chat"
+  },
+  "session": {
+    "format": "none",
+    "pathTemplate": ""
+  },
+  "assets": {
+    "skillsDir": "~/.cursor/skills",
+    "mcpConfigPath": "~/.cursor/mcp.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": ".cursor/rules/codedeck.mdc"
+  },
+  "supportsEmbeddedPty": false,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": false,
+  "builtin": true
+}

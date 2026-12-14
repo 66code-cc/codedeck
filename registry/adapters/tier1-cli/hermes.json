@@ -1,0 +1,41 @@
+{
+  "id": "hermes",
+  "name": "Hermes Agent",
+  "vendor": "Nous Research",
+  "tier": "tier1-cli",
+  "category": "coding-cli",
+  "description": "开源自主推理与工具执行终端代理，支持 OpenAI 兼容网关接入。",
+  "descriptionEn": "Open-source autonomous reasoning & tool-use terminal agent supporting OpenAI-compatible gateways.",
+  "homepage": "https://github.com/NousResearch/hermes-agent",
+  "binary": "hermes",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "github-release",
+    "repo": "NousResearch/hermes-agent",
+    "url": "https://github.com/NousResearch/hermes-agent",
+    "requires": ["python"]
+  },
+  "config": {
+    "format": "env-only",
+    "pathTemplate": "~/.hermes/config.json",
+    "protocol": "openai-chat",
+    "appendV1": true,
+    "defaultModel": "claude-sonnet-5-5",
+    "envKeys": {
+      "baseUrl": "OPENAI_BASE_URL",
+      "apiKey": "OPENAI_API_KEY"
+    }
+  },
+  "session": {
+    "format": "generic-jsonl",
+    "pathTemplate": "~/.hermes/sessions"
+  },
+  "assets": {
+    "rulesFile": "AGENTS.md"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

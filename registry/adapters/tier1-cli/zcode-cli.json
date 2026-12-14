@@ -1,0 +1,46 @@
+{
+  "id": "zcode-cli",
+  "name": "ZCode CLI",
+  "vendor": "Z.ai / Zhipu",
+  "tier": "tier1-cli",
+  "category": "harness",
+  "description": "Z.ai 开源多模型编码代理与运行时（ZCode Harness CLI），支持灵活 Provider 切换与工作区编排。",
+  "descriptionEn": "Z.ai open-source coding agent CLI harness with flexible provider configuration.",
+  "homepage": "https://github.com/zai-org/ZCode",
+  "binary": "zcode",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "github-release",
+    "repo": "zai-org/ZCode",
+    "command": "npm install -g @zai-org/zcode",
+    "mirrorCommand": "npm install -g @zai-org/zcode --registry=https://registry.npmmirror.com",
+    "url": "https://github.com/zai-org/ZCode/releases",
+    "requires": ["node"]
+  },
+  "config": {
+    "format": "json",
+    "pathTemplate": "~/.zcode/v2/provider_config.json",
+    "protocol": "openai-chat",
+    "appendV1": true,
+    "defaultModel": "glm-5.3",
+    "envKeys": {
+      "baseUrl": "OPENAI_BASE_URL",
+      "apiKey": "OPENAI_API_KEY"
+    }
+  },
+  "session": {
+    "format": "generic-jsonl",
+    "pathTemplate": "~/.zcode/v2/sessions"
+  },
+  "assets": {
+    "skillsDir": "~/.zcode/v2/skills",
+    "mcpConfigPath": "~/.zcode/v2/mcp.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": "AGENTS.md"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

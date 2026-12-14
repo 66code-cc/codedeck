@@ -1,0 +1,226 @@
+import React from 'react'
+import {
+  Terminal,
+  Bot,
+  Route,
+  Store,
+  Archive,
+  Wallet,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Sun,
+  Moon,
+  Search,
+  Languages,
+  ShieldCheck,
+} from 'lucide-react'
+import { BrandMark } from './BrandMark'
+import { t, type Locale } from '@/lib/i18n'
+import type { AuthState } from '@/lib/ipc'
+import type { ProxyStatus } from '@codedeck/shared/types'
+
+export type NavTab = 'workspace' | 'agents' | 'router' | 'plaza' | 'sessions' | 'account'
+
+interface SidebarProps {
+  activeTab: NavTab
+  onSelectTab: (tab: NavTab) => void
+  collapsed: boolean
+  onToggleCollapse: () => void
+  theme: 'dark' | 'light'
+  onToggleTheme: () => void
+  locale: Locale
+  onToggleLocale: () => void
+  auth: AuthState | null
+  proxy: ProxyStatus | null
+  onOpenCommand: () => void
+}
+
+const NAV_ITEMS: Array<{ id: NavTab; icon: React.FC<{ size?: number }>; labelKey: Parameters<typeof t>[1] }> = [
+  { id: 'workspace', icon: Terminal, labelKey: 'navWorkspace' },
+  { id: 'agents', icon: Bot, labelKey: 'navAgents' },
+  { id: 'router', icon: Route, labelKey: 'navRouter' },
+  { id: 'plaza', icon: Store, labelKey: 'navPlaza' },
+  { id: 'sessions', icon: Archive, labelKey: 'navSessions' },
+  { id: 'account', icon: Wallet, labelKey: 'navAccount' },
+]
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  activeTab,
+  onSelectTab,
+  collapsed,
+  onToggleCollapse,
+  theme,
+  onToggleTheme,
+  locale,
+  onToggleLocale,
+  auth,
+  proxy,
+  onOpenCommand,
+}) => {
+  return (
+    <aside
+      style={{
+        width: collapsed ? '68px' : '244px',
+        background: 'var(--bg-1)',
+        borderRight: '1px solid var(--border-subtle)',
+        transition: 'width var(--dur-smooth) var(--ease-silk)',
+      }}
+      className="h-full flex flex-col shrink-0 select-none"
+    >
+      {/* Top brand bar */}
+      <div
+        className="flex items-center justify-between px-3.5"
+        style={{ height: '56px', borderBottom: '1px solid var(--border-subtle)' }}
+      >
+        <div className="flex items-center gap-2.5 overflow-hidden">
+          <BrandMark size={26} />
+          {!collapsed && (
+            <div className="flex flex-col leading-tight truncate">
+              <span className="text-[14px] font-semibold tracking-tight text-fg">CodeDeck</span>
+              <span className="text-[11px] text-fg-tertiary">by 66code</span>
+            </div>
+          )}
+        </div>
+        <button
+          onClick={onToggleCollapse}
+          className="btn-ghost !h-7 !w-7 !p-0"
+          title={collapsed ? t(locale, 'expandSidebar') : t(locale, 'collapseSidebar')}
+        >
+          {collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+        </button>
+      </div>
+
+      {/* Quick command search */}
+      <div className="px-3 pt-3 pb-1">
+        <button
+          onClick={onOpenCommand}
+          className="w-full flex items-center justify-between px-2.5 h-8 rounded-[8px] text-[12px] text-fg-tertiary transition-colors cursor-pointer"
+          style={{
+            background: 'var(--bg-2)',
+            border: '1px solid var(--border-default)',
+          }}
+        >
+          <span className="flex items-center gap-2 truncate">
+            <Search size={13} />
+            {!collapsed && <span>{t(locale, 'quickCommand')}</span>}
+          </span>
+          {!collapsed && (
+            <kbd
+              className="font-mono text-[11px] px-1.5 py-0.5 rounded-[4px]"
+              style={{ background: 'var(--bg-4)', color: 'var(--text-secondary)' }}
+            >
+              Ctrl K
+            </kbd>
+          )}
+        </button>
+      </div>
+
+      {/* Primary navigation */}
+      <nav className="flex-1 px-2.5 py-2 flex flex-col gap-0.5 overflow-y-auto">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon
+          const active = activeTab === item.id
+          return (
+            <button
+              key={item.id}
+              onClick={() => onSelectTab(item.id)}
+              title={t(locale, item.labelKey)}
+              className="w-full flex items-center gap-2.5 h-9 px-2.5 rounded-[8px] text-[13px] font-medium cursor-pointer transition-colors"
+              style={{
+                background: active ? 'var(--select-bg)' : 'transparent',
+                color: active ? 'var(--accent-text)' : 'var(--text-secondary)',
+                justifyContent: collapsed ? 'center' : 'flex-start',
+              }}
+            >
+              <Icon size={16} />
+              {!collapsed && <span className="truncate">{t(locale, item.labelKey)}</span>}
+              {!collapsed && item.id === 'router' && proxy?.running && (
+                <span
+                  className="ml-auto w-1.5 h-1.5 rounded-full"
+                  style={{
+                    background: proxy.budgetPaused
+                      ? 'var(--probe-err)'
+                      : proxy.globalTakeoverEnabled
+                        ? 'var(--brand)'
+                        : 'var(--probe-ok)',
+                  }}
+                />
+              )}
+            </button>
+          )
+        })}
+      </nav>
+
+      {/* Bottom fixed 66code balance & controls strip */}
+      <div
+        className="p-2.5 flex flex-col gap-2"
+        style={{ borderTop: '1px solid var(--border-subtle)' }}
+      >
+        {!collapsed ? (
+          <button
+            onClick={() => onSelectTab('account')}
+            className="w-full text-left p-2.5 rounded-[10px] cursor-pointer transition-colors"
+            style={{
+              background: 'var(--bg-2)',
+              border: '1px solid var(--border-default)',
+            }}
+          >
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-[11px] font-medium text-fg-tertiary flex items-center gap-1.5">
+                <ShieldCheck size={12} style={{ color: 'var(--brand)' }} />
+                {auth?.loggedIn ? auth.user?.username || '66code' : t(locale, 'notLoggedIn')}
+              </span>
+              <span
+                className="text-[11px] px-1.5 py-0.5 rounded-full"
+                style={{
+                  background: auth?.loggedIn ? 'var(--success-soft)' : 'var(--neutral-soft)',
+                  color: auth?.loggedIn ? 'var(--success-text)' : 'var(--text-tertiary)',
+                }}
+              >
+                {auth?.loggedIn ? '在线' : 'BYOK'}
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between">
+              <span className="num font-mono text-[16px] font-semibold text-fg">
+                {auth?.loggedIn && auth.user ? `¥${Number(auth.user.balance || 0).toFixed(2)}` : t(locale, 'signInNow')}
+              </span>
+              {proxy && (
+                <span className="num text-[11px] text-fg-tertiary">
+                  今日 ¥{proxy.todaySpendYuan.toFixed(2)}
+                </span>
+              )}
+            </div>
+          </button>
+        ) : (
+          <button
+            onClick={() => onSelectTab('account')}
+            className="w-full h-9 rounded-[8px] flex items-center justify-center cursor-pointer"
+            style={{ background: 'var(--bg-2)', border: '1px solid var(--border-default)' }}
+            title={auth?.loggedIn ? `¥${Number(auth.user?.balance || 0).toFixed(2)}` : t(locale, 'notLoggedIn')}
+          >
+            <Wallet size={15} style={{ color: 'var(--brand)' }} />
+          </button>
+        )}
+
+        <div className={`flex items-center ${collapsed ? 'flex-col gap-1' : 'justify-between'}`}>
+          <button
+            onClick={onToggleTheme}
+            className="btn-ghost !h-8 text-[12px]"
+            title={theme === 'dark' ? t(locale, 'themeLight') : t(locale, 'themeDark')}
+          >
+            {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            {!collapsed && <span>{theme === 'dark' ? t(locale, 'themeDark') : t(locale, 'themeLight')}</span>}
+          </button>
+          <button
+            onClick={onToggleLocale}
+            className="btn-ghost !h-8 text-[12px]"
+            title="Switch Language"
+          >
+            <Languages size={14} />
+            {!collapsed && <span>{locale === 'zh' ? '中文' : 'EN'}</span>}
+          </button>
+        </div>
+      </div>
+    </aside>
+  )
+}

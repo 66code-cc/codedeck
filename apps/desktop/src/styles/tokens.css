@@ -1,0 +1,766 @@
+/* ==========================================================================
+   66code Design Tokens · v2.3
+   --------------------------------------------------------------------------
+   唯一视觉真源：落地页（Astro）、控制台与管理员后台（React + Vite）共享。
+   - 默认深色「温润石墨」(Warm Graphite)，[data-theme="light"] 为同级暖纸浅色主题。
+   - 所有颜色均为语义变量，组件代码禁止直接写十六进制色值。
+   - v2.3 视觉原则：鲜明通透的彩色毛玻璃卡片（backdrop-filter + 顶沿高光折射）+
+     页面与卡片双层缓缓流动弥散光晕（M29）+ 选中卡片去外发光转低调主题毛玻璃 +
+     最左侧导航菜单按钮仅去外发光。
+   - 动效 Token 见第 6 节：只允许驱动 transform / opacity / clip-path /
+     指针光斑 CSS 变量（--mx / --my），禁止动画 width/height/top/left/margin。
+   - 文件末尾的 @theme inline 块供 Tailwind v4 使用；浏览器会忽略未知 at-rule，
+     因此本文件也可被原型/静态页直接引用。
+   对比度基准（WCAG 2.2 AA）：正文 ≥ 4.5:1，大字/图形 ≥ 3:1，数值在注释中给出。
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   0. Theme-independent primitives
+   -------------------------------------------------------------------------- */
+:root {
+  /* ---- 0.1 Font families -------------------------------------------------
+     拉丁 UI：Inter Variable（生产自托管 woff2 子集，font-display: swap）
+     中文：系统字体优先，不下发 CJK webfont（体积 > 5MB，违背首包预算）
+     等宽：JetBrains Mono（生产自托管子集），用于代码、Key、模型 ID、数值 */
+  --font-sans: "Inter", "Inter Variable", -apple-system, BlinkMacSystemFont,
+    "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC",
+    "MiSans", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei",
+    "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif;
+  --font-display: "Inter Display", "Inter", "Inter Variable", -apple-system,
+    "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC",
+    "MiSans", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Geist Mono", "SF Mono", ui-monospace,
+    "Cascadia Code", "Consolas", "Menlo", "PingFang SC", "Microsoft YaHei UI",
+    monospace;
+
+  /* ---- 0.2 Type scale (size / line-height / tracking) --------------------
+     落地页正文基准 16px；控制台正文基准 14px，表格密集态 13px。          */
+  --text-2xs: 11px;   --leading-2xs: 16px;
+  --text-xs: 12px;    --leading-xs: 18px;
+  --text-sm: 13px;    --leading-sm: 20px;
+  --text-base: 14px;  --leading-base: 22px;
+  --text-md: 15px;    --leading-md: 24px;
+  --text-lg: 17px;    --leading-lg: 28px;
+  --text-xl: 20px;    --leading-xl: 28px;
+  --text-2xl: 24px;   --leading-2xl: 32px;
+  --text-3xl: 32px;   --leading-3xl: 40px;
+  --text-4xl: 40px;   --leading-4xl: 48px;
+  --text-5xl: 56px;   --leading-5xl: 60px;
+  --text-6xl: 72px;   --leading-6xl: 76px;
+  --text-7xl: 96px;   --leading-7xl: 96px;
+  /* Hero 专用流体字号：390px → 28vw 上限 / 1440px → 136px */
+  --text-hero: clamp(52px, 9.4vw, 136px);
+  --text-hero-sub: clamp(22px, 2.6vw, 38px);
+
+  --tracking-hero: -0.045em;   /* 拉丁超大字 */
+  --tracking-display: -0.03em;
+  --tracking-tight: -0.015em;
+  --tracking-normal: 0;
+  --tracking-cjk-display: -0.02em; /* 中文大字最多收紧到 -0.02em，避免粘连 */
+  --tracking-caps: 0.08em;         /* 等宽大写小标签（eyebrow） */
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* ---- 0.3 Spacing (4px grid) ------------------------------------------ */
+  --space-0: 0;
+  --space-px: 1px;
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+  --space-24: 96px;
+  --space-32: 128px;
+  --space-40: 160px;
+
+  /* ---- 0.4 Radius ------------------------------------------------------- */
+  --radius-xs: 4px;    /* Badge、Kbd、探活条单元 */
+  --radius-sm: 6px;    /* 小按钮、分段器内胶囊 */
+  --radius-md: 8px;    /* 输入框、按钮、菜单项 */
+  --radius-lg: 12px;   /* 卡片、面板、画布节点 */
+  --radius-xl: 16px;   /* 居中模态框、代码终端 */
+  --radius-2xl: 20px;  /* 落地页大卡片、悬浮创作胶囊 */
+  --radius-pill: 999px;
+
+  /* ---- 0.5 Border width ------------------------------------------------- */
+  --border-hairline: 1px;
+  --border-strong: 1.5px; /* 仅用于 focus ring 内圈与选中节点 */
+
+  /* ---- 0.6 Layout ------------------------------------------------------- */
+  --sidebar-w: 248px;
+  --sidebar-w-collapsed: 68px;
+  --topbar-h-mobile: 52px;
+  --content-max: 1280px;
+  --landing-max: 1180px;
+  --landing-gutter: clamp(24px, 5vw, 56px);
+  --studio-bar-h: 54px;
+  --control-h-sm: 30px;
+  --control-h-md: 36px;
+  --control-h-lg: 42px;
+  --control-h-xl: 50px;
+  --table-row-h: 52px;
+  --table-row-h-dense: 42px;
+
+  /* ---- 0.7 Z-index ------------------------------------------------------ */
+  --z-base: 0;
+  --z-sticky: 20;
+  --z-sidebar: 30;
+  --z-dropdown: 40;
+  --z-overlay: 50;
+  --z-modal: 60;
+  --z-popover: 70;
+  --z-toast: 80;
+  --z-tooltip: 90;
+
+  /* ======================================================================
+     6. MOTION — 精密物理触感体系（全站唯一缓动与时长来源）
+     ====================================================================== */
+
+  /* ---- 6.1 Easing ------------------------------------------------------
+     silk           : 默认。快起慢收的指数型出场，接近原生桌面窗口的“丝绸收尾”。
+     spring-snappy  : 轻量阻尼回弹（≈4% overshoot），用于弹窗、胶囊、节点弹入。
+     subtle         : 对称柔和，用于颜色/透明度交叉淡变与持续性状态切换。
+     exit           : 加速离场，所有“消失”比“出现”更快更干脆。
+     emphasized     : 强调型，较长距离的位移（抽屉、整屏揭幕）。
+     linear         : 仅用于无限循环（流光、呼吸、粒子漂移）。              */
+  --ease-silk: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring-snappy: cubic-bezier(0.34, 1.36, 0.64, 1);
+  --ease-subtle: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
+  --ease-linear: linear;
+  /* 真实阻尼弹簧（stiffness≈380, damping≈30）；不支持 linear() 的浏览器回退 snappy */
+  --ease-spring: var(--ease-spring-snappy);
+
+  /* ---- 6.2 Duration (严格分层) -----------------------------------------
+     instant  90ms  : 按压缩放、hover 底色、图标描边、复选框
+     fast    150ms  : 下拉菜单、Tooltip、复制→勾号、离场动画
+     base    220ms  : Tab 胶囊滑动、模态框进场、Toast、开关
+     smooth  360ms  : 侧栏折叠、抽屉、主题切换、内容区换页
+     slow    560ms  : 落地页逐行揭幕、滚动入场、数值滚动
+     ambient 2400ms : 呼吸态、流光、光脉冲（循环）                          */
+  --dur-instant: 90ms;
+  --dur-fast: 150ms;
+  --dur-base: 220ms;
+  --dur-smooth: 360ms;
+  --dur-slow: 560ms;
+  --dur-ambient: 2400ms;
+  --dur-shimmer: 1600ms;
+  --dur-pulse: 3200ms;
+  --dur-flow: 18s;          /* 卡片内部缓缓流动弥散周期 */
+  --dur-flow-fast: 13s;     /* 选中/焦点卡片内部弥散流动周期 */
+  --dur-ambient-mesh: 28s;  /* 页面底层大尺度弥散光云缓慢漂移周期 */
+  --dur-count: 640ms;   /* KPI / 余额数值过渡 */
+
+  /* ---- 6.3 Stagger & distance ------------------------------------------ */
+  --stagger-list: 32ms;   /* 列表/表格行 */
+  --stagger-card: 60ms;   /* 卡片网格 */
+  --stagger-line: 90ms;   /* 首屏大字逐行 */
+  --shift-xs: 2px;
+  --shift-sm: 4px;
+  --shift-md: 8px;
+  --shift-lg: 16px;
+  --shift-xl: 28px;
+
+  /* ---- 6.4 Scale ------------------------------------------------------- */
+  --press-scale: 0.97;      /* 按钮按压 */
+  --press-scale-card: 0.985;/* 可点击卡片/行按压 */
+  --enter-scale-modal: 0.96;
+  --enter-scale-pop: 0.97;
+  --enter-scale-node: 0.86; /* 画布新节点弹入起点 */
+
+  /* ---- 6.5 Composite transitions (shorthand) --------------------------- */
+  --t-press: transform var(--dur-instant) var(--ease-subtle);
+  --t-hover: opacity var(--dur-instant) var(--ease-subtle),
+    transform var(--dur-fast) var(--ease-silk);
+  --t-pill: clip-path var(--dur-base) var(--ease-silk),
+    transform var(--dur-base) var(--ease-silk);
+  --t-pop-in: opacity var(--dur-fast) var(--ease-silk),
+    transform var(--dur-base) var(--ease-spring-snappy);
+  --t-pop-out: opacity var(--dur-fast) var(--ease-exit),
+    transform var(--dur-fast) var(--ease-exit);
+  --t-panel: transform var(--dur-smooth) var(--ease-silk),
+    opacity var(--dur-smooth) var(--ease-silk),
+    clip-path var(--dur-smooth) var(--ease-silk);
+
+  /* ---- 6.6 Pointer spotlight (卡片跟随指针的微光描边) -------------------
+     JS 只写 --mx / --my（px），渲染由 ::before 的径向渐变 + mask 完成。     */
+  --spot-size: 280px;
+  --mx: -999px;
+  --my: -999px;
+
+  /* ---- 6.7 Backdrop ---------------------------------------------------- */
+  --blur-overlay: 8px;   /* 模态框背景 */
+  --blur-nav: 14px;      /* 落地页滚动后导航栏 */
+  --blur-float: 18px;    /* 悬浮创作胶囊 */
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --ease-spring: linear(
+      0, 0.0094, 0.0365, 0.0796, 0.1355, 0.2014, 0.2742, 0.3507, 0.4282,
+      0.5043, 0.5768, 0.6441, 0.7051, 0.7591, 0.8058, 0.8452, 0.8775,
+      0.9033, 0.9232, 0.9381, 0.9487, 0.9558, 0.9601, 0.9621, 0.9626,
+      0.9619, 0.9605, 0.9586, 0.9566, 0.9545, 0.9526, 0.951, 0.9497,
+      0.9488, 0.9483, 1
+    );
+  }
+}
+
+/* --------------------------------------------------------------------------
+   1. DARK · 温润石墨（默认）
+   底色带极轻微暖调（色相 ≈ 60–80°，色度 < 0.006），避免 #000 的死黑与冷蓝灰。
+   -------------------------------------------------------------------------- */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* ---- 1.1 Surfaces (由深到浅 = 无描边明度层级) ------------------------- */
+  --bg-0: #0d0d0f;          /* 画布/页面底 */
+  --bg-1: #131316;          /* 侧栏、次级面板 */
+  --bg-2: #18181c;          /* 卡片、表格容器（纯面层区分，无外描边） */
+  --bg-3: #202025;          /* 输入框、hover 行、分段器底槽 */
+  --bg-4: #29292f;          /* 激活胶囊、pressed、选中行 */
+  --bg-5: #33333a;          /* 滑块轨道、Kbd */
+  --bg-overlay: #1a1a1f;    /* 模态框/下拉/弹出层本体 */
+  --bg-inverse: #ededee;    /* 反色块（Tooltip 等） */
+  --scrim: rgba(6, 6, 7, 0.62); /* 模态遮罩 */
+  --nav-glass: rgba(13, 13, 15, 0.78);
+
+  /* ---- 1.2 Dividers & Selection（极克制分割线 + 无外发光低调主题选中）---- */
+  --border-subtle: rgba(255, 255, 250, 0.045); /* 仅作表行与内部弱分隔，不框卡片 */
+  --border-default: rgba(255, 255, 250, 0.07);
+  --border-strong: rgba(255, 255, 250, 0.12);
+  --border-emphasis: rgba(255, 255, 250, 0.20);
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 250, 0.03); /* 极微弱顶沿漫反射 */
+  --select-bg: rgba(75, 113, 253, 0.13);          /* 左侧导航激活 / 分段胶囊低调主题底（无外发光） */
+  --select-bg-hover: rgba(75, 113, 253, 0.18);
+  --select-accent-bg: rgba(75, 113, 253, 0.14);   /* 轻强调面层 */
+  --select-card-bg: #1a2034;                      /* 卡片选中低调主题色底（零外发光） */
+  --select-card-edge: rgba(110, 144, 255, 0.24);  /* 选中卡片极克制内缘界定 */
+  --select-glow: none;                            /* v2.2+：废除卡片与左侧菜单选中外发光 */
+  --shadow-card: none;
+  /* ---- 1.2b Selected Frosted Glass Card（v2.3.1：仅选中卡片呈现有色毛玻璃与缓慢弥散流动，其余回归纯色无边框）---- */
+  --glass-card-bg: var(--bg-2);
+  --glass-card-bg-hover: var(--bg-3);
+  --glass-card-selected-bg: rgba(24, 34, 68, 0.88);
+  --glass-frost-veil: linear-gradient(155deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.03) 44%, rgba(75, 113, 253, 0.08) 100%);
+  --glass-blur: 22px;
+  --glass-sat: 165%;
+  --glass-edge: rgba(155, 180, 255, 0.14);
+  --glass-specular: rgba(255, 255, 255, 0.13);
+  --glass-selected-edge: rgba(134, 164, 255, 0.34);
+  --glass-shadow: var(--shadow-card);
+  --glass-selected-shadow: inset 0 1px 0 rgba(212, 226, 255, 0.28), inset 0 0 0 1px var(--glass-selected-edge), 0 14px 36px -18px rgba(4, 8, 22, 0.66);
+
+  /* ---- 1.3 Text ------------------------------------------------------- */
+  --text-primary: #ededee;    /* 16.5:1 on bg-0 */
+  --text-secondary: #a3a3a8;  /* 7.7:1 on bg-0 / 7.1:1 on bg-2 */
+  --text-tertiary: #88888f;   /* 5.5:1 on bg-0 / 5.0:1 on bg-2 / 4.7:1 on bg-3 */
+  --text-disabled: #505055;
+  --text-inverse: #111112;
+  --text-on-accent: #ffffff;
+
+  /* ---- 1.4 Brand accent（唯一品牌色：源自 Logo #4B71FD 精密钴蓝，227° 锁色）-- */
+  --brand: #4b71fd;               /* 官方锁定品牌蓝 primary-500（与 66code-logo.svg .st1 一致） */
+  --accent: #4b71fd;              /* 图形、指示条、焦点环、图表主色 */
+  --accent-solid: #3a5cf2;        /* 主按钮底 primary-600，白字 5.26:1 AA */
+  --accent-solid-hover: #4b71fd;  /* 悬停回升至纯品牌蓝 primary-500 */
+  --accent-solid-active: #2c46ce; /* 按下态 primary-700 */
+  --accent-text: #8fa8ff;         /* 链接/强调文字 primary-300，8.37:1 on bg-0 */
+  --accent-soft: rgba(75, 113, 253, 0.11);
+  --accent-soft-hover: rgba(75, 113, 253, 0.18);
+  --accent-surface: rgba(75, 113, 253, 0.075);
+  --accent-surface-hover: rgba(75, 113, 253, 0.13);
+  --accent-border: rgba(75, 113, 253, 0.22);
+  --accent-ring: rgba(107, 135, 253, 0.42);
+  --accent-glow: rgba(75, 113, 253, 0.22);
+  --accent-halo: rgba(75, 113, 253, 0.11);
+  --accent-sheen: linear-gradient(90deg, transparent, rgba(143, 168, 255, 0.34), transparent);
+  --focus-ring: 0 0 0 2px rgba(75, 113, 253, 0.36);
+
+  /* ---- 1.5 Semantic status -------------------------------------------- */
+  --success: #2fa66b;          --success-text: #52c98f;  /* 9.3:1 */
+  --success-soft: rgba(47, 166, 107, 0.13);  --success-border: rgba(82, 201, 143, 0.32);
+  --warning: #d69a2d;          --warning-text: #e8b45a;  /* 10.2:1 */
+  --warning-soft: rgba(214, 154, 45, 0.13);  --warning-border: rgba(232, 180, 90, 0.32);
+  --danger: #e5484d;           --danger-text: #ff7a7e;   /* 7.7:1 */
+  --danger-soft: rgba(229, 72, 77, 0.13);    --danger-border: rgba(255, 122, 126, 0.32);
+  --info: var(--accent);       --info-text: var(--accent-text);
+  --info-soft: var(--accent-soft);           --info-border: var(--accent-border);
+  --neutral-soft: rgba(255, 255, 250, 0.06);
+
+  /* ---- 1.5b Chromatic harmony（邻近光谱点缀与卡片流光色瓣）------------- */
+  --chroma-cyan: #38bdf8;      --chroma-cyan-text: #7dd3fc;    --chroma-cyan-soft: rgba(56, 189, 248, 0.13);
+  --chroma-violet: #8b7bff;    --chroma-violet-text: #b7adff;  --chroma-violet-soft: rgba(139, 123, 255, 0.14);
+  --chroma-teal: #2dd4bf;      --chroma-teal-text: #5eead4;    --chroma-teal-soft: rgba(45, 212, 191, 0.12);
+  --chroma-amber: #f0b24a;     --chroma-amber-text: #f7ca76;   --chroma-amber-soft: rgba(240, 178, 74, 0.13);
+  --chroma-rose: #f472b6;      --chroma-rose-text: #f9a8d4;    --chroma-rose-soft: rgba(244, 114, 182, 0.12);
+  --flow-a: rgba(75, 113, 253, 0.56);          /* 选中卡片弥散色瓣 A · 精密钴蓝 */
+  --flow-b: rgba(56, 189, 248, 0.42);          /* 选中卡片弥散色瓣 B · 冰青 */
+  --flow-c: rgba(139, 123, 255, 0.44);         /* 选中卡片弥散色瓣 C · 电靛紫 */
+  --flow-d: rgba(45, 212, 191, 0.28);          /* 选中卡片弥散色瓣 D · 冰川青绿 */
+  --ambient-orb-1: rgba(75, 113, 253, 0.24);   /* 页面底层缓缓流动弥散光云 1 */
+  --ambient-orb-2: rgba(56, 189, 248, 0.17);   /* 页面底层缓缓流动弥散光云 2 */
+  --ambient-orb-3: rgba(139, 123, 255, 0.20);  /* 页面底层缓缓流动弥散光云 3 */
+  --ambient-orb-4: rgba(45, 212, 191, 0.13);   /* 页面底层缓缓流动弥散光云 4 */
+
+  /* 探活条单元（与 @66code/shared probeHealth 的 tone 一一对应） */
+  --probe-ok: #3fb67c;
+  --probe-warn: #d9a23a;
+  --probe-err: #e5484d;
+  --probe-idle: rgba(255, 255, 250, 0.10);
+
+  /* ---- 1.6 Data viz palette（低饱和，相邻色明度差 ≥ 12%）---------------- */
+  --chart-1: #6e8bff;  /* 品牌蓝 */
+  --chart-2: #4fb3bf;  /* 青 */
+  --chart-3: #d9a75b;  /* 砂金 */
+  --chart-4: #5fb98a;  /* 苔绿 */
+  --chart-5: #e07a6b;  /* 陶红 */
+  --chart-6: #8e95a3;  /* 石板 */
+  --chart-grid: rgba(255, 255, 250, 0.06);
+  --chart-axis: #6c6c73;
+  --chart-area-top: rgba(110, 139, 255, 0.22);
+  --chart-area-bottom: rgba(110, 139, 255, 0);
+
+  /* ---- 1.7 Infinite canvas -------------------------------------------- */
+  --canvas-bg: #0c0c0d;
+  --canvas-dot: rgba(255, 255, 250, 0.075);
+  --canvas-dot-major: rgba(255, 255, 250, 0.13);
+  --canvas-edge: rgba(143, 166, 255, 0.55);
+  --canvas-edge-flow: #8fa6ff;
+  --canvas-selection: rgba(75, 113, 253, 0.10);
+  --canvas-minimap-mask: rgba(14, 14, 15, 0.72);
+
+  /* ---- 1.8 Code / terminal -------------------------------------------- */
+  --code-bg: #0b0b0c;
+  --code-chrome: #141415;
+  --code-text: #d6d6da;
+  --code-comment: #7f7f87;   /* 5.0:1 */
+  --code-keyword: #8fa6ff;
+  --code-string: #9fd3a8;
+  --code-number: #e8b45a;
+  --code-func: #e6e6ea;
+  --code-punct: #8a8a92;
+  --code-env: #e09a8f;
+
+  /* ---- 1.9 Elevation（无描边纯面层，阴影只负责浮层离地感）--------------- */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 8px 20px -6px rgba(0, 0, 0, 0.48);
+  --shadow-pop: 0 14px 36px -8px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-modal: 0 32px 80px -16px rgba(0, 0, 0, 0.68), 0 8px 24px -8px rgba(0, 0, 0, 0.42);
+  --shadow-node-selected: 0 0 0 1.5px rgba(75, 113, 253, 0.55), 0 12px 32px -10px rgba(75, 113, 253, 0.24);
+
+  /* ---- 1.10 Spotlight / ambient（无边框漫射微光）----------------------- */
+  --spot-border: rgba(255, 255, 250, 0.08);
+  --spot-fill: rgba(114, 150, 255, 0.058);
+  --shimmer: linear-gradient(90deg, transparent 0%, rgba(255, 255, 250, 0.045) 50%, transparent 100%);
+  --skeleton-base: rgba(255, 255, 250, 0.055);
+  --pulse-core: #b5c6ff;                       /* 光脉冲亮点 */
+  --pulse-trail: rgba(143, 166, 255, 0.0);
+  --field-dot: rgba(237, 237, 238, 0.24);      /* 落地页粒子场（canvas 读取） */
+  --field-dot-active: rgba(114, 150, 255, 0.96);
+  --field-line: rgba(108, 142, 255, 0.11);
+}
+
+/* --------------------------------------------------------------------------
+   2. LIGHT · 暖纸（同级一等公民）
+   -------------------------------------------------------------------------- */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-0: #f4f4f2;
+  --bg-1: #fafaf8;
+  --bg-2: #ffffff;
+  --bg-3: #efeeec;
+  --bg-4: #e5e4e1;
+  --bg-5: #d9d8d4;
+  --bg-overlay: #ffffff;
+  --bg-inverse: #1b1b1d;
+  --scrim: rgba(24, 24, 27, 0.30);
+  --nav-glass: rgba(244, 244, 242, 0.80);
+
+  --border-subtle: rgba(20, 20, 15, 0.05);
+  --border-default: rgba(20, 20, 15, 0.075);
+  --border-strong: rgba(20, 20, 15, 0.12);
+  --border-emphasis: rgba(20, 20, 15, 0.20);
+  --highlight-top: none;
+  --select-bg: rgba(75, 113, 253, 0.10);
+  --select-bg-hover: rgba(75, 113, 253, 0.15);
+  --select-accent-bg: rgba(75, 113, 253, 0.11);
+  --select-card-bg: #eef2ff;
+  --select-card-edge: rgba(75, 113, 253, 0.24);
+  --select-glow: none;
+  --shadow-card: 0 1px 2px rgba(20, 20, 15, 0.045), 0 6px 18px -12px rgba(20, 20, 15, 0.06);
+  --glass-card-bg: var(--bg-2);
+  --glass-card-bg-hover: var(--bg-3);
+  --glass-card-selected-bg: rgba(232, 240, 255, 0.88);
+  --glass-frost-veil: linear-gradient(155deg, rgba(255, 255, 255, 0.64) 0%, rgba(255, 255, 255, 0.22) 48%, rgba(75, 113, 253, 0.09) 100%);
+  --glass-blur: 22px;
+  --glass-sat: 170%;
+  --glass-edge: rgba(75, 113, 253, 0.15);
+  --glass-specular: rgba(255, 255, 255, 0.94);
+  --glass-selected-edge: rgba(75, 113, 253, 0.32);
+  --glass-shadow: var(--shadow-card);
+  --glass-selected-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 1px var(--glass-selected-edge), 0 12px 30px -14px rgba(44, 70, 206, 0.16);
+
+  --text-primary: #18181a;    /* 16.7:1 on bg-0 */
+  --text-secondary: #56565d;  /* 6.9:1 on bg-0 */
+  --text-tertiary: #6c6c73;   /* 4.9:1 on bg-0 / 5.2:1 on #fff */
+  --text-disabled: #a6a6ab;
+  --text-inverse: #f4f4f5;
+  --text-on-accent: #ffffff;
+
+  --brand: #4b71fd;
+  --accent: #4b71fd;
+  --accent-solid: #3a5cf2;      /* primary-600，白字 5.26:1 AA */
+  --accent-solid-hover: #2c46ce;
+  --accent-solid-active: #21349b;
+  --accent-text: #2c46ce;       /* primary-700，7.31:1 on #fff */
+  --accent-soft: rgba(75, 113, 253, 0.085);
+  --accent-soft-hover: rgba(75, 113, 253, 0.14);
+  --accent-surface: rgba(75, 113, 253, 0.06);
+  --accent-surface-hover: rgba(75, 113, 253, 0.11);
+  --accent-border: rgba(75, 113, 253, 0.20);
+  --accent-ring: rgba(75, 113, 253, 0.36);
+  --accent-glow: rgba(75, 113, 253, 0.16);
+  --accent-halo: rgba(75, 113, 253, 0.08);
+  --accent-sheen: linear-gradient(90deg, transparent, rgba(75, 113, 253, 0.28), transparent);
+  --focus-ring: 0 0 0 2px rgba(75, 113, 253, 0.32);
+
+  --success: #1f8f5a;          --success-text: #157046;  /* 6.1:1 */
+  --success-soft: rgba(31, 143, 90, 0.09);   --success-border: rgba(31, 143, 90, 0.28);
+  --warning: #c27f12;          --warning-text: #935b00;  /* 5.6:1 */
+  --warning-soft: rgba(194, 127, 18, 0.10);  --warning-border: rgba(194, 127, 18, 0.30);
+  --danger: #d93d42;           --danger-text: #c0282e;   /* 5.8:1 */
+  --danger-soft: rgba(217, 61, 66, 0.08);    --danger-border: rgba(217, 61, 66, 0.28);
+  --neutral-soft: rgba(20, 20, 15, 0.05);
+
+  --chroma-cyan: #0284c7;      --chroma-cyan-text: #0369a1;    --chroma-cyan-soft: rgba(2, 132, 199, 0.10);
+  --chroma-violet: #6d5ce8;    --chroma-violet-text: #5644cf;  --chroma-violet-soft: rgba(109, 92, 232, 0.10);
+  --chroma-teal: #0d9488;      --chroma-teal-text: #0f766e;    --chroma-teal-soft: rgba(13, 148, 136, 0.10);
+  --chroma-amber: #c27f12;     --chroma-amber-text: #935b00;   --chroma-amber-soft: rgba(194, 127, 18, 0.11);
+  --chroma-rose: #db2777;      --chroma-rose-text: #be185d;    --chroma-rose-soft: rgba(219, 39, 119, 0.09);
+  --flow-a: rgba(75, 113, 253, 0.36);
+  --flow-b: rgba(14, 165, 233, 0.28);
+  --flow-c: rgba(124, 102, 255, 0.28);
+  --flow-d: rgba(13, 148, 136, 0.18);
+  --ambient-orb-1: rgba(75, 113, 253, 0.19);
+  --ambient-orb-2: rgba(14, 165, 233, 0.15);
+  --ambient-orb-3: rgba(124, 102, 255, 0.16);
+  --ambient-orb-4: rgba(13, 148, 136, 0.11);
+
+  --probe-ok: #2f9e69;
+  --probe-warn: #cf9020;
+  --probe-err: #d93d42;
+  --probe-idle: rgba(20, 20, 15, 0.10);
+
+  --chart-1: #3e63ef;
+  --chart-2: #1f8f9c;
+  --chart-3: #b8822f;
+  --chart-4: #3a9a68;
+  --chart-5: #c95a49;
+  --chart-6: #707788;
+  --chart-grid: rgba(20, 20, 15, 0.07);
+  --chart-axis: #7a7a81;
+  --chart-area-top: rgba(62, 99, 239, 0.16);
+  --chart-area-bottom: rgba(62, 99, 239, 0);
+
+  --canvas-bg: #f6f6f5;
+  --canvas-dot: rgba(20, 20, 15, 0.12);
+  --canvas-dot-major: rgba(20, 20, 15, 0.2);
+  --canvas-edge: rgba(62, 99, 239, 0.5);
+  --canvas-edge-flow: #3e63ef;
+  --canvas-selection: rgba(62, 99, 239, 0.08);
+  --canvas-minimap-mask: rgba(248, 248, 247, 0.7);
+
+  /* 浅色主题代码终端保持深色：开发者心智中终端即深色，且与品牌石墨呼应 */
+  --code-bg: #161617;
+  --code-chrome: #1d1d1f;
+  --code-text: #dcdce0;
+  --code-comment: #80808a;   /* 4.6:1 */
+  --code-keyword: #97adff;
+  --code-string: #a6d8ae;
+  --code-number: #ecbc66;
+  --code-func: #ededee;
+  --code-punct: #8f8f97;
+  --code-env: #e6a297;
+
+  --shadow-xs: 0 1px 2px rgba(20, 20, 15, 0.05);
+  --shadow-sm: 0 2px 6px rgba(20, 20, 15, 0.06);
+  --shadow-md: 0 8px 20px -6px rgba(20, 20, 15, 0.10);
+  --shadow-pop: 0 14px 36px -8px rgba(20, 20, 15, 0.14), 0 2px 8px rgba(20, 20, 15, 0.05);
+  --shadow-modal: 0 32px 80px -16px rgba(20, 20, 15, 0.20), 0 8px 24px -8px rgba(20, 20, 15, 0.08);
+  --shadow-node-selected: 0 0 0 1.5px rgba(62, 99, 239, 0.45), 0 12px 32px -10px rgba(62, 99, 239, 0.18);
+
+  --spot-border: rgba(20, 20, 15, 0.06);
+  --spot-fill: rgba(75, 113, 253, 0.058);
+  --shimmer: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.7) 50%, transparent 100%);
+  --skeleton-base: rgba(20, 20, 15, 0.06);
+  --pulse-core: #3558e6;
+  --pulse-trail: rgba(53, 88, 230, 0);
+  --field-dot: rgba(24, 24, 26, 0.20);
+  --field-dot-active: rgba(53, 88, 230, 0.92);
+  --field-line: rgba(53, 88, 230, 0.11);
+}
+
+/* --------------------------------------------------------------------------
+   3. Reduced motion — 优雅降级
+   位移/缩放/循环全部关闭；保留 ≤150ms 的透明度淡变，让状态变化仍可感知。
+   组件侧约定：所有循环动画必须挂在 .motion-ambient 或使用 --dur-ambient，
+   以便本规则统一接管；canvas/JS 动效需读取 matchMedia 并渲染静帧。
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-instant: 1ms;
+    --dur-base: 120ms;
+    --dur-smooth: 150ms;
+    --dur-slow: 150ms;
+    --dur-count: 1ms;
+    --stagger-list: 0ms;
+    --stagger-card: 0ms;
+    --stagger-line: 0ms;
+    --shift-xs: 0px;
+    --shift-sm: 0px;
+    --shift-md: 0px;
+    --shift-lg: 0px;
+    --shift-xl: 0px;
+    --press-scale: 1;
+    --press-scale-card: 1;
+    --enter-scale-modal: 1;
+    --enter-scale-pop: 1;
+    --enter-scale-node: 1;
+    --ease-spring-snappy: var(--ease-subtle);
+    --ease-spring: var(--ease-subtle);
+  }
+  .motion-ambient,
+  [data-motion="ambient"] {
+    animation: none !important;
+  }
+}
+
+/* 用户在控制台头像菜单里手动关闭动效（与系统设置取并集） */
+[data-motion="reduced"] {
+  --dur-instant: 1ms;
+  --dur-base: 120ms;
+  --dur-smooth: 150ms;
+  --dur-slow: 150ms;
+  --dur-count: 1ms;
+  --stagger-list: 0ms;
+  --stagger-card: 0ms;
+  --stagger-line: 0ms;
+  --shift-sm: 0px;
+  --shift-md: 0px;
+  --shift-lg: 0px;
+  --shift-xl: 0px;
+  --press-scale: 1;
+  --press-scale-card: 1;
+  --enter-scale-modal: 1;
+  --enter-scale-pop: 1;
+  --enter-scale-node: 1;
+}
+
+/* --------------------------------------------------------------------------
+   4. Global numeric rule — 价格、倍率、Token、延迟强制等宽数字
+   -------------------------------------------------------------------------- */
+.num,
+[data-num],
+.tabular {
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-feature-settings: "tnum" 1, "zero" 1, "cv11" 1;
+}
+
+/* --------------------------------------------------------------------------
+   5. Tailwind v4 mapping
+   在 apps/<app>/src/styles/app.css 中：
+     @import "tailwindcss";
+     @import "@66code/design-tokens/tokens.css";
+   然后即可使用 bg-surface-2 / text-fg-secondary / border-line / ease-silk /
+   duration-base / rounded-lg / font-mono 等工具类。浏览器直接加载本文件时
+   会安全忽略该 at-rule。
+   -------------------------------------------------------------------------- */
+@theme inline {
+  --color-surface-0: var(--bg-0);
+  --color-surface-1: var(--bg-1);
+  --color-surface-2: var(--bg-2);
+  --color-surface-3: var(--bg-3);
+  --color-surface-4: var(--bg-4);
+  --color-surface-5: var(--bg-5);
+  --color-overlay: var(--bg-overlay);
+  --color-inverse: var(--bg-inverse);
+  --color-scrim: var(--scrim);
+
+  --color-line-subtle: var(--border-subtle);
+  --color-line: var(--border-default);
+  --color-line-strong: var(--border-strong);
+  --color-line-emphasis: var(--border-emphasis);
+
+  --color-fg: var(--text-primary);
+  --color-fg-secondary: var(--text-secondary);
+  --color-fg-tertiary: var(--text-tertiary);
+  --color-fg-disabled: var(--text-disabled);
+  --color-fg-inverse: var(--text-inverse);
+  --color-fg-on-accent: var(--text-on-accent);
+
+  --color-brand: var(--brand);
+  --color-accent: var(--accent);
+  --color-accent-solid: var(--accent-solid);
+  --color-accent-solid-hover: var(--accent-solid-hover);
+  --color-accent-text: var(--accent-text);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-surface: var(--accent-surface);
+  --color-accent-border: var(--accent-border);
+  --color-accent-glow: var(--accent-glow);
+  --color-select: var(--select-bg);
+  --color-select-hover: var(--select-bg-hover);
+  --color-select-accent: var(--select-accent-bg);
+  --color-select-card: var(--select-card-bg);
+  --color-chroma-cyan: var(--chroma-cyan);
+  --color-chroma-violet: var(--chroma-violet);
+  --color-chroma-teal: var(--chroma-teal);
+  --color-chroma-amber: var(--chroma-amber);
+  --color-chroma-rose: var(--chroma-rose);
+
+  --color-success: var(--success);
+  --color-success-text: var(--success-text);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-text: var(--warning-text);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-text: var(--danger-text);
+  --color-danger-soft: var(--danger-soft);
+
+  --color-probe-ok: var(--probe-ok);
+  --color-probe-warn: var(--probe-warn);
+  --color-probe-err: var(--probe-err);
+  --color-probe-idle: var(--probe-idle);
+
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+
+  --font-sans: var(--font-sans);
+  --font-display: var(--font-display);
+  --font-mono: var(--font-mono);
+
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+  --radius-2xl: var(--radius-2xl);
+
+  --shadow-sm: var(--shadow-sm);
+  --shadow-md: var(--shadow-md);
+  --shadow-pop: var(--shadow-pop);
+  --shadow-modal: var(--shadow-modal);
+  --shadow-select: var(--select-glow);
+
+  --ease-silk: var(--ease-silk);
+  --ease-spring-snappy: var(--ease-spring-snappy);
+  --ease-spring: var(--ease-spring);
+  --ease-subtle: var(--ease-subtle);
+  --ease-exit: var(--ease-exit);
+  --ease-emphasized: var(--ease-emphasized);
+
+  --animate-shimmer: shimmer var(--dur-shimmer) var(--ease-linear) infinite;
+  --animate-breathe: breathe var(--dur-ambient) var(--ease-subtle) infinite;
+  --animate-pop-in: pop-in var(--dur-base) var(--ease-spring-snappy) both;
+}
+
+/* --------------------------------------------------------------------------
+   7. Canonical keyframes（全部仅使用 transform / opacity / clip-path）
+   -------------------------------------------------------------------------- */
+@keyframes shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@keyframes breathe {
+  0%, 100% { opacity: 0.55; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+@keyframes pop-in {
+  from { opacity: 0; transform: scale(var(--enter-scale-pop)) translateY(var(--shift-sm)); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(var(--shift-lg)); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes line-reveal {
+  from { clip-path: inset(0 0 100% 0); transform: translateY(32%); }
+  to { clip-path: inset(0 0 -12% 0); transform: none; }
+}
+@keyframes node-pop {
+  0% { opacity: 0; transform: scale(var(--enter-scale-node)); }
+  60% { opacity: 1; }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes ring-pulse {
+  0% { opacity: 0.55; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.9); }
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes dash-flow {
+  to { stroke-dashoffset: -24; } /* 仅限 ≤ 12 条 SVG 细线，见 01 §6.4 例外条款 */
+}
+@keyframes card-flow {
+  0%   { transform: translate3d(-10%, -7%, 0) rotate(0deg) scale(1.06); }
+  25%  { transform: translate3d(8%, -10%, 0) rotate(90deg) scale(1.14); }
+  50%  { transform: translate3d(10%, 8%, 0) rotate(180deg) scale(1.08); }
+  75%  { transform: translate3d(-8%, 10%, 0) rotate(270deg) scale(1.13); }
+  100% { transform: translate3d(-10%, -7%, 0) rotate(360deg) scale(1.06); }
+}
+@keyframes card-flow-rev {
+  0%   { transform: translate3d(9%, 8%, 0) rotate(0deg) scale(1.08); }
+  50%  { transform: translate3d(-10%, -7%, 0) rotate(-180deg) scale(1.15); }
+  100% { transform: translate3d(9%, 8%, 0) rotate(-360deg) scale(1.08); }
+}
+@keyframes ambient-drift-a {
+  0%   { transform: translate3d(-6%, -4%, 0) scale(1.04) rotate(0deg); }
+  33%  { transform: translate3d(7%, -5%, 0) scale(1.10) rotate(6deg); }
+  66%  { transform: translate3d(3%, 7%, 0) scale(1.02) rotate(-5deg); }
+  100% { transform: translate3d(-6%, -4%, 0) scale(1.04) rotate(0deg); }
+}
+@keyframes ambient-drift-b {
+  0%   { transform: translate3d(6%, 5%, 0) scale(1.06) rotate(0deg); }
+  40%  { transform: translate3d(-7%, 3%, 0) scale(1.02) rotate(-7deg); }
+  75%  { transform: translate3d(-3%, -6%, 0) scale(1.10) rotate(5deg); }
+  100% { transform: translate3d(6%, 5%, 0) scale(1.06) rotate(0deg); }
+}
+@keyframes bar-grow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@keyframes chart-draw {
+  from { clip-path: inset(0 100% 0 0); opacity: 0.25; }
+  to { clip-path: inset(0 0 0 0); opacity: 1; }
+}

@@ -1,0 +1,43 @@
+{
+  "id": "aider",
+  "name": "Aider",
+  "vendor": "Aider",
+  "tier": "tier1-cli",
+  "category": "coding-cli",
+  "description": "经典开源 Git-native 终端结对编程代理，兼容全系 OpenAI / Anthropic 兼容网关。",
+  "descriptionEn": "Battle-tested open-source Git-native AI pair programming CLI compatible with OpenAI/Anthropic relays.",
+  "homepage": "https://aider.chat",
+  "binary": "aider",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "pip",
+    "packageName": "aider-install",
+    "command": "python -m pip install -U aider-chat",
+    "mirrorCommand": "python -m pip install -U aider-chat -i https://pypi.tuna.tsinghua.edu.cn/simple",
+    "url": "https://aider.chat/docs/install.html",
+    "requires": ["python", "git"]
+  },
+  "config": {
+    "format": "yaml",
+    "pathTemplate": "~/.aider.conf.yml",
+    "protocol": "openai-chat",
+    "appendV1": true,
+    "defaultModel": "openai/claude-sonnet-5-5",
+    "envKeys": {
+      "baseUrl": "OPENAI_API_BASE",
+      "apiKey": "OPENAI_API_KEY"
+    }
+  },
+  "session": {
+    "format": "none",
+    "pathTemplate": ""
+  },
+  "assets": {
+    "rulesFile": "CONVENTIONS.md"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

@@ -1,0 +1,38 @@
+{
+  "id": "windsurf",
+  "name": "Windsurf",
+  "vendor": "Codeium / Windsurf",
+  "tier": "tier2-gui",
+  "category": "ide-gui",
+  "description": "Agentic AI 桌面 IDE；支持官方安装包直达、项目外部打开及 MCP / Rules 规则资产同步。",
+  "descriptionEn": "Agentic AI IDE with official installer launch, project open, and MCP/Rules asset synchronization.",
+  "homepage": "https://windsurf.com/download",
+  "binary": "windsurf",
+  "detectPaths": {
+    "windows": ["%LOCALAPPDATA%\\Programs\\Windsurf\\Windsurf.exe"],
+    "macos": ["/Applications/Windsurf.app"],
+    "linux": ["/usr/bin/windsurf"]
+  },
+  "install": {
+    "kind": "official-url",
+    "url": "https://windsurf.com/download"
+  },
+  "config": {
+    "format": "none",
+    "pathTemplate": "~/.codeium/windsurf/mcp_config.json",
+    "protocol": "openai-chat"
+  },
+  "session": {
+    "format": "none",
+    "pathTemplate": ""
+  },
+  "assets": {
+    "mcpConfigPath": "~/.codeium/windsurf/mcp_config.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": ".windsurfrules"
+  },
+  "supportsEmbeddedPty": false,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": false,
+  "builtin": true
+}

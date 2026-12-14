@@ -1,0 +1,41 @@
+{
+  "id": "goose",
+  "name": "Goose",
+  "vendor": "Block",
+  "tier": "tier1-cli",
+  "category": "coding-cli",
+  "description": "Block 开源的可扩展本地开发代理，原生支持 MCP 扩展与自定义 OpenAI/Anthropic 网关。",
+  "descriptionEn": "Block open-source extensible local developer agent with native MCP and custom provider support.",
+  "homepage": "https://block.github.io/goose/",
+  "binary": "goose",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "github-release",
+    "repo": "block/goose",
+    "url": "https://github.com/block/goose/releases",
+    "requires": ["git"]
+  },
+  "config": {
+    "format": "yaml",
+    "pathTemplate": "~/.config/goose/config.yaml",
+    "protocol": "openai-chat",
+    "appendV1": true,
+    "defaultModel": "claude-sonnet-5-5",
+    "envKeys": {
+      "baseUrl": "OPENAI_HOST",
+      "apiKey": "OPENAI_API_KEY"
+    }
+  },
+  "session": {
+    "format": "generic-jsonl",
+    "pathTemplate": "~/.local/share/goose/sessions"
+  },
+  "assets": {
+    "rulesFile": ".goosehints"
+  },
+  "launchArgs": ["session"],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

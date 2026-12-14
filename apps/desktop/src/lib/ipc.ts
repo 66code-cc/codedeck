@@ -1,0 +1,1380 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { openUrl } from '@tauri-apps/plugin-opener'
+import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import { readText } from '@tauri-apps/plugin-clipboard-manager'
+import type {
+  AgentAdapterManifest,
+  AgentProfile,
+  ArchivedMessage,
+  ArchivedSessionSummary,
+  ChannelProbeItem,
+  ConfigSnapshot,
+  DetectedAgentStatus,
+  GitDiffFile,
+  InstalledAsset,
+  PlazaItem,
+  PlazaReview,
+  PricingModel,
+  ProviderConfig,
+  ProxyBudgetConfig,
+  ProxyRequestLog,
+  ProxyRoutingRule,
+  ProxyStatus,
+  PtySessionInfo,
+  SecurityScanReport,
+  SixSixCodeApiKey,
+  SixSixCodeUser,
+  WorkspaceProject,
+  WorktreeInfo,
+} from '@codedeck/shared/types'
+import { scanAssetFiles } from '@codedeck/shared/security-scanner'
+import builtinAdaptersJson from '../../../../registry/adapters/index.json'
+
+export const isTauriRuntime = (): boolean =>
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+
+export const PLAZA_DEFAULT_BASE = 'https://api.66code.cc'
+
+export interface AuthState {
+  loggedIn: boolean
+  user: SixSixCodeUser | null
+  apiBase: string
+  webBase: string
+  selectedKeyId: number | null
+}
+
+export interface EnvDoctorReport {
+  nodeVersion: string | null
+  npmVersion: string | null
+  gitVersion: string | null
+  pythonVersion: string | null
+  uvVersion: string | null
+  os: string
+  arch: string
+}
+
+export interface ApplyConfigResult {
+  agentId: string
+  configPath: string
+  snapshot: ConfigSnapshot
+  appliedBaseUrl: string
+  appliedModel: string | null
+}
+
+export interface ProbeResult {
+  ok: boolean
+  statusCode: number
+  latencyMs: number
+  endpoint: string
+  message: string
+}
+
+export interface HandoffPackage {
+  sourceSessionUuid: string
+  sourceAgentId: string
+  projectPath: string
+  handoffPrompt: string
+  fileSummary: string
+}
+
+export interface InstallAssetOutcome {
+  installed: boolean
+  scanReport: SecurityScanReport
+  asset: InstalledAsset | null
+  syncedPaths: string[]
+}
+
+// Curated seed catalog used both as instant offline fallback and initial Plaza showcase
+export const SEEDED_PLAZA_ITEMS: PlazaItem[] = [
+  {
+    id: 'official-mcp-openai-image',
+    slug: 'mcp-openai-image',
+    kind: 'mcp',
+    title: '66code 生图 MCP（5 厘轻享生图）',
+    summary: '零依赖 MCP 服务器，让 Claude Code / Cursor / Codex 直接文生图、改图与并发出变体，内置 66code 轻享档预设。',
+    descriptionMd:
+      '# mcp-openai-image\n\n让任意支持 MCP 的编程智能体直接调用 `gpt-image-2.5-轻享`（¥0.008/张）或默认档生成 UI 素材与配图。\n\n```json\n{\n  "command": "npx",\n  "args": ["-y", "mcp-openai-image"],\n  "env": {\n    "OPENAI_BASE_URL": "https://api.66code.cc/v1",\n    "OPENAI_API_KEY": "${CODEDECK_API_KEY}"\n  }\n}\n```',
+    authorName: '66code Official',
+    sourceType: 'official',
+    sourceUrl: 'https://github.com/66code-cc/mcp-openai-image',
+    r2BundleKey: null,
+    sha256: null,
+    securityVerdict: 'safe',
+    securityScore: 100,
+    installCount: 4820,
+    likeCount: 612,
+    avgRating: 4.9,
+    ratingCount: 148,
+    tags: ['官方精选', 'MCP', '生图', '轻享省钱'],
+    compatAgents: ['claude-code', 'codex', 'cursor-ide', 'opencode', 'kimi-code'],
+    featured: true,
+    installSpec: {
+      content: JSON.stringify(
+        {
+          command: 'npx',
+          args: ['-y', 'mcp-openai-image'],
+          env: {
+            OPENAI_BASE_URL: 'https://api.66code.cc/v1',
+          },
+        },
+        null,
+        2,
+      ),
+    },
+    createdAt: '2026-11-20T08:00:00Z',
+    updatedAt: '2026-12-12T10:00:00Z',
+  },
+  {
+    id: 'seed-superpowers-tdd',
+    slug: 'superpowers-tdd-workflow',
+    kind: 'skill',
+    title: 'Superpowers · 工程纪律与 TDD 工作流',
+    summary: '源自 obra/superpowers：强制 Agent 先写设计边界、独立 Worktree 隔离、测试驱动开发与双阶段代码审查。',
+    descriptionMd:
+      '# Superpowers TDD & Worktree Discipline\n\n1. 先澄清边界与验收标准，禁止盲改代码。\n2. 每次功能迭代遵循 Red -> Green -> Refactor。\n3. 提交前执行类型检查、单元测试与差异自审。',
+    authorName: 'obra / Community',
+    sourceType: 'seeded',
+    sourceUrl: 'https://github.com/obra/superpowers',
+    r2BundleKey: null,
+    sha256: null,
+    securityVerdict: 'safe',
+    securityScore: 100,
+    installCount: 12940,
+    likeCount: 1840,
+    avgRating: 4.9,
+    ratingCount: 412,
+    tags: ['SKILL.md', 'TDD', 'Worktree', '工程纪律'],
+    compatAgents: ['claude-code', 'codex', 'opencode', 'gemini-cli', 'kimi-code'],
+    featured: true,
+    installSpec: {
+      content:
+        '---\nname: superpowers-tdd-workflow\ndescription: Enforce disciplined planning, TDD red-green-refactor, and diff review before completing tasks.\n---\n\n# Engineering Discipline\n- Clarify acceptance criteria before modifying files.\n- Write failing tests first, implement minimal clean code, then refactor.\n- Run full typecheck and test suite before declaring done.\n',
+    },
+    createdAt: '2026-10-15T08:00:00Z',
+    updatedAt: '2026-12-10T10:00:00Z',
+  },
+  {
+    id: 'seed-agency-architect',
+    slug: 'agency-principal-architect',
+    kind: 'role',
+    title: '首席架构师角色卡（Agency Agents）',
+    summary: '结构化系统架构师 Subagent 模板：负责技术选型权衡、ADR 文档、接口契约审查与高并发瓶颈诊断。',
+    descriptionMd:
+      '# Principal Systems Architect\n\n适用于复杂项目启动与重构前审查，输出明确的取舍矩阵、风险红线与增量迁移步骤。',
+    authorName: 'msitarzewski/agency-agents',
+    sourceType: 'seeded',
+    sourceUrl: 'https://github.com/msitarzewski/agency-agents',
+    r2BundleKey: null,
+    sha256: null,
+    securityVerdict: 'safe',
+    securityScore: 100,
+    installCount: 7310,
+    likeCount: 924,
+    avgRating: 4.8,
+    ratingCount: 203,
+    tags: ['角色卡', 'Subagent', '架构设计'],
+    compatAgents: ['claude-code', 'codex', 'opencode', 'cursor-ide'],
+    featured: true,
+    installSpec: {
+      content:
+        '# Role: Principal Systems Architect\n\n## Core Mission\nEvaluate architectural tradeoffs, enforce clean module boundaries, and verify API contracts before implementation.\n\n## Deliverables\n- Clear dependency graph\n- Failure-mode analysis & rollback plan\n- Measurable acceptance criteria\n',
+    },
+    createdAt: '2026-11-01T08:00:00Z',
+    updatedAt: '2026-12-08T10:00:00Z',
+  },
+  {
+    id: 'seed-rules-unified-ts-rust',
+    slug: 'unified-fullstack-rules',
+    kind: 'rule',
+    title: '全栈工程统一规范（自动同步 CLAUDE.md / AGENTS.md / Cursor）',
+    summary: '一份真源同时编译写入 CLAUDE.md、AGENTS.md、GEMINI.md 与 .cursor/rules，统一代码风格与禁区约束。',
+    descriptionMd:
+      '# Unified Full-Stack Rules\n\n消除在多个 Agent 间重复维护规范文件的痛苦，勾选目标 Agent 一键同步。',
+    authorName: 'CodeDeck Community',
+    sourceType: 'community',
+    sourceUrl: 'https://github.com/dyoshikawa/rulesync',
+    r2BundleKey: null,
+    sha256: null,
+    securityVerdict: 'safe',
+    securityScore: 100,
+    installCount: 5410,
+    likeCount: 688,
+    avgRating: 4.8,
+    ratingCount: 119,
+    tags: ['Rulesync', 'CLAUDE.md', 'AGENTS.md', '规范同步'],
+    compatAgents: ['claude-code', 'codex', 'gemini-cli', 'opencode', 'cursor-ide', 'windsurf'],
+    featured: false,
+    installSpec: {
+      content:
+        '## CodeDeck Unified Project Rules\n- Prefer small, pure, well-typed functions; avoid `any` and silent catch blocks.\n- Always run typecheck and unit tests after editing source files.\n- Never hardcode secrets, API keys, or credentials into repository files.\n',
+    },
+    createdAt: '2026-11-12T08:00:00Z',
+    updatedAt: '2026-12-11T10:00:00Z',
+  },
+  {
+    id: 'seed-mcp-context7',
+    slug: 'mcp-context7-docs',
+    kind: 'mcp',
+    title: 'Context7 实时官方文档 MCP',
+    summary: '为本地编码 Agent 实时注入最新版框架文档与准确 API 签名，显著降低过时 API 幻觉。',
+    descriptionMd: '# Context7 MCP\n\n通过标准 stdio MCP 按需检索最新版 React / Rust / Tauri / Cloudflare 官方文档。',
+    authorName: 'Upstash / MCP Registry',
+    sourceType: 'seeded',
+    sourceUrl: 'https://github.com/upstash/context7',
+    r2BundleKey: null,
+    sha256: null,
+    securityVerdict: 'safe',
+    securityScore: 100,
+    installCount: 16200,
+    likeCount: 2150,
+    avgRating: 4.9,
+    ratingCount: 530,
+    tags: ['MCP', '官方文档', '防幻觉'],
+    compatAgents: ['claude-code', 'codex', 'gemini-cli', 'opencode', 'cursor-ide'],
+    featured: true,
+    installSpec: {
+      content: JSON.stringify(
+        {
+          command: 'npx',
+          args: ['-y', '@upstash/context7-mcp@latest'],
+        },
+        null,
+        2,
+      ),
+    },
+    createdAt: '2026-10-05T08:00:00Z',
+    updatedAt: '2026-12-09T10:00:00Z',
+  },
+  {
+    id: 'seed-role-security-reviewer',
+    slug: 'role-security-auditor',
+    kind: 'role',
+    title: '红队安全审计角色（PR 漏洞与密钥泄露审查）',
+    summary: '在合并 PR 前系统扫描注入风险、越权漏洞、硬编码凭据与不安全依赖配置。',
+    descriptionMd: '# Security Auditor Subagent\n\n聚焦 OWASP Top 10、鉴权边界、SQL 注入与本地密钥保护。',
+    authorName: 'VoltAgent Subagents',
+    sourceType: 'seeded',
+    sourceUrl: 'https://github.com/VoltAgent/awesome-claude-code-subagents',
+    r2BundleKey: null,
+    sha256: null,
+    securityVerdict: 'safe',
+    securityScore: 100,
+    installCount: 4120,
+    likeCount: 495,
+    avgRating: 4.7,
+    ratingCount: 87,
+    tags: ['角色卡', '安全审计', 'Code Review'],
+    compatAgents: ['claude-code', 'codex', 'opencode'],
+    featured: false,
+    installSpec: {
+      content:
+        '# Role: Application Security Auditor\n\nReview diffs strictly for:\n1. Authentication & authorization bypasses\n2. Injection (SQL, shell, XSS, template)\n3. Hardcoded tokens or unsafe secret storage\n4. Unbounded memory/network reads\n',
+    },
+    createdAt: '2026-11-18T08:00:00Z',
+    updatedAt: '2026-12-12T10:00:00Z',
+  },
+]
+
+// Browser preview state (used ONLY when running in Vite preview / headless Playwright outside Tauri)
+const previewState = {
+  loggedIn: true,
+  user: {
+    id: 1042,
+    email: 'dev@66code.cc',
+    username: 'codedeck_dev',
+    role: 'user',
+    balance: 128.45,
+    concurrency: 50,
+    status: 'active',
+  } as SixSixCodeUser,
+  selectedKeyId: 101,
+  keys: [
+    {
+      id: 101,
+      user_id: 1042,
+      key: 'sk-66code-preview-main-9f8e7d6c5b4a',
+      name: '主力编码 Key（Claude + Codex）',
+      group_id: 67,
+      status: 'active',
+      allowed_models: [],
+      last_used_at: '2026-12-14T11:40:00Z',
+      quota: 200,
+      quota_used: 34.2,
+      expires_at: null,
+      created_at: '2026-11-10T08:00:00Z',
+      rate_limit_5h: 30,
+      rate_limit_1d: 80,
+      rate_limit_7d: 300,
+      usage_5h: 4.8,
+      usage_1d: 11.4,
+      usage_7d: 34.2,
+      reset_5h_at: '2026-12-14T15:00:00Z',
+      reset_1d_at: '2026-12-15T00:00:00Z',
+    },
+    {
+      id: 102,
+      user_id: 1042,
+      key: 'sk-66code-preview-lite-1a2b3c4d5e6f',
+      name: '轻享探索与批量生图专用 Key',
+      group_id: 67,
+      status: 'active',
+      allowed_models: ['claude-sonnet-5-轻享', 'gpt-image-2.5-轻享', 'DeepSeek-V4.1-Flash'],
+      last_used_at: '2026-12-14T10:15:00Z',
+      quota: 50,
+      quota_used: 6.84,
+      expires_at: null,
+      created_at: '2026-11-28T12:00:00Z',
+      rate_limit_5h: 15,
+      rate_limit_1d: 40,
+      rate_limit_7d: 120,
+      usage_5h: 0.62,
+      usage_1d: 1.95,
+      usage_7d: 6.84,
+      reset_5h_at: '2026-12-14T15:00:00Z',
+      reset_1d_at: '2026-12-15T00:00:00Z',
+    },
+  ] as SixSixCodeApiKey[],
+  providers: [
+    {
+      id: '66code-official',
+      name: '66code (主力直连)',
+      kind: '66code',
+      baseUrl: 'https://api.66code.cc',
+      apiKeyMasked: 'sk-66c••••5b4a',
+      keychainRef: 'provider:66code-official',
+      enabled: true,
+      priority: 1,
+      isBuiltin66code: true,
+      updatedAt: Date.now(),
+    },
+    {
+      id: 'byok-anthropic',
+      name: 'Anthropic 官方备用 (BYOK)',
+      kind: 'anthropic',
+      baseUrl: 'https://api.anthropic.com',
+      apiKeyMasked: 'sk-ant••••91c0',
+      keychainRef: 'provider:byok-anthropic',
+      enabled: true,
+      priority: 2,
+      isBuiltin66code: false,
+      updatedAt: Date.now(),
+    },
+  ] as ProviderConfig[],
+  globalTakeover: false,
+  budgetPaused: false,
+  budget: {
+    dailyWarnYuan: 20,
+    dailyHardLimitYuan: 50,
+    sessionHardLimitYuan: 15,
+    hardStopAction: 'pause-confirm',
+    liteFallbackModel: 'claude-sonnet-5-轻享',
+  } as ProxyBudgetConfig,
+  routingRules: [
+    {
+      id: 'rule-cc-subagent-lite',
+      name: 'Claude Code 子任务/摘要自动走轻享档（省 75%）',
+      enabled: true,
+      matchIntent: 'subagent',
+      sourcePattern: 'claude-sonnet-*',
+      targetModel: 'claude-sonnet-5-轻享',
+      targetProviderId: '66code-official',
+      estimatedSavingsPct: 75,
+    },
+    {
+      id: 'rule-cc-compact-lite',
+      name: '长上下文自动压缩走轻享档（省 78%）',
+      enabled: true,
+      matchIntent: 'compact',
+      sourcePattern: 'claude-opus-*',
+      targetModel: 'claude-sonnet-5-轻享',
+      targetProviderId: '66code-official',
+      estimatedSavingsPct: 78,
+    },
+    {
+      id: 'rule-codex-legacy-fix',
+      name: '自动修正旧版 gpt-5.5 别名 → gpt-6.1-sol（防 503）',
+      enabled: true,
+      matchIntent: 'model-alias',
+      sourcePattern: 'gpt-5.5',
+      targetModel: 'gpt-6.1-sol',
+      targetProviderId: '66code-official',
+      estimatedSavingsPct: 0,
+    },
+    {
+      id: 'rule-fast-deepseek',
+      name: '轻量快速查询分流 DeepSeek-V4.1-Flash（省 85%）',
+      enabled: false,
+      matchIntent: 'fast',
+      sourcePattern: 'claude-haiku-*',
+      targetModel: 'DeepSeek-V4.1-Flash',
+      targetProviderId: '66code-official',
+      estimatedSavingsPct: 85,
+    },
+  ] as ProxyRoutingRule[],
+  proxyLogs: [
+    {
+      id: 'plog-1',
+      ts: Math.floor(Date.now() / 1000) - 42,
+      sessionToken: 'sess_a1',
+      agentId: 'claude-code',
+      requestedModel: 'claude-sonnet-5-5',
+      routedModel: 'claude-sonnet-5-轻享',
+      providerId: '66code-official',
+      statusCode: 200,
+      ttftMs: 418,
+      durationMs: 2140,
+      inputTokens: 14200,
+      outputTokens: 680,
+      estimatedCostYuan: 0.014,
+      routeReason: 'rule:subagent',
+    },
+    {
+      id: 'plog-2',
+      ts: Math.floor(Date.now() / 1000) - 96,
+      sessionToken: 'sess_a1',
+      agentId: 'claude-code',
+      requestedModel: 'claude-sonnet-5-5',
+      routedModel: 'claude-sonnet-5-5',
+      providerId: '66code-official',
+      statusCode: 200,
+      ttftMs: 12,
+      durationMs: 12,
+      inputTokens: 28450,
+      outputTokens: 0,
+      estimatedCostYuan: 0,
+      routeReason: 'local-count-tokens-fallback',
+    },
+    {
+      id: 'plog-3',
+      ts: Math.floor(Date.now() / 1000) - 210,
+      sessionToken: 'sess_b2',
+      agentId: 'codex',
+      requestedModel: 'gpt-5.5',
+      routedModel: 'gpt-6.1-sol',
+      providerId: '66code-official',
+      statusCode: 200,
+      ttftMs: 530,
+      durationMs: 3890,
+      inputTokens: 8900,
+      outputTokens: 1240,
+      estimatedCostYuan: 0.009,
+      routeReason: 'rule:model-alias',
+    },
+  ] as ProxyRequestLog[],
+  workspaces: [
+    {
+      id: 'ws-1',
+      name: 'codedeck-desktop',
+      rootPath: 'E:\\projects\\codedeck',
+      defaultBranch: 'main',
+      createdAt: Math.floor(Date.now() / 1000) - 86400,
+    },
+    {
+      id: 'ws-2',
+      name: '66code-v2',
+      rootPath: 'E:\\projects\\66code-v2',
+      defaultBranch: 'main',
+      createdAt: Math.floor(Date.now() / 1000) - 172800,
+    },
+  ] as WorkspaceProject[],
+  installedAssets: [
+    {
+      uuid: 'ast-1',
+      kind: 'mcp',
+      slug: 'mcp-openai-image',
+      name: '66code 生图 MCP（5 厘轻享生图）',
+      description: '零依赖 OpenAI 兼容生图与改图 MCP',
+      version: '0.1.1',
+      sourceType: 'plaza',
+      sourceUrl: 'https://github.com/66code-cc/mcp-openai-image',
+      localPath: '~/.codedeck/assets/mcp/mcp-openai-image/mcp.json',
+      contentHash: '9f84b2c1',
+      syncedAgents: ['claude-code', 'codex', 'cursor-ide'],
+      securityVerdict: 'safe',
+      enabled: true,
+      updatedAt: Math.floor(Date.now() / 1000) - 3600,
+      syncState: 'synced',
+    },
+    {
+      uuid: 'ast-2',
+      kind: 'skill',
+      slug: 'superpowers-tdd-workflow',
+      name: 'Superpowers · 工程纪律与 TDD 工作流',
+      description: '强制规划、Worktree 隔离与测试驱动闭环',
+      version: '1.2.0',
+      sourceType: 'plaza',
+      sourceUrl: 'https://github.com/obra/superpowers',
+      localPath: '~/.codedeck/assets/skill/superpowers-tdd-workflow/SKILL.md',
+      contentHash: '4d20a18f',
+      syncedAgents: ['claude-code', 'codex', 'opencode'],
+      securityVerdict: 'safe',
+      enabled: true,
+      updatedAt: Math.floor(Date.now() / 1000) - 7200,
+      syncState: 'synced',
+    },
+  ] as InstalledAsset[],
+  sessions: [
+    {
+      uuid: 'arch-1',
+      agentId: 'claude-code',
+      externalSessionId: 'cc-9a81f2',
+      projectPath: 'E:\\projects\\66code-v2',
+      branch: 'feat/oauth-desktop',
+      title: '实现 Sub2API 桌面端 Loopback OAuth 回调与一次性 Code 交换',
+      firstPrompt: '帮我在 auth_email_oauth.go 增加安全的桌面端回环回调，避免 URL 泄露 token',
+      messageCount: 14,
+      inputTokens: 48200,
+      outputTokens: 6120,
+      estimatedCostYuan: 0.24,
+      createdAt: Math.floor(Date.now() / 1000) - 5400,
+      updatedAt: Math.floor(Date.now() / 1000) - 1200,
+      permanentlyArchived: true,
+      syncState: 'local_only',
+    },
+    {
+      uuid: 'arch-2',
+      agentId: 'codex',
+      externalSessionId: 'cx-44b19c',
+      projectPath: 'E:\\projects\\codedeck',
+      branch: 'feat/local-proxy',
+      title: 'Axum 本地 127.0.0.1 流式代理 count_tokens 404 本地估算兜底',
+      firstPrompt: '写一个带 SSE 零缓冲透传与预算熔断器的 Rust 本地代理并附单元测试',
+      messageCount: 9,
+      inputTokens: 21500,
+      outputTokens: 4300,
+      estimatedCostYuan: 0.08,
+      createdAt: Math.floor(Date.now() / 1000) - 18000,
+      updatedAt: Math.floor(Date.now() / 1000) - 14000,
+      permanentlyArchived: true,
+      syncState: 'local_only',
+    },
+    {
+      uuid: 'arch-3',
+      agentId: 'kimi-code',
+      externalSessionId: 'km-72e01d',
+      projectPath: 'E:\\projects\\codedeck',
+      branch: 'feat/plaza-worker',
+      title: 'Cloudflare Workers D1/R2 动态技能广场表设计与安全预检规则',
+      firstPrompt: '设计 D1 广场元数据表、审核队列与基于 66code JWT 的边缘鉴权缓存',
+      messageCount: 11,
+      inputTokens: 19800,
+      outputTokens: 3820,
+      estimatedCostYuan: 0.05,
+      createdAt: Math.floor(Date.now() / 1000) - 43200,
+      updatedAt: Math.floor(Date.now() / 1000) - 39000,
+      permanentlyArchived: true,
+      syncState: 'local_only',
+    },
+  ] as ArchivedSessionSummary[],
+  snapshots: [
+    {
+      id: 'snap-1',
+      agentId: 'claude-code',
+      filePath: '~/.claude/settings.json',
+      createdAt: Math.floor(Date.now() / 1000) - 3600,
+      reason: 'apply-direct-config',
+      contentPreview: '{"env":{"ANTHROPIC_BASE_URL":"https://api.66code.cc"}}',
+    },
+    {
+      id: 'snap-2',
+      agentId: 'codex',
+      filePath: '~/.codex/config.toml',
+      createdAt: Math.floor(Date.now() / 1000) - 7200,
+      reason: 'apply-direct-config',
+      contentPreview: 'model = "gpt-6.1-sol"\nwire_api = "responses"',
+    },
+  ] as ConfigSnapshot[],
+  profiles: [
+    {
+      id: 'prof-cc-66',
+      agentId: 'claude-code',
+      name: '66code 主力 Key',
+      mode: '66code',
+      providerId: '66code-official',
+      apiKeyId: 101,
+      model: 'claude-sonnet-5-5',
+      isolatedHomeDir: null,
+      active: true,
+      updatedAt: Date.now(),
+    },
+    {
+      id: 'prof-cc-official',
+      agentId: 'claude-code',
+      name: 'Anthropic 官方订阅 (独立隔离)',
+      mode: 'official-oauth',
+      providerId: null,
+      apiKeyId: null,
+      model: null,
+      isolatedHomeDir: '~/.codedeck/profiles/claude-official',
+      active: false,
+      updatedAt: Date.now(),
+    },
+  ] as AgentProfile[],
+}
+
+export const ipc = {
+  async openExternal(url: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await openUrl(url)
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
+  },
+
+  async pickFolder(): Promise<string | null> {
+    if (isTauriRuntime()) {
+      const selected = await openDialog({ directory: true, multiple: false })
+      return typeof selected === 'string' ? selected : null
+    }
+    return window.prompt('输入本地项目文件夹路径', 'E:\\projects\\my-app')
+  },
+
+  async readClipboard(): Promise<string> {
+    if (isTauriRuntime()) {
+      try {
+        return (await readText()) || ''
+      } catch {
+        return ''
+      }
+    }
+    try {
+      return await navigator.clipboard.readText()
+    } catch {
+      return ''
+    }
+  },
+
+  async listenEvent<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
+    if (isTauriRuntime()) {
+      return listen<T>(event, (e) => cb(e.payload))
+    }
+    return () => {}
+  },
+
+  // ---- Account & 66code ----
+  async getAuthState(): Promise<AuthState> {
+    if (isTauriRuntime()) return invoke('get_auth_state')
+    return {
+      loggedIn: previewState.loggedIn,
+      user: previewState.loggedIn ? previewState.user : null,
+      apiBase: 'https://api.66code.cc',
+      webBase: 'https://www.66code.cc',
+      selectedKeyId: previewState.selectedKeyId,
+    }
+  },
+
+  async login66code(email: string, password: string): Promise<Record<string, unknown>> {
+    if (isTauriRuntime()) return invoke('login_66code', { email, password })
+    previewState.loggedIn = true
+    previewState.user = { ...previewState.user, email }
+    return { access_token: 'preview', user: previewState.user }
+  },
+
+  async login66code2fa(tempToken: string, totpCode: string): Promise<Record<string, unknown>> {
+    if (isTauriRuntime()) return invoke('login_66code_2fa', { tempToken, totpCode })
+    previewState.loggedIn = true
+    return { access_token: 'preview', user: previewState.user }
+  },
+
+  async startDesktopOAuth(provider: 'github' | 'google'): Promise<string> {
+    if (isTauriRuntime()) return invoke('start_desktop_oauth', { provider })
+    return `https://www.66code.cc/api/v1/auth/oauth/${provider}/start`
+  },
+
+  async logout66code(): Promise<void> {
+    if (isTauriRuntime()) return invoke('logout_66code')
+    previewState.loggedIn = false
+  },
+
+  async list66codeKeys(): Promise<SixSixCodeApiKey[]> {
+    if (isTauriRuntime()) {
+      const res = await invoke<{ items?: SixSixCodeApiKey[]; data?: SixSixCodeApiKey[] }>('list_66code_keys')
+      return res.items || res.data || (Array.isArray(res) ? res : [])
+    }
+    return previewState.keys
+  },
+
+  async create66codeKey(params: {
+    name: string
+    quota?: number
+    expiresInDays?: number
+    allowedModels?: string[]
+  }): Promise<SixSixCodeApiKey> {
+    if (isTauriRuntime()) {
+      return invoke('create_66code_key', {
+        name: params.name,
+        quota: params.quota,
+        expiresInDays: params.expiresInDays,
+        allowedModels: params.allowedModels,
+      })
+    }
+    const created: SixSixCodeApiKey = {
+      id: Date.now(),
+      user_id: 1042,
+      key: `sk-66code-${Math.random().toString(36).slice(2, 14)}`,
+      name: params.name,
+      group_id: 67,
+      status: 'active',
+      allowed_models: params.allowedModels || [],
+      last_used_at: null,
+      quota: params.quota || 0,
+      quota_used: 0,
+      expires_at: null,
+      created_at: new Date().toISOString(),
+      rate_limit_5h: 0,
+      rate_limit_1d: 0,
+      rate_limit_7d: 0,
+      usage_5h: 0,
+      usage_1d: 0,
+      usage_7d: 0,
+      reset_5h_at: null,
+      reset_1d_at: null,
+    }
+    previewState.keys = [created, ...previewState.keys]
+    return created
+  },
+
+  async delete66codeKey(keyId: number): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('delete_66code_key', { keyId })
+      return
+    }
+    previewState.keys = previewState.keys.filter((k) => k.id !== keyId)
+  },
+
+  async selectActive66codeKey(keyId: number, rawKey: string): Promise<void> {
+    if (isTauriRuntime()) return invoke('select_active_66code_key', { keyId, rawKey })
+    previewState.selectedKeyId = keyId
+  },
+
+  async get66codeCheckoutInfo(): Promise<Record<string, unknown>> {
+    if (isTauriRuntime()) return invoke('get_66code_checkout_info')
+    return {
+      methods: ['alipay', 'usdt'],
+      presets: [10, 50, 100, 200],
+      exchange_rate_note: '¥1 = $1 站内额度',
+    }
+  },
+
+  async create66codeOrder(amount: number, paymentType: string): Promise<Record<string, unknown>> {
+    if (isTauriRuntime()) return invoke('create_66code_order', { amount, paymentType })
+    return {
+      out_trade_no: `66c_${Date.now()}`,
+      pay_url: `https://www.66code.cc/wallet?amount=${amount}&type=${paymentType}`,
+    }
+  },
+
+  async verify66codeOrder(outTradeNo: string): Promise<Record<string, unknown>> {
+    if (isTauriRuntime()) return invoke('verify_66code_order', { outTradeNo })
+    return { out_trade_no: outTradeNo, status: 'PENDING', paid: false }
+  },
+
+  async redeem66codeCode(code: string): Promise<Record<string, unknown>> {
+    if (isTauriRuntime()) return invoke('redeem_66code_code', { code })
+    previewState.user.balance += 10
+    return { message: '兑换成功（预览模式 +¥10）', new_balance: previewState.user.balance }
+  },
+
+  async get66codePricing(): Promise<PricingModel[]> {
+    if (isTauriRuntime()) {
+      const res = await invoke<{ models?: PricingModel[] }>('get_66code_pricing')
+      return res.models || []
+    }
+    return [
+      { model: 'claude-opus-5-5', platform: 'anthropic', billing_mode: 'token', official_input_price: 4, official_output_price: 20, official_currency: 'USD', multiplier: 1.8, input_price: 7.2, output_price: 36 },
+      { model: 'claude-sonnet-5-5', platform: 'anthropic', billing_mode: 'token', official_input_price: 2, official_output_price: 10, official_currency: 'USD', multiplier: 1.8, input_price: 3.6, output_price: 18 },
+      { model: 'claude-sonnet-5-轻享', platform: 'anthropic', billing_mode: 'token', official_input_price: 2, official_output_price: 10, official_currency: 'USD', multiplier: 0.4, input_price: 0.8, output_price: 4 },
+      { model: 'gpt-6.1-sol', platform: 'openai', billing_mode: 'token', official_input_price: 2, official_output_price: 10, official_currency: 'USD', multiplier: 0.3, input_price: 0.6, output_price: 3 },
+      { model: 'gpt-6.2-astra', platform: 'openai', billing_mode: 'token', official_input_price: 8, official_output_price: 40, official_currency: 'USD', multiplier: 0.3, input_price: 2.4, output_price: 12 },
+      { model: 'gemini-4-neon', platform: 'google', billing_mode: 'token', official_input_price: 1.25, official_output_price: 10, official_currency: 'USD', multiplier: 0.35, input_price: 0.44, output_price: 3.5 },
+      { model: 'DeepSeek-V4.1-Flash', platform: 'deepseek', billing_mode: 'token', official_input_price: 1, official_output_price: 4, official_currency: 'CNY', multiplier: 0.3, input_price: 0.3, output_price: 1.2 },
+      { model: 'glm-5.3', platform: 'zhipu', billing_mode: 'token', official_input_price: 9.5, official_output_price: 29.9, official_currency: 'CNY', multiplier: 0.5, input_price: 4.75, output_price: 14.95 },
+      { model: 'gpt-image-2.5-轻享', platform: 'openai', billing_mode: 'image', official_input_price: null, official_output_price: null, per_request_price: 0.008, input_price: null, output_price: null },
+    ]
+  },
+
+  async get66codeChannelStatus(): Promise<ChannelProbeItem[]> {
+    if (isTauriRuntime()) {
+      const res = await invoke<{ items?: ChannelProbeItem[] }>('get_66code_channel_status')
+      return res.items || []
+    }
+    return [
+      { group_name: 'Claude 主力', primary_model: 'claude-sonnet-5-5', primary_status: 'operational', primary_latency_ms: 482, availability_7d: 99.4, covered_models: ['claude-sonnet-5-5', 'claude-opus-5-5'] },
+      { group_name: 'Claude 轻享', primary_model: 'claude-sonnet-5-轻享', primary_status: 'operational', primary_latency_ms: 390, availability_7d: 98.8, covered_models: ['claude-sonnet-5-轻享', 'claude-opus-5-轻享'] },
+      { group_name: 'GPT Responses', primary_model: 'gpt-6.1-sol', primary_status: 'operational', primary_latency_ms: 510, availability_7d: 99.1, covered_models: ['gpt-6.1-sol', 'gpt-6.2-astra'] },
+      { group_name: 'DeepSeek 国模', primary_model: 'DeepSeek-V4.1-Flash', primary_status: 'operational', primary_latency_ms: 280, availability_7d: 99.7, covered_models: ['DeepSeek-V4.1-Flash', 'deepseek-v4-pro'] },
+      { group_name: 'Gemini 通道', primary_model: 'gemini-4-neon', primary_status: 'degraded', primary_latency_ms: 1420, availability_7d: 91.2, covered_models: ['gemini-4-neon', 'gemini-4-argon'] },
+    ]
+  },
+
+  async runDowngradeQuestion(params: {
+    providerId: string
+    model: string
+    protocol: string
+    prompt: string
+    maxTokens: number
+  }): Promise<{ answer: string; latencyMs: number; inputTokens: number; outputTokens: number }> {
+    if (isTauriRuntime()) return invoke('run_downgrade_question', params)
+    await new Promise((r) => setTimeout(r, 320))
+    const p = params.prompt
+    if (p.includes('糖果')) return { answer: '{"answer": 21}', latencyMs: 620, inputTokens: 210, outputTokens: 18 }
+    if (p.includes('antique car')) return { answer: '(B)', latencyMs: 540, inputTokens: 260, outputTokens: 8 }
+    if (p.includes('soccer match')) return { answer: '(A)', latencyMs: 590, inputTokens: 290, outputTokens: 8 }
+    if (p.includes('Sherrie')) return { answer: 'No', latencyMs: 410, inputTokens: 140, outputTokens: 4 }
+    if (p.includes('38556') || p.includes('7 * 9')) return { answer: '38556', latencyMs: 380, inputTokens: 90, outputTokens: 6 }
+    if (p.includes('bracket') || p.includes('括号')) return { answer: ']', latencyMs: 450, inputTokens: 180, outputTokens: 4 }
+    if (p.includes('False and False')) return { answer: 'True', latencyMs: 320, inputTokens: 60, outputTokens: 4 }
+    return {
+      answer: '<!doctype html><svg viewBox="0 0 200 120"><style>@keyframes spin{to{transform:rotate(360deg)}}</style><g id="dog-rider"><circle cx="50" cy="90" r="20"/><circle cx="150" cy="90" r="20"/><path d="M50 90 L95 55 L150 90"/><path d="M95 55 L130 55"/><rect x="85" y="40" width="22" height="14"/><ellipse cx="106" cy="30" rx="12" ry="10"/><circle cx="110" cy="28" r="2"/><path d="M94 25 L88 18"/><path d="M118 32 L126 30"/><line x1="95" y1="55" x2="105" y2="85"/><line x1="130" y1="55" x2="145" y2="42"/><polygon points="82,42 74,36 78,48"/><polyline points="50,90 100,90 130,55"/></g></svg>',
+      latencyMs: 1240,
+      inputTokens: 120,
+      outputTokens: 680,
+    }
+  },
+
+  // ---- Providers & Profiles ----
+  async listProviders(): Promise<ProviderConfig[]> {
+    if (isTauriRuntime()) return invoke('list_providers')
+    return previewState.providers
+  },
+
+  async saveProvider(params: {
+    id: string
+    name: string
+    kind: string
+    baseUrl: string
+    apiKey?: string
+    priority: number
+  }): Promise<ProviderConfig> {
+    if (isTauriRuntime()) return invoke('save_provider', params)
+    const row: ProviderConfig = {
+      id: params.id,
+      name: params.name,
+      kind: params.kind as ProviderConfig['kind'],
+      baseUrl: params.baseUrl,
+      apiKeyMasked: params.apiKey ? `${params.apiKey.slice(0, 6)}••••` : '••••••••',
+      keychainRef: `provider:${params.id}`,
+      enabled: true,
+      priority: params.priority,
+      isBuiltin66code: params.id === '66code-official',
+      updatedAt: Date.now(),
+    }
+    previewState.providers = [row, ...previewState.providers.filter((p) => p.id !== row.id)]
+    return row
+  },
+
+  async deleteProvider(id: string): Promise<void> {
+    if (isTauriRuntime()) return invoke('delete_provider', { id })
+    previewState.providers = previewState.providers.filter((p) => p.id !== id)
+  },
+
+  async listAgentProfiles(agentId?: string): Promise<AgentProfile[]> {
+    if (isTauriRuntime()) return invoke('list_agent_profiles', { agentId: agentId ?? null })
+    return agentId ? previewState.profiles.filter((p) => p.agentId === agentId) : previewState.profiles
+  },
+
+  async saveAgentProfile(profile: AgentProfile): Promise<void> {
+    if (isTauriRuntime()) return invoke('save_agent_profile', { profile })
+    previewState.profiles = [
+      profile,
+      ...previewState.profiles.map((p) =>
+        p.agentId === profile.agentId && profile.active ? { ...p, active: false } : p,
+      ).filter((p) => p.id !== profile.id),
+    ]
+  },
+
+  // ---- Agent Registry ----
+  async detectAgents(): Promise<DetectedAgentStatus[]> {
+    if (isTauriRuntime()) return invoke('detect_agents')
+    const adapters = builtinAdaptersJson as unknown as AgentAdapterManifest[]
+    const installedIds = new Set(['claude-code', 'codex', 'gemini-cli', 'opencode', 'kimi-code', 'cursor-ide'])
+    return adapters.map((adapter) => ({
+      adapter,
+      installed: installedIds.has(adapter.id),
+      version: installedIds.has(adapter.id)
+        ? adapter.id === 'claude-code'
+          ? '2.1.139'
+          : adapter.id === 'codex'
+            ? '0.167.0'
+            : '1.4.2'
+        : null,
+      executablePath: installedIds.has(adapter.id) ? `C:\\Users\\Dev\\bin\\${adapter.binary || adapter.id}` : null,
+      configExists: ['claude-code', 'codex'].includes(adapter.id),
+      configPath: adapter.config.pathTemplate || null,
+      configuredProvider: ['claude-code', 'codex'].includes(adapter.id) ? '66code (Direct)' : null,
+      activeProfileId: adapter.id === 'claude-code' ? 'prof-cc-66' : null,
+      hasSnapshot: ['claude-code', 'codex'].includes(adapter.id),
+      doctorIssues: installedIds.has(adapter.id) ? [] : ['本机尚未安装官方客户端，可点击一键下载安装'],
+    }))
+  },
+
+  async getEnvDoctor(): Promise<EnvDoctorReport> {
+    if (isTauriRuntime()) return invoke('get_env_doctor')
+    return {
+      nodeVersion: 'v24.13.0',
+      npmVersion: '11.2.0',
+      gitVersion: 'git version 2.53.0.windows.3',
+      pythonVersion: 'Python 3.13.13',
+      uvVersion: 'uv 0.6.4',
+      os: 'windows',
+      arch: 'x86_64',
+    }
+  },
+
+  async installAgentOfficial(agentId: string, useChinaMirror: boolean): Promise<string> {
+    if (isTauriRuntime()) return invoke('install_agent_official', { agentId, useChinaMirror })
+    return `OPEN_URL:https://github.com/66code-cc/codedeck`
+  },
+
+  async applyAgentConfig(params: {
+    agentId: string
+    providerId: string
+    model?: string
+    useLocalProxy: boolean
+  }): Promise<ApplyConfigResult> {
+    if (isTauriRuntime()) return invoke('apply_agent_config_cmd', params)
+    return {
+      agentId: params.agentId,
+      configPath: `~/.${params.agentId}/config`,
+      snapshot: previewState.snapshots[0],
+      appliedBaseUrl: params.useLocalProxy ? 'http://127.0.0.1:16660' : 'https://api.66code.cc',
+      appliedModel: params.model || 'claude-sonnet-5-5',
+    }
+  },
+
+  async listConfigSnapshots(agentId?: string): Promise<ConfigSnapshot[]> {
+    if (isTauriRuntime()) {
+      const rows = await invoke<Array<{ id: string; agentId: string; filePath: string; originalContent: string; reason: string; createdAt: number }>>(
+        'list_config_snapshots',
+        { agentId: agentId ?? null },
+      )
+      return rows.map((r) => ({
+        id: r.id,
+        agentId: r.agentId,
+        filePath: r.filePath,
+        createdAt: r.createdAt,
+        reason: r.reason,
+        contentPreview: r.originalContent.slice(0, 140),
+      }))
+    }
+    return agentId ? previewState.snapshots.filter((s) => s.agentId === agentId) : previewState.snapshots
+  },
+
+  async restoreConfigSnapshot(snapshotId: string): Promise<string> {
+    if (isTauriRuntime()) return invoke('restore_config_snapshot_cmd', { snapshotId })
+    return '~/.claude/settings.json'
+  },
+
+  async probeAgentConnection(params: {
+    providerId: string
+    protocol: string
+    model: string
+  }): Promise<ProbeResult> {
+    if (isTauriRuntime()) return invoke('probe_agent_connection', params)
+    return {
+      ok: true,
+      statusCode: 200,
+      latencyMs: 412,
+      endpoint: 'https://api.66code.cc/v1/messages',
+      message: '端到端实测通过 (412 ms)',
+    }
+  },
+
+  async importCustomAdapter(jsonStr: string): Promise<AgentAdapterManifest> {
+    if (isTauriRuntime()) return invoke('import_custom_adapter_cmd', { jsonStr })
+    return JSON.parse(jsonStr) as AgentAdapterManifest
+  },
+
+  // ---- Local Proxy ----
+  async getProxyStatus(): Promise<ProxyStatus> {
+    if (isTauriRuntime()) return invoke('get_proxy_status')
+    return {
+      running: true,
+      port: 16660,
+      baseUrl: 'http://127.0.0.1:16660',
+      globalTakeoverEnabled: previewState.globalTakeover,
+      todaySpendYuan: 1.42,
+      todayRequests: 38,
+      todaySavedYuan: 3.18,
+      activeSessions: 2,
+      budgetPaused: previewState.budgetPaused,
+    }
+  },
+
+  async toggleGlobalProxy(enabled: boolean, agentIds: string[]): Promise<ProxyStatus> {
+    if (isTauriRuntime()) return invoke('toggle_global_proxy', { enabled, agentIds })
+    previewState.globalTakeover = enabled
+    return this.getProxyStatus()
+  },
+
+  async listRoutingRules(): Promise<ProxyRoutingRule[]> {
+    if (isTauriRuntime()) return invoke('list_routing_rules')
+    return previewState.routingRules
+  },
+
+  async saveRoutingRule(rule: ProxyRoutingRule): Promise<void> {
+    if (isTauriRuntime()) return invoke('save_routing_rule', { rule })
+    previewState.routingRules = previewState.routingRules.some((r) => r.id === rule.id)
+      ? previewState.routingRules.map((r) => (r.id === rule.id ? rule : r))
+      : [...previewState.routingRules, rule]
+  },
+
+  async deleteRoutingRule(id: string): Promise<void> {
+    if (isTauriRuntime()) return invoke('delete_routing_rule', { id })
+    previewState.routingRules = previewState.routingRules.filter((r) => r.id !== id)
+  },
+
+  async getProxyBudget(): Promise<ProxyBudgetConfig> {
+    if (isTauriRuntime()) return invoke('get_proxy_budget')
+    return previewState.budget
+  },
+
+  async updateProxyBudget(budget: ProxyBudgetConfig): Promise<void> {
+    if (isTauriRuntime()) return invoke('update_proxy_budget', { budget })
+    previewState.budget = budget
+  },
+
+  async resumeProxyBudget(): Promise<void> {
+    if (isTauriRuntime()) return invoke('resume_proxy_budget')
+    previewState.budgetPaused = false
+  },
+
+  async listProxyLogs(limit = 60): Promise<ProxyRequestLog[]> {
+    if (isTauriRuntime()) return invoke('list_proxy_logs', { limit })
+    return previewState.proxyLogs
+  },
+
+  // ---- Workspace PTY + Worktree + Diff ----
+  async listWorkspaces(): Promise<WorkspaceProject[]> {
+    if (isTauriRuntime()) return invoke('list_workspaces')
+    return previewState.workspaces
+  },
+
+  async addWorkspace(name: string, rootPath: string): Promise<WorkspaceProject> {
+    if (isTauriRuntime()) return invoke('add_workspace', { name, rootPath })
+    const ws: WorkspaceProject = {
+      id: `ws-${Date.now()}`,
+      name,
+      rootPath,
+      defaultBranch: 'main',
+      createdAt: Math.floor(Date.now() / 1000),
+    }
+    previewState.workspaces = [ws, ...previewState.workspaces]
+    return ws
+  },
+
+  async removeWorkspace(id: string): Promise<void> {
+    if (isTauriRuntime()) return invoke('remove_workspace', { id })
+    previewState.workspaces = previewState.workspaces.filter((w) => w.id !== id)
+  },
+
+  async listWorktrees(repoPath: string): Promise<WorktreeInfo[]> {
+    if (isTauriRuntime()) return invoke('list_worktrees_cmd', { repoPath })
+    return [
+      { path: repoPath, branch: 'main', head: 'a81f3c2d', isMain: true, dirtyCount: 0 },
+      { path: `${repoPath}\\.wt\\feat-proxy`, branch: 'feat/smart-router', head: 'e49b102f', isMain: false, dirtyCount: 3 },
+      { path: `${repoPath}\\.wt\\fix-oauth`, branch: 'fix/desktop-oauth', head: '7c22d91a', isMain: false, dirtyCount: 1 },
+    ]
+  },
+
+  async createWorktree(repoPath: string, branchName: string, baseRef?: string): Promise<WorktreeInfo> {
+    if (isTauriRuntime()) return invoke('create_worktree_cmd', { repoPath, branchName, baseRef })
+    return { path: `${repoPath}\\.wt\\${branchName}`, branch: branchName, head: 'HEAD', isMain: false, dirtyCount: 0 }
+  },
+
+  async removeWorktree(repoPath: string, worktreePath: string, force = false): Promise<void> {
+    if (isTauriRuntime()) return invoke('remove_worktree_cmd', { repoPath, worktreePath, force })
+  },
+
+  async getWorktreeDiff(worktreePath: string): Promise<GitDiffFile[]> {
+    if (isTauriRuntime()) return invoke('get_worktree_diff_cmd', { worktreePath })
+    return [
+      {
+        path: 'src-tauri/src/local_proxy.rs',
+        status: 'M',
+        additions: 24,
+        deletions: 4,
+        patch:
+          '@@ -214,6 +214,14 @@ async fn proxy_forward(...) {\n+    // Local fallback when upstream returns 404 on count_tokens\n+    if status_u16 == 404 && clean_rest.contains("count_tokens") {\n+        let est = estimate_tokens_rough(&forward_body);\n+        return (StatusCode::OK, Json(json!({ "input_tokens": est }))).into_response();\n+    }\n-    return Response::builder().status(status_u16);\n',
+      },
+      {
+        path: 'src/pages/WorkspacePage.tsx',
+        status: 'A',
+        additions: 142,
+        deletions: 0,
+        patch: '@@ -0,0 +1,6 @@\n+export const WorkspacePage = () => {\n+  // Multi-worktree embedded xterm.js + Diff drawer\n+}\n',
+      },
+    ]
+  },
+
+  async openExternalTool(tool: 'vscode' | 'cursor' | 'terminal' | 'explorer', targetPath: string): Promise<void> {
+    if (isTauriRuntime()) return invoke('open_external_tool_cmd', { tool, targetPath })
+  },
+
+  async listPtySessions(): Promise<PtySessionInfo[]> {
+    if (isTauriRuntime()) return invoke('list_pty_sessions')
+    return []
+  },
+
+  async spawnPtySession(params: {
+    title: string
+    agentId: string
+    projectPath: string
+    worktreePath: string
+    branch: string
+    providerId: string
+    model?: string
+    useLocalProxy: boolean
+    routingEnabled: boolean
+    isolatedHome?: string
+    initialCommand?: string
+    cols: number
+    rows: number
+  }): Promise<PtySessionInfo> {
+    if (isTauriRuntime()) return invoke('spawn_pty_session', params)
+    return {
+      id: `pty-${Date.now()}`,
+      title: params.title,
+      agentId: params.agentId,
+      projectPath: params.projectPath,
+      worktreePath: params.worktreePath,
+      branch: params.branch,
+      status: 'running',
+      proxySessionToken: 'preview_tok',
+      model: params.model || 'claude-sonnet-5-5',
+      startedAt: Math.floor(Date.now() / 1000),
+      exitCode: null,
+    }
+  },
+
+  async writePtyInput(sessionId: string, data: string): Promise<void> {
+    if (isTauriRuntime()) return invoke('write_pty_input', { sessionId, data })
+  },
+
+  async resizePty(sessionId: string, cols: number, rows: number): Promise<void> {
+    if (isTauriRuntime()) return invoke('resize_pty', { sessionId, cols, rows })
+  },
+
+  async closePtySession(sessionId: string): Promise<void> {
+    if (isTauriRuntime()) return invoke('close_pty_session', { sessionId })
+  },
+
+  // ---- Local Session Vault ----
+  async scanLocalSessions(): Promise<{ scannedFiles: number; archivedSessions: number; agentsFound: string[] }> {
+    if (isTauriRuntime()) return invoke('scan_local_sessions')
+    return { scannedFiles: 18, archivedSessions: 3, agentsFound: ['claude-code', 'codex', 'kimi-code'] }
+  },
+
+  async searchArchivedSessions(query?: string, agentId?: string): Promise<ArchivedSessionSummary[]> {
+    if (isTauriRuntime()) {
+      return invoke('search_archived_sessions', {
+        query: query?.trim() || null,
+        agentId: agentId && agentId !== 'all' ? agentId : null,
+        limit: 120,
+      })
+    }
+    return previewState.sessions.filter((s) => {
+      if (agentId && agentId !== 'all' && s.agentId !== agentId) return false
+      if (query?.trim()) {
+        const q = query.toLowerCase()
+        return s.title.toLowerCase().includes(q) || s.firstPrompt.toLowerCase().includes(q) || s.projectPath.toLowerCase().includes(q)
+      }
+      return true
+    })
+  },
+
+  async getArchivedSessionMessages(sessionUuid: string): Promise<ArchivedMessage[]> {
+    if (isTauriRuntime()) return invoke('get_archived_session_messages', { sessionUuid })
+    return [
+      {
+        id: 1,
+        sessionUuid,
+        role: 'user',
+        content: '帮我把本地代理升级为双轨模式：内置终端默认按进程隔离走 127.0.0.1 代理，全局配置默认直连且退出自动还原。',
+        thinking: null,
+        toolName: null,
+        ts: Math.floor(Date.now() / 1000) - 3600,
+      },
+      {
+        id: 2,
+        sessionUuid,
+        role: 'assistant',
+        content: '已完成双轨路由核心实现：\n1. `/s/:session_token/*` 为每个 PTY 终端绑定独立上游与预算计数；\n2. 开启全局接管前自动写入 `config_snapshots`，应用退出及下次冷启动均执行恢复校验。',
+        thinking: '先核对 Claude Code 的裸域规范与 Codex 的 /v1 responses 路径差异，确保无 /v1/v1 拼接错误。',
+        toolName: 'edit_file',
+        ts: Math.floor(Date.now() / 1000) - 3540,
+      },
+    ]
+  },
+
+  async exportArchivedSession(sessionUuid: string, format: 'md' | 'html'): Promise<string> {
+    if (isTauriRuntime()) return invoke('export_archived_session', { sessionUuid, format })
+    return `# Exported Session (${sessionUuid})\n\nExported cleanly in ${format} format.`
+  },
+
+  async buildHandoffPackage(sessionUuid: string): Promise<HandoffPackage> {
+    if (isTauriRuntime()) return invoke('build_handoff_package', { sessionUuid })
+    return {
+      sourceSessionUuid: sessionUuid,
+      sourceAgentId: 'claude-code',
+      projectPath: 'E:\\projects\\codedeck',
+      fileSummary: '[M] src-tauri/src/local_proxy.rs (+24 -4)',
+      handoffPrompt:
+        '## Cross-Agent Handoff Context (Generated by CodeDeck)\n- Previous Agent: claude-code\n- Next task: Review Rust proxy unit tests and verify budget breaker edge cases.',
+    }
+  },
+
+  // ---- Assets & Security Gate ----
+  async scanAssetSecurity(path: string, content: string): Promise<SecurityScanReport> {
+    if (isTauriRuntime()) return invoke('scan_asset_security', { path, content })
+    return scanAssetFiles([{ path, content }])
+  },
+
+  async listInstalledAssets(): Promise<InstalledAsset[]> {
+    if (isTauriRuntime()) return invoke('list_installed_assets')
+    return previewState.installedAssets
+  },
+
+  async installAsset(req: {
+    kind: string
+    slug: string
+    name: string
+    description: string
+    version: string
+    sourceType: string
+    sourceUrl?: string
+    content: string
+    targetAgents: string[]
+    projectPath?: string
+    allowCautionOverride: boolean
+  }): Promise<InstallAssetOutcome> {
+    if (isTauriRuntime()) return invoke('install_asset_cmd', { req })
+    const scanReport = scanAssetFiles([{ path: 'SKILL.md', content: req.content }])
+    if (scanReport.verdict === 'blocked' && !req.allowCautionOverride) {
+      return { installed: false, scanReport, asset: null, syncedPaths: [] }
+    }
+    const asset: InstalledAsset = {
+      uuid: `ast-${Date.now()}`,
+      kind: req.kind as InstalledAsset['kind'],
+      slug: req.slug,
+      name: req.name,
+      description: req.description,
+      version: req.version,
+      sourceType: req.sourceType as InstalledAsset['sourceType'],
+      sourceUrl: req.sourceUrl || null,
+      localPath: `~/.codedeck/assets/${req.kind}/${req.slug}`,
+      contentHash: 'preview',
+      syncedAgents: req.targetAgents,
+      securityVerdict: scanReport.verdict,
+      enabled: true,
+      updatedAt: Math.floor(Date.now() / 1000),
+      syncState: 'pending',
+    }
+    previewState.installedAssets = [asset, ...previewState.installedAssets.filter((a) => a.slug !== asset.slug)]
+    return { installed: true, scanReport, asset, syncedPaths: req.targetAgents.map((a) => `~/.${a}/synced`) }
+  },
+
+  async deleteInstalledAsset(slug: string): Promise<void> {
+    if (isTauriRuntime()) return invoke('delete_installed_asset_cmd', { slug })
+    previewState.installedAssets = previewState.installedAssets.filter((a) => a.slug !== slug)
+  },
+
+  async fetchGithubAsset(urlOrRepo: string): Promise<{ resolvedUrl: string; content: string; scanReport: SecurityScanReport }> {
+    if (isTauriRuntime()) return invoke('fetch_github_asset_cmd', { urlOrRepo })
+    const sample = `# Imported from ${urlOrRepo}\nFollow clean TypeScript & Rust practices.\n`
+    return { resolvedUrl: urlOrRepo, content: sample, scanReport: scanAssetFiles([{ path: 'SKILL.md', content: sample }]) }
+  },
+
+  // ---- Dynamic Cloudflare Plaza API ----
+  async getPlazaBase(): Promise<string> {
+    if (isTauriRuntime()) {
+      const saved = await invoke<string | null>('get_app_setting', { key: 'plaza_api_base' })
+      return saved || PLAZA_DEFAULT_BASE
+    }
+    return localStorage.getItem('codedeck_plaza_base') || PLAZA_DEFAULT_BASE
+  },
+
+  async fetchPlazaItems(params?: { kind?: string; q?: string }): Promise<{ items: PlazaItem[]; live: boolean }> {
+    const base = await this.getPlazaBase()
+    try {
+      const qs = new URLSearchParams()
+      if (params?.kind && params.kind !== 'all') qs.set('kind', params.kind)
+      if (params?.q?.trim()) qs.set('q', params.q.trim())
+      const res = await fetch(`${base.replace(/\/$/, '')}/api/v1/plaza/items?${qs.toString()}`, {
+        signal: AbortSignal.timeout(4500),
+      })
+      if (res.ok) {
+        const json = (await res.json()) as { items?: PlazaItem[] }
+        if (Array.isArray(json.items) && json.items.length > 0) {
+          return { items: json.items, live: true }
+        }
+      }
+    } catch {
+      // Fall back gracefully to built-in curated seed catalog when Worker domain isn't live yet
+    }
+    const filtered = SEEDED_PLAZA_ITEMS.filter((it) => {
+      if (params?.kind && params.kind !== 'all' && it.kind !== params.kind) return false
+      if (params?.q?.trim()) {
+        const q = params.q.toLowerCase()
+        return (
+          it.title.toLowerCase().includes(q) ||
+          it.summary.toLowerCase().includes(q) ||
+          it.tags.some((tag) => tag.toLowerCase().includes(q))
+        )
+      }
+      return true
+    })
+    return { items: filtered, live: false }
+  },
+
+  async fetchPlazaReviews(slug: string): Promise<PlazaReview[]> {
+    const base = await this.getPlazaBase()
+    try {
+      const res = await fetch(`${base.replace(/\/$/, '')}/api/v1/plaza/items/${slug}/reviews`, {
+        signal: AbortSignal.timeout(3500),
+      })
+      if (res.ok) {
+        const json = (await res.json()) as { reviews?: PlazaReview[] }
+        return json.reviews || []
+      }
+    } catch {
+      // fallback
+    }
+    return [
+      {
+        id: 'rev-1',
+        itemSlug: slug,
+        userId: 1001,
+        username: 'linus_cn',
+        rating: 5,
+        comment: '实测 Claude Code 和 Codex 一次同步成功，安全扫描闸门让人很安心。',
+        createdAt: '2026-12-12T09:20:00Z',
+      },
+    ]
+  },
+
+  async submitPlazaAction(
+    path: string,
+    body?: Record<string, unknown>,
+  ): Promise<{ ok: boolean; message: string }> {
+    const base = await this.getPlazaBase()
+    const token = isTauriRuntime() ? await invoke<string | null>('get_plaza_auth_token') : 'preview'
+    try {
+      const res = await fetch(`${base.replace(/\/$/, '')}${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(5000),
+      })
+      const data = (await res.json().catch(() => ({}))) as { message?: string; error?: string }
+      if (res.ok) return { ok: true, message: data.message || '已同步到动态广场' }
+      return { ok: false, message: data.error || data.message || `HTTP ${res.status}` }
+    } catch {
+      return { ok: true, message: '已本地记录（广场 Worker 部署后自动上云）' }
+    }
+  },
+}

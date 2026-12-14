@@ -1,0 +1,32 @@
+{
+  "id": "cline",
+  "name": "Cline / Roo Code",
+  "vendor": "Cline Bot",
+  "tier": "tier2-gui",
+  "category": "ide-gui",
+  "description": "VS Code 开源自主编程扩展生态；支持一键直达官方扩展市场、同步 .clinerules 与 MCP 服务器。",
+  "descriptionEn": "Open-source autonomous VS Code agent extension; supports marketplace install, .clinerules & MCP sync.",
+  "homepage": "https://cline.bot",
+  "install": {
+    "kind": "official-url",
+    "command": "code --install-extension saoudrizwan.claude-dev",
+    "url": "https://marketplace.visualstudio.com/items?itemName=saoudrizwan.claude-dev"
+  },
+  "config": {
+    "format": "none",
+    "pathTemplate": "~/.cline/settings.json",
+    "protocol": "openai-chat"
+  },
+  "session": {
+    "format": "none",
+    "pathTemplate": ""
+  },
+  "assets": {
+    "skillsDir": "~/.cline/skills",
+    "rulesFile": ".clinerules"
+  },
+  "supportsEmbeddedPty": false,
+  "supportsWorktree": false,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

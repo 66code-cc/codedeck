@@ -1,0 +1,43 @@
+{
+  "id": "cursor-cli",
+  "name": "Cursor CLI",
+  "vendor": "Cursor",
+  "tier": "tier1-cli",
+  "category": "coding-cli",
+  "description": "Cursor 官方终端 Agent 接口（cursor-agent），可直接纳入多 Worktree 并行调度。",
+  "descriptionEn": "Cursor official terminal agent CLI for parallel worktree orchestration.",
+  "homepage": "https://cursor.com/cli",
+  "binary": "cursor-agent",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "official-url",
+    "command": "curl https://cursor.com/install -fsS | bash",
+    "url": "https://cursor.com/cli",
+    "requires": ["git"]
+  },
+  "config": {
+    "format": "env-only",
+    "pathTemplate": "~/.cursor/cli-config.json",
+    "protocol": "openai-chat",
+    "appendV1": true,
+    "envKeys": {
+      "baseUrl": "OPENAI_BASE_URL",
+      "apiKey": "OPENAI_API_KEY"
+    }
+  },
+  "session": {
+    "format": "generic-jsonl",
+    "pathTemplate": "~/.cursor/agent-sessions"
+  },
+  "assets": {
+    "skillsDir": "~/.cursor/skills",
+    "mcpConfigPath": "~/.cursor/mcp.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": ".cursor/rules/codedeck.mdc"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

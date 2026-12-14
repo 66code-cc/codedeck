@@ -1,0 +1,20 @@
+{
+  "name": "codedeck-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CodeDeck by 66code — Open-source lightweight Tauri 2 AI Coding Agent Control Tower, Multi-Worktree Terminal, Smart Local Router, Unified Asset Plaza & Local Session Vault",
+  "license": "MIT",
+  "packageManager": "pnpm@9.15.9",
+  "scripts": {
+    "dev": "pnpm --filter @codedeck/desktop dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "test:rust": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml",
+    "tauri:dev": "pnpm --filter @codedeck/desktop tauri dev",
+    "tauri:build": "pnpm --filter @codedeck/desktop tauri build",
+    "plaza:dev": "pnpm --filter @codedeck/plaza-worker dev",
+    "plaza:test": "pnpm --filter @codedeck/plaza-worker test",
+    "validate:adapters": "node scripts/validate-adapters.mjs"
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "id": "opencode",
+  "name": "OpenCode",
+  "vendor": "Anomaly / OpenCode",
+  "tier": "tier1-cli",
+  "category": "coding-cli",
+  "description": "开源多模型终端编程代理，支持 OpenAI / Anthropic / Gemini 任意兼容网关与本地 SQLite 会话存储。",
+  "descriptionEn": "Open-source provider-agnostic terminal coding agent with TUI and local SQLite session storage.",
+  "homepage": "https://opencode.ai",
+  "binary": "opencode",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "npm",
+    "packageName": "opencode-ai",
+    "command": "npm install -g opencode-ai",
+    "mirrorCommand": "npm install -g opencode-ai --registry=https://registry.npmmirror.com",
+    "repo": "anomalyco/opencode",
+    "url": "https://github.com/anomalyco/opencode/releases",
+    "requires": ["node"]
+  },
+  "config": {
+    "format": "json",
+    "pathTemplate": "~/.config/opencode/opencode.json",
+    "protocol": "multi",
+    "appendV1": true,
+    "defaultModel": "claude-sonnet-5-5",
+    "envKeys": {
+      "baseUrl": "OPENAI_BASE_URL",
+      "apiKey": "OPENAI_API_KEY"
+    }
+  },
+  "session": {
+    "format": "opencode-sqlite",
+    "pathTemplate": "~/.local/share/opencode/opencode.db",
+    "resumeCommand": "opencode run --session {sessionId}"
+  },
+  "assets": {
+    "skillsDir": "~/.config/opencode/skills",
+    "rolesDir": "~/.config/opencode/agents",
+    "mcpConfigPath": "~/.config/opencode/opencode.json",
+    "mcpJsonKey": "mcp",
+    "rulesFile": "AGENTS.md"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

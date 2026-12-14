@@ -1,0 +1,929 @@
+[
+  {
+    "id": "aider",
+    "name": "Aider",
+    "vendor": "Aider",
+    "tier": "tier1-cli",
+    "category": "coding-cli",
+    "description": "经典开源 Git-native 终端结对编程代理，兼容全系 OpenAI / Anthropic 兼容网关。",
+    "descriptionEn": "Battle-tested open-source Git-native AI pair programming CLI compatible with OpenAI/Anthropic relays.",
+    "homepage": "https://aider.chat",
+    "binary": "aider",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "pip",
+      "packageName": "aider-install",
+      "command": "python -m pip install -U aider-chat",
+      "mirrorCommand": "python -m pip install -U aider-chat -i https://pypi.tuna.tsinghua.edu.cn/simple",
+      "url": "https://aider.chat/docs/install.html",
+      "requires": [
+        "python",
+        "git"
+      ]
+    },
+    "config": {
+      "format": "yaml",
+      "pathTemplate": "~/.aider.conf.yml",
+      "protocol": "openai-chat",
+      "appendV1": true,
+      "defaultModel": "openai/claude-sonnet-5-5",
+      "envKeys": {
+        "baseUrl": "OPENAI_API_BASE",
+        "apiKey": "OPENAI_API_KEY"
+      }
+    },
+    "session": {
+      "format": "none",
+      "pathTemplate": ""
+    },
+    "assets": {
+      "rulesFile": "CONVENTIONS.md"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "claude-code",
+    "name": "Claude Code",
+    "vendor": "Anthropic",
+    "tier": "tier1-cli",
+    "category": "coding-cli",
+    "description": "Anthropic 官方终端编程智能体，支持深度代码库理解、多文件重构与 MCP 工具调用。",
+    "descriptionEn": "Anthropic official terminal coding agent with deep codebase reasoning, multi-file edits, and MCP.",
+    "homepage": "https://claude.ai/code",
+    "binary": "claude",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "npm",
+      "packageName": "@anthropic-ai/claude-code",
+      "command": "npm install -g @anthropic-ai/claude-code",
+      "mirrorCommand": "npm install -g @anthropic-ai/claude-code --registry=https://registry.npmmirror.com",
+      "url": "https://docs.anthropic.com/en/docs/claude-code/overview",
+      "requires": [
+        "node",
+        "git"
+      ],
+      "notes": "Requires Node.js 18+ and Git. ANTHROPIC_BASE_URL must NOT include /v1."
+    },
+    "config": {
+      "format": "json",
+      "pathTemplate": "~/.claude/settings.json",
+      "protocol": "anthropic",
+      "stripV1": true,
+      "wireApi": "messages",
+      "defaultModel": "claude-sonnet-5-5",
+      "envKeys": {
+        "baseUrl": "ANTHROPIC_BASE_URL",
+        "apiKey": "ANTHROPIC_AUTH_TOKEN",
+        "model": "ANTHROPIC_MODEL",
+        "disableTelemetry": {
+          "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+          "DISABLE_TELEMETRY": "1",
+          "DISABLE_ERROR_REPORTING": "1"
+        }
+      }
+    },
+    "session": {
+      "format": "claude-jsonl",
+      "pathTemplate": "~/.claude/projects",
+      "resumeCommand": "claude --resume {sessionId}",
+      "retentionWarningDays": 30
+    },
+    "assets": {
+      "skillsDir": "~/.claude/skills",
+      "rolesDir": "~/.claude/agents",
+      "mcpConfigPath": "~/.claude.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": "CLAUDE.md"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "codex",
+    "name": "Codex CLI",
+    "vendor": "OpenAI",
+    "tier": "tier1-cli",
+    "category": "coding-cli",
+    "description": "OpenAI 官方终端编程智能体，支持 Responses 流式协议、沙箱执行与代码审查。",
+    "descriptionEn": "OpenAI official terminal coding agent powered by the Responses API with sandboxed execution.",
+    "homepage": "https://github.com/openai/codex",
+    "binary": "codex",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "npm",
+      "packageName": "@openai/codex",
+      "command": "npm install -g @openai/codex",
+      "mirrorCommand": "npm install -g @openai/codex --registry=https://registry.npmmirror.com",
+      "repo": "openai/codex",
+      "url": "https://github.com/openai/codex/releases",
+      "requires": [
+        "node",
+        "git"
+      ],
+      "notes": "Uses OpenAI Responses wire API with /v1 suffix. Avoid legacy gpt-5.5 model id."
+    },
+    "config": {
+      "format": "toml",
+      "pathTemplate": "~/.codex/config.toml",
+      "protocol": "openai-responses",
+      "appendV1": true,
+      "wireApi": "responses",
+      "defaultModel": "gpt-6.1-sol",
+      "envKeys": {
+        "baseUrl": "OPENAI_BASE_URL",
+        "apiKey": "OPENAI_API_KEY",
+        "model": "CODEX_MODEL"
+      }
+    },
+    "session": {
+      "format": "codex-jsonl",
+      "pathTemplate": "~/.codex/sessions",
+      "resumeCommand": "codex resume {sessionId}"
+    },
+    "assets": {
+      "skillsDir": "~/.codex/skills",
+      "rolesDir": "~/.codex/agents",
+      "mcpConfigPath": "~/.codex/config.toml",
+      "mcpJsonKey": "mcp_servers",
+      "rulesFile": "AGENTS.md"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "cursor-cli",
+    "name": "Cursor CLI",
+    "vendor": "Cursor",
+    "tier": "tier1-cli",
+    "category": "coding-cli",
+    "description": "Cursor 官方终端 Agent 接口（cursor-agent），可直接纳入多 Worktree 并行调度。",
+    "descriptionEn": "Cursor official terminal agent CLI for parallel worktree orchestration.",
+    "homepage": "https://cursor.com/cli",
+    "binary": "cursor-agent",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "official-url",
+      "command": "curl https://cursor.com/install -fsS | bash",
+      "url": "https://cursor.com/cli",
+      "requires": [
+        "git"
+      ]
+    },
+    "config": {
+      "format": "env-only",
+      "pathTemplate": "~/.cursor/cli-config.json",
+      "protocol": "openai-chat",
+      "appendV1": true,
+      "envKeys": {
+        "baseUrl": "OPENAI_BASE_URL",
+        "apiKey": "OPENAI_API_KEY"
+      }
+    },
+    "session": {
+      "format": "generic-jsonl",
+      "pathTemplate": "~/.cursor/agent-sessions"
+    },
+    "assets": {
+      "skillsDir": "~/.cursor/skills",
+      "mcpConfigPath": "~/.cursor/mcp.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": ".cursor/rules/codedeck.mdc"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "dsh",
+    "name": "DeepSeek Harness (dsh)",
+    "vendor": "DeepSeek AI",
+    "tier": "tier1-cli",
+    "category": "harness",
+    "description": "DeepSeek 官方插件化智能体框架，支持 headless / web / sdk / acp 多种执行 Profile。",
+    "descriptionEn": "DeepSeek official plugin-first agent harness supporting headless, web, sdk, and acp profiles.",
+    "homepage": "https://github.com/deepseek-ai/deepseek-harness",
+    "binary": "dsh",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "npm",
+      "packageName": "@deepseek-ai/dsh",
+      "command": "npm install -g @deepseek-ai/dsh",
+      "mirrorCommand": "npm install -g @deepseek-ai/dsh --registry=https://registry.npmmirror.com",
+      "repo": "deepseek-ai/deepseek-harness",
+      "url": "https://github.com/deepseek-ai/deepseek-harness",
+      "requires": [
+        "node"
+      ]
+    },
+    "config": {
+      "format": "json",
+      "pathTemplate": "~/.dsh/config.json",
+      "protocol": "openai-chat",
+      "appendV1": true,
+      "defaultModel": "deepseek-v4-pro",
+      "envKeys": {
+        "baseUrl": "DEEPSEEK_BASE_URL",
+        "apiKey": "DEEPSEEK_API_KEY",
+        "model": "DEEPSEEK_MODEL"
+      }
+    },
+    "session": {
+      "format": "generic-jsonl",
+      "pathTemplate": "~/.dsh/sessions"
+    },
+    "assets": {
+      "skillsDir": "~/.dsh/skills",
+      "mcpConfigPath": "~/.dsh/mcp.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": "AGENTS.md"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "gemini-cli",
+    "name": "Gemini CLI",
+    "vendor": "Google",
+    "tier": "tier1-cli",
+    "category": "coding-cli",
+    "description": "Google 开源终端编程智能体，支持超大上下文窗口、搜索增强与 MCP 扩展。",
+    "descriptionEn": "Google open-source terminal agent with large context window, grounding, and MCP support.",
+    "homepage": "https://github.com/google-gemini/gemini-cli",
+    "binary": "gemini",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "npm",
+      "packageName": "@google/gemini-cli",
+      "command": "npm install -g @google/gemini-cli",
+      "mirrorCommand": "npm install -g @google/gemini-cli --registry=https://registry.npmmirror.com",
+      "repo": "google-gemini/gemini-cli",
+      "url": "https://github.com/google-gemini/gemini-cli",
+      "requires": [
+        "node"
+      ]
+    },
+    "config": {
+      "format": "json",
+      "pathTemplate": "~/.gemini/settings.json",
+      "protocol": "gemini",
+      "defaultModel": "gemini-4-neon",
+      "envKeys": {
+        "baseUrl": "GOOGLE_GEMINI_BASE_URL",
+        "apiKey": "GEMINI_API_KEY",
+        "model": "GEMINI_MODEL"
+      }
+    },
+    "session": {
+      "format": "gemini-json",
+      "pathTemplate": "~/.gemini/tmp",
+      "resumeCommand": "gemini --resume {sessionId}"
+    },
+    "assets": {
+      "skillsDir": "~/.gemini/skills",
+      "mcpConfigPath": "~/.gemini/settings.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": "GEMINI.md"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "goose",
+    "name": "Goose",
+    "vendor": "Block",
+    "tier": "tier1-cli",
+    "category": "coding-cli",
+    "description": "Block 开源的可扩展本地开发代理，原生支持 MCP 扩展与自定义 OpenAI/Anthropic 网关。",
+    "descriptionEn": "Block open-source extensible local developer agent with native MCP and custom provider support.",
+    "homepage": "https://block.github.io/goose/",
+    "binary": "goose",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "github-release",
+      "repo": "block/goose",
+      "url": "https://github.com/block/goose/releases",
+      "requires": [
+        "git"
+      ]
+    },
+    "config": {
+      "format": "yaml",
+      "pathTemplate": "~/.config/goose/config.yaml",
+      "protocol": "openai-chat",
+      "appendV1": true,
+      "defaultModel": "claude-sonnet-5-5",
+      "envKeys": {
+        "baseUrl": "OPENAI_HOST",
+        "apiKey": "OPENAI_API_KEY"
+      }
+    },
+    "session": {
+      "format": "generic-jsonl",
+      "pathTemplate": "~/.local/share/goose/sessions"
+    },
+    "assets": {
+      "rulesFile": ".goosehints"
+    },
+    "launchArgs": [
+      "session"
+    ],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "grok-cli",
+    "name": "Grok CLI",
+    "vendor": "xAI / Community",
+    "tier": "tier1-cli",
+    "category": "coding-cli",
+    "description": "面向 Grok 系列模型的轻量终端编程代理，支持直接对接 66code Grok 通道。",
+    "descriptionEn": "Lightweight terminal coding agent tailored for Grok models via OpenAI-compatible endpoints.",
+    "homepage": "https://github.com/superagent-ai/grok-cli",
+    "binary": "grok",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "npm",
+      "packageName": "@vibe-kit/grok-cli",
+      "command": "npm install -g @vibe-kit/grok-cli",
+      "mirrorCommand": "npm install -g @vibe-kit/grok-cli --registry=https://registry.npmmirror.com",
+      "url": "https://github.com/superagent-ai/grok-cli",
+      "requires": [
+        "node"
+      ]
+    },
+    "config": {
+      "format": "json",
+      "pathTemplate": "~/.grok/user-settings.json",
+      "protocol": "openai-chat",
+      "appendV1": true,
+      "defaultModel": "grok-4.7",
+      "envKeys": {
+        "baseUrl": "GROK_BASE_URL",
+        "apiKey": "GROK_API_KEY"
+      }
+    },
+    "session": {
+      "format": "generic-jsonl",
+      "pathTemplate": "~/.grok/sessions"
+    },
+    "assets": {
+      "rulesFile": "AGENTS.md"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "hermes",
+    "name": "Hermes Agent",
+    "vendor": "Nous Research",
+    "tier": "tier1-cli",
+    "category": "coding-cli",
+    "description": "开源自主推理与工具执行终端代理，支持 OpenAI 兼容网关接入。",
+    "descriptionEn": "Open-source autonomous reasoning & tool-use terminal agent supporting OpenAI-compatible gateways.",
+    "homepage": "https://github.com/NousResearch/hermes-agent",
+    "binary": "hermes",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "github-release",
+      "repo": "NousResearch/hermes-agent",
+      "url": "https://github.com/NousResearch/hermes-agent",
+      "requires": [
+        "python"
+      ]
+    },
+    "config": {
+      "format": "env-only",
+      "pathTemplate": "~/.hermes/config.json",
+      "protocol": "openai-chat",
+      "appendV1": true,
+      "defaultModel": "claude-sonnet-5-5",
+      "envKeys": {
+        "baseUrl": "OPENAI_BASE_URL",
+        "apiKey": "OPENAI_API_KEY"
+      }
+    },
+    "session": {
+      "format": "generic-jsonl",
+      "pathTemplate": "~/.hermes/sessions"
+    },
+    "assets": {
+      "rulesFile": "AGENTS.md"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "kimi-code",
+    "name": "Kimi Code",
+    "vendor": "Moonshot AI",
+    "tier": "tier1-cli",
+    "category": "coding-cli",
+    "description": "月之暗面官方新一代单二进制终端编程代理（取代旧版 kimi-cli），支持多模型协议与 ACP。",
+    "descriptionEn": "Moonshot AI official single-binary terminal coding agent with OpenAI/Anthropic/Gemini providers and ACP.",
+    "homepage": "https://github.com/MoonshotAI/kimi-code",
+    "binary": "kimi",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "github-release",
+      "repo": "MoonshotAI/kimi-code",
+      "command": "npm install -g @moonshot-ai/kimi-code",
+      "mirrorCommand": "npm install -g @moonshot-ai/kimi-code --registry=https://registry.npmmirror.com",
+      "url": "https://github.com/MoonshotAI/kimi-code/releases",
+      "requires": [
+        "git"
+      ]
+    },
+    "config": {
+      "format": "toml",
+      "pathTemplate": "~/.config/kimi/config.toml",
+      "protocol": "multi",
+      "appendV1": true,
+      "defaultModel": "kimi-k3",
+      "envKeys": {
+        "baseUrl": "OPENAI_BASE_URL",
+        "apiKey": "OPENAI_API_KEY"
+      }
+    },
+    "session": {
+      "format": "generic-jsonl",
+      "pathTemplate": "~/.config/kimi/sessions",
+      "resumeCommand": "kimi --resume {sessionId}"
+    },
+    "assets": {
+      "skillsDir": "~/.config/kimi/skills",
+      "mcpConfigPath": "~/.config/kimi/mcp.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": "AGENTS.md"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "minimax-code",
+    "name": "MiniMax Code (mcode)",
+    "vendor": "MiniMax",
+    "tier": "tier1-cli",
+    "category": "coding-cli",
+    "description": "MiniMax 官方自主编程终端工具（mcode），支持长程多步工程执行与子智能体协作。",
+    "descriptionEn": "MiniMax official autonomous coding CLI (mcode) built for long-horizon engineering workflows.",
+    "homepage": "https://agent.minimax.io",
+    "binary": "mcode",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "npm",
+      "packageName": "@minimax-ai/mcode",
+      "command": "npm install -g @minimax-ai/mcode",
+      "mirrorCommand": "npm install -g @minimax-ai/mcode --registry=https://registry.npmmirror.com",
+      "url": "https://agent.minimax.io",
+      "requires": [
+        "node"
+      ]
+    },
+    "config": {
+      "format": "json",
+      "pathTemplate": "~/.mcode/settings.json",
+      "protocol": "anthropic",
+      "stripV1": true,
+      "defaultModel": "claude-sonnet-5-5",
+      "envKeys": {
+        "baseUrl": "ANTHROPIC_BASE_URL",
+        "apiKey": "ANTHROPIC_AUTH_TOKEN"
+      }
+    },
+    "session": {
+      "format": "generic-jsonl",
+      "pathTemplate": "~/.mcode/sessions"
+    },
+    "assets": {
+      "skillsDir": "~/.mcode/skills",
+      "mcpConfigPath": "~/.mcode/mcp.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": "AGENTS.md"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "opencode",
+    "name": "OpenCode",
+    "vendor": "Anomaly / OpenCode",
+    "tier": "tier1-cli",
+    "category": "coding-cli",
+    "description": "开源多模型终端编程代理，支持 OpenAI / Anthropic / Gemini 任意兼容网关与本地 SQLite 会话存储。",
+    "descriptionEn": "Open-source provider-agnostic terminal coding agent with TUI and local SQLite session storage.",
+    "homepage": "https://opencode.ai",
+    "binary": "opencode",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "npm",
+      "packageName": "opencode-ai",
+      "command": "npm install -g opencode-ai",
+      "mirrorCommand": "npm install -g opencode-ai --registry=https://registry.npmmirror.com",
+      "repo": "anomalyco/opencode",
+      "url": "https://github.com/anomalyco/opencode/releases",
+      "requires": [
+        "node"
+      ]
+    },
+    "config": {
+      "format": "json",
+      "pathTemplate": "~/.config/opencode/opencode.json",
+      "protocol": "multi",
+      "appendV1": true,
+      "defaultModel": "claude-sonnet-5-5",
+      "envKeys": {
+        "baseUrl": "OPENAI_BASE_URL",
+        "apiKey": "OPENAI_API_KEY"
+      }
+    },
+    "session": {
+      "format": "opencode-sqlite",
+      "pathTemplate": "~/.local/share/opencode/opencode.db",
+      "resumeCommand": "opencode run --session {sessionId}"
+    },
+    "assets": {
+      "skillsDir": "~/.config/opencode/skills",
+      "rolesDir": "~/.config/opencode/agents",
+      "mcpConfigPath": "~/.config/opencode/opencode.json",
+      "mcpJsonKey": "mcp",
+      "rulesFile": "AGENTS.md"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "zcode-cli",
+    "name": "ZCode CLI",
+    "vendor": "Z.ai / Zhipu",
+    "tier": "tier1-cli",
+    "category": "harness",
+    "description": "Z.ai 开源多模型编码代理与运行时（ZCode Harness CLI），支持灵活 Provider 切换与工作区编排。",
+    "descriptionEn": "Z.ai open-source coding agent CLI harness with flexible provider configuration.",
+    "homepage": "https://github.com/zai-org/ZCode",
+    "binary": "zcode",
+    "versionArgs": [
+      "--version"
+    ],
+    "install": {
+      "kind": "github-release",
+      "repo": "zai-org/ZCode",
+      "command": "npm install -g @zai-org/zcode",
+      "mirrorCommand": "npm install -g @zai-org/zcode --registry=https://registry.npmmirror.com",
+      "url": "https://github.com/zai-org/ZCode/releases",
+      "requires": [
+        "node"
+      ]
+    },
+    "config": {
+      "format": "json",
+      "pathTemplate": "~/.zcode/v2/provider_config.json",
+      "protocol": "openai-chat",
+      "appendV1": true,
+      "defaultModel": "glm-5.3",
+      "envKeys": {
+        "baseUrl": "OPENAI_BASE_URL",
+        "apiKey": "OPENAI_API_KEY"
+      }
+    },
+    "session": {
+      "format": "generic-jsonl",
+      "pathTemplate": "~/.zcode/v2/sessions"
+    },
+    "assets": {
+      "skillsDir": "~/.zcode/v2/skills",
+      "mcpConfigPath": "~/.zcode/v2/mcp.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": "AGENTS.md"
+    },
+    "launchArgs": [],
+    "supportsEmbeddedPty": true,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "cline",
+    "name": "Cline / Roo Code",
+    "vendor": "Cline Bot",
+    "tier": "tier2-gui",
+    "category": "ide-gui",
+    "description": "VS Code 开源自主编程扩展生态；支持一键直达官方扩展市场、同步 .clinerules 与 MCP 服务器。",
+    "descriptionEn": "Open-source autonomous VS Code agent extension; supports marketplace install, .clinerules & MCP sync.",
+    "homepage": "https://cline.bot",
+    "install": {
+      "kind": "official-url",
+      "command": "code --install-extension saoudrizwan.claude-dev",
+      "url": "https://marketplace.visualstudio.com/items?itemName=saoudrizwan.claude-dev"
+    },
+    "config": {
+      "format": "none",
+      "pathTemplate": "~/.cline/settings.json",
+      "protocol": "openai-chat"
+    },
+    "session": {
+      "format": "none",
+      "pathTemplate": ""
+    },
+    "assets": {
+      "skillsDir": "~/.cline/skills",
+      "rulesFile": ".clinerules"
+    },
+    "supportsEmbeddedPty": false,
+    "supportsWorktree": false,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  },
+  {
+    "id": "cursor-ide",
+    "name": "Cursor IDE",
+    "vendor": "Cursor",
+    "tier": "tier2-gui",
+    "category": "ide-gui",
+    "description": "主流 AI 桌面 IDE；支持官方下载、一键打开 Worktree 项目、同步 ~/.cursor/mcp.json 与 .cursor/rules。",
+    "descriptionEn": "AI-native code editor; supports official download, worktree launch, MCP & .cursor/rules sync.",
+    "homepage": "https://cursor.com/downloads",
+    "binary": "cursor",
+    "detectPaths": {
+      "windows": [
+        "%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"
+      ],
+      "macos": [
+        "/Applications/Cursor.app"
+      ],
+      "linux": [
+        "/usr/bin/cursor"
+      ]
+    },
+    "install": {
+      "kind": "official-url",
+      "url": "https://cursor.com/downloads",
+      "windowsUrl": "https://cursor.com/downloads",
+      "macosUrl": "https://cursor.com/downloads",
+      "linuxUrl": "https://cursor.com/downloads"
+    },
+    "config": {
+      "format": "none",
+      "pathTemplate": "~/.cursor/mcp.json",
+      "protocol": "openai-chat"
+    },
+    "session": {
+      "format": "none",
+      "pathTemplate": ""
+    },
+    "assets": {
+      "skillsDir": "~/.cursor/skills",
+      "mcpConfigPath": "~/.cursor/mcp.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": ".cursor/rules/codedeck.mdc"
+    },
+    "supportsEmbeddedPty": false,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": false,
+    "builtin": true
+  },
+  {
+    "id": "minimax-design",
+    "name": "MiniMax Design / Desktop",
+    "vendor": "MiniMax",
+    "tier": "tier2-gui",
+    "category": "design-agent",
+    "description": "MiniMax 官方多模态设计与工程桌面端（支持 UI/3D/WebGL 原型与 Agent Team 编排），一键直达官方安装包。",
+    "descriptionEn": "MiniMax official multimodal design & engineering desktop studio with Agent Team workflows.",
+    "homepage": "https://agent.minimax.io",
+    "detectPaths": {
+      "windows": [
+        "%LOCALAPPDATA%\\Programs\\MiniMax\\MiniMax.exe",
+        "%LOCALAPPDATA%\\Programs\\MiniMax Agent\\MiniMax Agent.exe"
+      ],
+      "macos": [
+        "/Applications/MiniMax.app",
+        "/Applications/MiniMax Agent.app"
+      ],
+      "linux": [
+        "/usr/bin/minimax-agent"
+      ]
+    },
+    "install": {
+      "kind": "official-url",
+      "url": "https://agent.minimax.io",
+      "windowsUrl": "https://agent.minimax.io",
+      "macosUrl": "https://agent.minimax.io",
+      "notes": "Official MiniMax Desktop / Design studio installer."
+    },
+    "config": {
+      "format": "none",
+      "pathTemplate": "~/.minimax/config.json",
+      "protocol": "anthropic"
+    },
+    "session": {
+      "format": "none",
+      "pathTemplate": ""
+    },
+    "assets": {
+      "skillsDir": "~/.minimax/skills",
+      "mcpConfigPath": "~/.minimax/mcp.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": "AGENTS.md"
+    },
+    "supportsEmbeddedPty": false,
+    "supportsWorktree": false,
+    "supportsCustomBaseUrl": false,
+    "builtin": true
+  },
+  {
+    "id": "windsurf",
+    "name": "Windsurf",
+    "vendor": "Codeium / Windsurf",
+    "tier": "tier2-gui",
+    "category": "ide-gui",
+    "description": "Agentic AI 桌面 IDE；支持官方安装包直达、项目外部打开及 MCP / Rules 规则资产同步。",
+    "descriptionEn": "Agentic AI IDE with official installer launch, project open, and MCP/Rules asset synchronization.",
+    "homepage": "https://windsurf.com/download",
+    "binary": "windsurf",
+    "detectPaths": {
+      "windows": [
+        "%LOCALAPPDATA%\\Programs\\Windsurf\\Windsurf.exe"
+      ],
+      "macos": [
+        "/Applications/Windsurf.app"
+      ],
+      "linux": [
+        "/usr/bin/windsurf"
+      ]
+    },
+    "install": {
+      "kind": "official-url",
+      "url": "https://windsurf.com/download"
+    },
+    "config": {
+      "format": "none",
+      "pathTemplate": "~/.codeium/windsurf/mcp_config.json",
+      "protocol": "openai-chat"
+    },
+    "session": {
+      "format": "none",
+      "pathTemplate": ""
+    },
+    "assets": {
+      "mcpConfigPath": "~/.codeium/windsurf/mcp_config.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": ".windsurfrules"
+    },
+    "supportsEmbeddedPty": false,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": false,
+    "builtin": true
+  },
+  {
+    "id": "workbuddy",
+    "name": "WorkBuddy",
+    "vendor": "WorkBuddy / CodeBuddy",
+    "tier": "tier2-gui",
+    "category": "office-agent",
+    "description": "全场景桌面办公与文档协作智能体（表格、汇报、PPT、本地文件自动化），支持一键下载官方版与外部拉起。",
+    "descriptionEn": "All-scenario desktop office & local document automation agent with official installer launch.",
+    "homepage": "https://workbuddy.ai",
+    "detectPaths": {
+      "windows": [
+        "%LOCALAPPDATA%\\Programs\\WorkBuddy\\WorkBuddy.exe",
+        "%PROGRAMFILES%\\WorkBuddy\\WorkBuddy.exe"
+      ],
+      "macos": [
+        "/Applications/WorkBuddy.app"
+      ],
+      "linux": [
+        "/usr/bin/workbuddy"
+      ]
+    },
+    "install": {
+      "kind": "official-url",
+      "url": "https://workbuddy.ai",
+      "windowsUrl": "https://workbuddy.ai",
+      "macosUrl": "https://workbuddy.ai",
+      "notes": "Official desktop client. Opens official download page or triggers verified release installer."
+    },
+    "config": {
+      "format": "none",
+      "pathTemplate": "~/.workbuddy/config.json",
+      "protocol": "openai-chat"
+    },
+    "session": {
+      "format": "none",
+      "pathTemplate": ""
+    },
+    "assets": {
+      "skillsDir": "~/.workbuddy/skills",
+      "rulesFile": "AGENTS.md"
+    },
+    "supportsEmbeddedPty": false,
+    "supportsWorktree": false,
+    "supportsCustomBaseUrl": false,
+    "builtin": true
+  },
+  {
+    "id": "zcode-desktop",
+    "name": "ZCode Desktop",
+    "vendor": "Z.ai / Zhipu",
+    "tier": "tier2-gui",
+    "category": "ide-gui",
+    "description": "Z.ai 开源桌面代理工作区，支持直接写入 ~/.zcode/v2/config.json 接入 66code 与外部一键启动。",
+    "descriptionEn": "Z.ai open-source desktop coding workspace supporting direct config injection into ~/.zcode/v2/config.json.",
+    "homepage": "https://github.com/zai-org/ZCode",
+    "detectPaths": {
+      "windows": [
+        "%LOCALAPPDATA%\\Programs\\ZCode\\ZCode.exe"
+      ],
+      "macos": [
+        "/Applications/ZCode.app"
+      ],
+      "linux": [
+        "/usr/bin/zcode-desktop"
+      ]
+    },
+    "install": {
+      "kind": "github-release",
+      "repo": "zai-org/ZCode",
+      "url": "https://github.com/zai-org/ZCode/releases"
+    },
+    "config": {
+      "format": "json",
+      "pathTemplate": "~/.zcode/v2/config.json",
+      "protocol": "openai-chat",
+      "appendV1": true,
+      "defaultModel": "glm-5.3"
+    },
+    "session": {
+      "format": "none",
+      "pathTemplate": ""
+    },
+    "assets": {
+      "skillsDir": "~/.zcode/v2/skills",
+      "mcpConfigPath": "~/.zcode/v2/mcp.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": "AGENTS.md"
+    },
+    "supportsEmbeddedPty": false,
+    "supportsWorktree": false,
+    "supportsCustomBaseUrl": true,
+    "builtin": true
+  }
+]

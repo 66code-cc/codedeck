@@ -1,0 +1,923 @@
+pub mod account_vault;
+pub mod agent_registry;
+pub mod asset_manager;
+pub mod db;
+pub mod local_proxy;
+pub mod security;
+pub mod session_vault;
+pub mod workspace_pty;
+
+use account_vault::{AccountVault, AuthStateView};
+use agent_registry::{
+    AgentAdapterManifest, ApplyConfigResult, DetectedAgentStatus, EnvDoctorReport, ProbeResult,
+};
+use asset_manager::{InstallAssetOutcome, InstallAssetRequest};
+use db::{
+    AgentProfileRow, ArchivedMessageRow, ArchivedSessionRow, ConfigSnapshotRow, Database,
+    InstalledAssetRow, ProviderRow, ProxyLogRow, RoutingRuleRow, WorkspaceProjectRow,
+};
+use local_proxy::{LocalProxyState, ProxyBudgetConfig, ProxyStatusView};
+use security::SecurityScanReport;
+use serde_json::{json, Value};
+use session_vault::{HandoffPackage, ScanSessionsResult};
+use std::sync::Arc;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, State};
+use workspace_pty::{GitDiffFile, PtySessionInfo, WorkspacePtyManager, WorktreeInfo};
+
+pub struct AppState {
+    pub db: Arc<Database>,
+    pub vault: Arc<AccountVault>,
+    pub proxy: Arc<LocalProxyState>,
+    pub pty: Arc<WorkspacePtyManager>,
+}
+
+// ==================== 66code Account & BYOK Commands ====================
+
+#[tauri::command]
+async fn get_auth_state(state: State<'_, AppState>) -> Result<AuthStateView, String> {
+    let api_base = state.vault.api_base(&state.db);
+    let web_base = state.vault.web_base(&state.db);
+    let selected_key_id = state
+        .db
+        .get_setting("sixsixcode_selected_key_id")?
+        .and_then(|s| s.parse::<i64>().ok());
+
+    if state.vault.get_access_token().is_none() {
+        return Ok(AuthStateView {
+            logged_in: false,
+            user: None,
+            api_base,
+            web_base,
+            selected_key_id,
+        });
+    }
+
+    match state
+        .vault
+        .api_request(&state.db, reqwest::Method::GET, "/auth/me", None, true)
+        .await
+    {
+        Ok(user) => Ok(AuthStateView {
+            logged_in: true,
+            user: Some(user),
+            api_base,
+            web_base,
+            selected_key_id,
+        }),
+        Err(_) => Ok(AuthStateView {
+            logged_in: false,
+            user: None,
+            api_base,
+            web_base,
+            selected_key_id,
+        }),
+    }
+}
+
+#[tauri::command]
+async fn login_66code(
+    state: State<'_, AppState>,
+    email: String,
+    password: String,
+) -> Result<Value, String> {
+    state.vault.login(&state.db, &email, &password).await
+}
+
+#[tauri::command]
+async fn login_66code_2fa(
+    state: State<'_, AppState>,
+    temp_token: String,
+    totp_code: String,
+) -> Result<Value, String> {
+    state
+        .vault
+        .login_2fa(&state.db, &temp_token, &totp_code)
+        .await
+}
+
+#[tauri::command]
+async fn start_desktop_oauth(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<String, String> {
+    state
+        .vault
+        .start_desktop_oauth(Arc::clone(&state.db), &provider)
+        .await
+}
+
+#[tauri::command]
+async fn logout_66code(state: State<'_, AppState>) -> Result<(), String> {
+    let _ = state
+        .vault
+        .api_request(&state.db, reqwest::Method::POST, "/auth/logout", None, true)
+        .await;
+    state.vault.clear_tokens();
+    state.vault.delete_secret("66code:selected_api_key");
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_66code_keys(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .vault
+        .api_request(
+            &state.db,
+            reqwest::Method::GET,
+            "/keys?page=1&page_size=50",
+            None,
+            true,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn create_66code_key(
+    state: State<'_, AppState>,
+    name: String,
+    quota: Option<f64>,
+    expires_in_days: Option<i64>,
+    allowed_models: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let mut payload = json!({ "name": name });
+    if let Some(q) = quota.filter(|v| *v > 0.0) {
+        payload["quota"] = json!(q);
+    }
+    if let Some(d) = expires_in_days.filter(|v| *v > 0) {
+        payload["expires_in_days"] = json!(d);
+    }
+    if let Some(models) = allowed_models.filter(|v| !v.is_empty()) {
+        payload["allowed_models"] = json!(models);
+    }
+    state
+        .vault
+        .api_request(&state.db, reqwest::Method::POST, "/keys", Some(payload), true)
+        .await
+}
+
+#[tauri::command]
+async fn delete_66code_key(state: State<'_, AppState>, key_id: i64) -> Result<Value, String> {
+    state
+        .vault
+        .api_request(
+            &state.db,
+            reqwest::Method::DELETE,
+            &format!("/keys/{key_id}"),
+            None,
+            true,
+        )
+        .await
+}
+
+#[tauri::command]
+fn select_active_66code_key(
+    state: State<'_, AppState>,
+    key_id: i64,
+    raw_key: String,
+) -> Result<(), String> {
+    state.vault.store_secret("66code:selected_api_key", &raw_key)?;
+    state
+        .db
+        .set_setting("sixsixcode_selected_key_id", &key_id.to_string())?;
+    let api_base = state.vault.api_base(&state.db);
+    let _ = state.vault.save_byok_provider(
+        &state.db,
+        "66code-official".into(),
+        "66code (主力直连)".into(),
+        "66code".into(),
+        api_base,
+        Some(raw_key),
+        1,
+        true,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_66code_checkout_info(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .vault
+        .api_request(
+            &state.db,
+            reqwest::Method::GET,
+            "/payment/checkout-info",
+            None,
+            true,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn create_66code_order(
+    state: State<'_, AppState>,
+    amount: f64,
+    payment_type: String,
+) -> Result<Value, String> {
+    state
+        .vault
+        .api_request(
+            &state.db,
+            reqwest::Method::POST,
+            "/payment/orders",
+            Some(json!({ "amount": amount, "payment_type": payment_type })),
+            true,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn verify_66code_order(
+    state: State<'_, AppState>,
+    out_trade_no: String,
+) -> Result<Value, String> {
+    state
+        .vault
+        .api_request(
+            &state.db,
+            reqwest::Method::POST,
+            "/payment/orders/verify",
+            Some(json!({ "out_trade_no": out_trade_no })),
+            true,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn redeem_66code_code(state: State<'_, AppState>, code: String) -> Result<Value, String> {
+    state
+        .vault
+        .api_request(
+            &state.db,
+            reqwest::Method::POST,
+            "/redeem",
+            Some(json!({ "code": code.trim() })),
+            true,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn get_66code_pricing(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .vault
+        .api_request(
+            &state.db,
+            reqwest::Method::GET,
+            "/pricing/models",
+            None,
+            false,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn get_66code_channel_status(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .vault
+        .api_request(
+            &state.db,
+            reqwest::Method::GET,
+            "/model-plaza/channel-status",
+            None,
+            false,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn get_66code_usage_dashboard(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .vault
+        .api_request(
+            &state.db,
+            reqwest::Method::GET,
+            "/usage/dashboard/stats",
+            None,
+            true,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn run_downgrade_question(
+    state: State<'_, AppState>,
+    provider_id: String,
+    model: String,
+    protocol: String,
+    prompt: String,
+    max_tokens: u32,
+) -> Result<Value, String> {
+    let providers = state.db.list_providers()?;
+    let provider = providers
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| "未找到供应商".to_string())?;
+    let api_key = state
+        .vault
+        .resolve_provider_key(&state.db, &provider.id)
+        .ok_or_else(|| "该供应商尚未绑定 API Key".to_string())?;
+
+    let (answer, latency_ms, input_tokens, output_tokens) = state
+        .vault
+        .run_inference_prompt(
+            &provider.base_url,
+            &api_key,
+            &model,
+            &protocol,
+            &prompt,
+            max_tokens,
+        )
+        .await?;
+
+    Ok(json!({
+        "answer": answer,
+        "latencyMs": latency_ms,
+        "inputTokens": input_tokens,
+        "outputTokens": output_tokens
+    }))
+}
+
+#[tauri::command]
+fn list_providers(state: State<'_, AppState>) -> Result<Vec<ProviderRow>, String> {
+    state.db.list_providers()
+}
+
+#[tauri::command]
+fn save_provider(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    kind: String,
+    base_url: String,
+    api_key: Option<String>,
+    priority: i32,
+) -> Result<ProviderRow, String> {
+    let is_builtin = id == "66code-official";
+    state.vault.save_byok_provider(
+        &state.db,
+        id,
+        name,
+        kind,
+        base_url,
+        api_key,
+        priority,
+        is_builtin,
+    )
+}
+
+#[tauri::command]
+fn delete_provider(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.vault.delete_secret(&format!("provider:{id}"));
+    state.db.delete_provider(&id)
+}
+
+#[tauri::command]
+fn list_agent_profiles(
+    state: State<'_, AppState>,
+    agent_id: Option<String>,
+) -> Result<Vec<AgentProfileRow>, String> {
+    state.db.list_agent_profiles(agent_id.as_deref())
+}
+
+#[tauri::command]
+fn save_agent_profile(
+    state: State<'_, AppState>,
+    profile: AgentProfileRow,
+) -> Result<(), String> {
+    state.db.upsert_agent_profile(&profile)
+}
+
+// ==================== Agent Registry & Official Installer ====================
+
+#[tauri::command]
+fn detect_agents(state: State<'_, AppState>) -> Result<Vec<DetectedAgentStatus>, String> {
+    Ok(agent_registry::detect_all_agents(&state.db))
+}
+
+#[tauri::command]
+fn get_env_doctor() -> EnvDoctorReport {
+    agent_registry::run_env_doctor()
+}
+
+#[tauri::command]
+async fn install_agent_official(
+    app: tauri::AppHandle,
+    agent_id: String,
+    use_china_mirror: bool,
+) -> Result<String, String> {
+    agent_registry::install_agent_official(app, &agent_id, use_china_mirror).await
+}
+
+#[tauri::command]
+fn apply_agent_config_cmd(
+    state: State<'_, AppState>,
+    agent_id: String,
+    provider_id: String,
+    model: Option<String>,
+    use_local_proxy: bool,
+) -> Result<ApplyConfigResult, String> {
+    let providers = state.db.list_providers()?;
+    let provider = providers
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| "供应商不存在".to_string())?;
+    let key = state
+        .vault
+        .resolve_provider_key(&state.db, &provider.id)
+        .ok_or_else(|| "该供应商尚未配置 API Key，请先选择 66code Key 或填写 BYOK Key".to_string())?;
+
+    let (target_base, target_key, reason) = if use_local_proxy {
+        let port = *state.proxy.port.lock().unwrap();
+        (
+            format!("http://127.0.0.1:{port}"),
+            "codedeck-local-proxy".to_string(),
+            "apply-local-proxy",
+        )
+    } else {
+        (provider.base_url, key, "apply-direct-config")
+    };
+
+    agent_registry::apply_agent_config(
+        &state.db,
+        &agent_id,
+        &target_base,
+        &target_key,
+        model.as_deref(),
+        reason,
+    )
+}
+
+#[tauri::command]
+fn list_config_snapshots(
+    state: State<'_, AppState>,
+    agent_id: Option<String>,
+) -> Result<Vec<ConfigSnapshotRow>, String> {
+    state.db.list_config_snapshots(agent_id.as_deref())
+}
+
+#[tauri::command]
+fn restore_config_snapshot_cmd(
+    state: State<'_, AppState>,
+    snapshot_id: String,
+) -> Result<String, String> {
+    agent_registry::restore_config_snapshot(&state.db, &snapshot_id)
+}
+
+#[tauri::command]
+async fn probe_agent_connection(
+    state: State<'_, AppState>,
+    provider_id: String,
+    protocol: String,
+    model: String,
+) -> Result<ProbeResult, String> {
+    let providers = state.db.list_providers()?;
+    let provider = providers
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| "供应商不存在".to_string())?;
+    let key = state
+        .vault
+        .resolve_provider_key(&state.db, &provider.id)
+        .ok_or_else(|| "尚未绑定 API Key".to_string())?;
+    Ok(agent_registry::probe_agent_endpoint(&provider.base_url, &key, &protocol, &model).await)
+}
+
+#[tauri::command]
+fn import_custom_adapter_cmd(json_str: String) -> Result<AgentAdapterManifest, String> {
+    agent_registry::import_custom_adapter(&json_str)
+}
+
+// ==================== Dual-Track Local Proxy Commands ====================
+
+#[tauri::command]
+fn get_proxy_status(state: State<'_, AppState>) -> ProxyStatusView {
+    state.proxy.status()
+}
+
+#[tauri::command]
+fn toggle_global_proxy(
+    state: State<'_, AppState>,
+    enabled: bool,
+    agent_ids: Vec<String>,
+) -> Result<ProxyStatusView, String> {
+    state.proxy.set_global_takeover(enabled, &agent_ids)
+}
+
+#[tauri::command]
+fn list_routing_rules(state: State<'_, AppState>) -> Result<Vec<RoutingRuleRow>, String> {
+    state.db.list_routing_rules()
+}
+
+#[tauri::command]
+fn save_routing_rule(state: State<'_, AppState>, rule: RoutingRuleRow) -> Result<(), String> {
+    state.db.upsert_routing_rule(&rule)
+}
+
+#[tauri::command]
+fn delete_routing_rule(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_routing_rule(&id)
+}
+
+#[tauri::command]
+fn get_proxy_budget(state: State<'_, AppState>) -> ProxyBudgetConfig {
+    state.proxy.budget.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn update_proxy_budget(
+    state: State<'_, AppState>,
+    budget: ProxyBudgetConfig,
+) -> Result<(), String> {
+    state.proxy.update_budget(budget)
+}
+
+#[tauri::command]
+fn resume_proxy_budget(state: State<'_, AppState>) {
+    state.proxy.resume_budget_pause();
+}
+
+#[tauri::command]
+fn list_proxy_logs(state: State<'_, AppState>, limit: i64) -> Result<Vec<ProxyLogRow>, String> {
+    state.db.list_recent_proxy_logs(limit.clamp(1, 200))
+}
+
+// ==================== Workspace PTY + Worktree + Diff Commands ====================
+
+#[tauri::command]
+fn list_workspaces(state: State<'_, AppState>) -> Result<Vec<WorkspaceProjectRow>, String> {
+    state.db.list_workspaces()
+}
+
+#[tauri::command]
+fn add_workspace(
+    state: State<'_, AppState>,
+    name: String,
+    root_path: String,
+) -> Result<WorkspaceProjectRow, String> {
+    state.db.add_workspace(&name, &root_path, "main")
+}
+
+#[tauri::command]
+fn remove_workspace(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.remove_workspace(&id)
+}
+
+#[tauri::command]
+fn list_worktrees_cmd(repo_path: String) -> Result<Vec<WorktreeInfo>, String> {
+    workspace_pty::list_worktrees(&repo_path)
+}
+
+#[tauri::command]
+fn create_worktree_cmd(
+    repo_path: String,
+    branch_name: String,
+    base_ref: Option<String>,
+) -> Result<WorktreeInfo, String> {
+    workspace_pty::create_worktree(&repo_path, &branch_name, base_ref.as_deref())
+}
+
+#[tauri::command]
+fn remove_worktree_cmd(
+    repo_path: String,
+    worktree_path: String,
+    force: bool,
+) -> Result<(), String> {
+    workspace_pty::remove_worktree(&repo_path, &worktree_path, force)
+}
+
+#[tauri::command]
+fn get_worktree_diff_cmd(worktree_path: String) -> Result<Vec<GitDiffFile>, String> {
+    workspace_pty::get_worktree_diff(&worktree_path)
+}
+
+#[tauri::command]
+fn open_external_tool_cmd(tool: String, target_path: String) -> Result<(), String> {
+    workspace_pty::open_external_tool(&tool, &target_path)
+}
+
+#[tauri::command]
+fn list_pty_sessions(state: State<'_, AppState>) -> Vec<PtySessionInfo> {
+    state.pty.list_sessions()
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn spawn_pty_session(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    title: String,
+    agent_id: String,
+    project_path: String,
+    worktree_path: String,
+    branch: String,
+    provider_id: String,
+    model: Option<String>,
+    use_local_proxy: bool,
+    routing_enabled: bool,
+    isolated_home: Option<String>,
+    initial_command: Option<String>,
+    cols: u16,
+    rows: u16,
+) -> Result<PtySessionInfo, String> {
+    let providers = state.db.list_providers()?;
+    let (base_url, api_key) = providers
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .map(|p| {
+            let k = state
+                .vault
+                .resolve_provider_key(&state.db, &p.id)
+                .unwrap_or_default();
+            (p.base_url, k)
+        })
+        .unwrap_or_else(|| ("https://api.66code.cc".into(), String::new()));
+
+    state.pty.spawn_session(
+        app,
+        Arc::clone(&state.proxy),
+        title,
+        agent_id,
+        project_path,
+        worktree_path,
+        branch,
+        provider_id,
+        base_url,
+        api_key,
+        model,
+        use_local_proxy,
+        routing_enabled,
+        isolated_home,
+        initial_command,
+        cols,
+        rows,
+    )
+}
+
+#[tauri::command]
+fn write_pty_input(
+    state: State<'_, AppState>,
+    session_id: String,
+    data: String,
+) -> Result<(), String> {
+    state.pty.write_input(&session_id, &data)
+}
+
+#[tauri::command]
+fn resize_pty(
+    state: State<'_, AppState>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    state.pty.resize(&session_id, cols, rows)
+}
+
+#[tauri::command]
+fn close_pty_session(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    state.pty.close_session(&state.proxy, &session_id)
+}
+
+// ==================== Local Session Vault Commands ====================
+
+#[tauri::command]
+fn scan_local_sessions(state: State<'_, AppState>) -> Result<ScanSessionsResult, String> {
+    session_vault::scan_and_archive_local_sessions(&state.db)
+}
+
+#[tauri::command]
+fn search_archived_sessions(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    agent_id: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<ArchivedSessionRow>, String> {
+    state
+        .db
+        .search_sessions(query.as_deref(), agent_id.as_deref(), limit.unwrap_or(100))
+}
+
+#[tauri::command]
+fn get_archived_session_messages(
+    state: State<'_, AppState>,
+    session_uuid: String,
+) -> Result<Vec<ArchivedMessageRow>, String> {
+    state.db.get_session_messages(&session_uuid)
+}
+
+#[tauri::command]
+fn export_archived_session(
+    state: State<'_, AppState>,
+    session_uuid: String,
+    format: String,
+) -> Result<String, String> {
+    session_vault::export_session(&state.db, &session_uuid, &format)
+}
+
+#[tauri::command]
+fn build_handoff_package(
+    state: State<'_, AppState>,
+    session_uuid: String,
+) -> Result<HandoffPackage, String> {
+    session_vault::build_handoff_package(&state.db, &session_uuid)
+}
+
+// ==================== Asset Manager & Security Gate Commands ====================
+
+#[tauri::command]
+fn scan_asset_security(path: String, content: String) -> SecurityScanReport {
+    asset_manager::scan_candidate_content(&path, &content)
+}
+
+#[tauri::command]
+fn list_installed_assets(state: State<'_, AppState>) -> Result<Vec<InstalledAssetRow>, String> {
+    state.db.list_installed_assets()
+}
+
+#[tauri::command]
+fn install_asset_cmd(
+    state: State<'_, AppState>,
+    req: InstallAssetRequest,
+) -> Result<InstallAssetOutcome, String> {
+    asset_manager::install_and_sync_asset(&state.db, req)
+}
+
+#[tauri::command]
+fn delete_installed_asset_cmd(state: State<'_, AppState>, slug: String) -> Result<(), String> {
+    state.db.delete_installed_asset(&slug)
+}
+
+#[tauri::command]
+async fn fetch_github_asset_cmd(url_or_repo: String) -> Result<Value, String> {
+    let (resolved_url, content) = asset_manager::fetch_github_skill_content(&url_or_repo).await?;
+    let report = asset_manager::scan_candidate_content("SKILL.md", &content);
+    Ok(json!({
+        "resolvedUrl": resolved_url,
+        "content": content,
+        "scanReport": report
+    }))
+}
+
+#[tauri::command]
+fn get_app_setting(state: State<'_, AppState>, key: String) -> Result<Option<String>, String> {
+    state.db.get_setting(&key)
+}
+
+#[tauri::command]
+fn set_app_setting(
+    state: State<'_, AppState>,
+    key: String,
+    value: String,
+) -> Result<(), String> {
+    state.db.set_setting(&key, &value)
+}
+
+#[tauri::command]
+fn get_plaza_auth_token(state: State<'_, AppState>) -> Option<String> {
+    state.vault.get_access_token()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let db = Arc::new(Database::open_default().expect("failed to initialize CodeDeck SQLite DB"));
+    let vault = Arc::new(AccountVault::new().expect("failed to initialize AccountVault"));
+    let proxy = Arc::new(LocalProxyState::new(Arc::clone(&db), Arc::clone(&vault)));
+    let pty = Arc::new(WorkspacePtyManager::new());
+
+    let proxy_for_boot = Arc::clone(&proxy);
+    let proxy_for_exit = Arc::clone(&proxy);
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(AppState {
+            db,
+            vault,
+            proxy,
+            pty,
+        })
+        .setup(move |app| {
+            // Start dual-track 127.0.0.1 local proxy on background Tokio runtime
+            tauri::async_runtime::spawn(async move {
+                let _ = local_proxy::start_local_proxy(proxy_for_boot).await;
+            });
+
+            // System Tray setup for lightweight always-on control tower
+            let show_i = MenuItem::with_id(app, "show", "打开 CodeDeck", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "彻底退出并还原直连配置", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+
+            let _tray = TrayIconBuilder::new()
+                .icon(app.default_window_icon().unwrap().clone())
+                .tooltip("CodeDeck by 66code")
+                .menu(&menu)
+                .on_menu_event(move |app_handle, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        let st = app_handle.state::<AppState>();
+                        st.proxy.restore_direct_on_exit();
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app_handle = tray.app_handle();
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                })
+                .build(app)?;
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_auth_state,
+            login_66code,
+            login_66code_2fa,
+            start_desktop_oauth,
+            logout_66code,
+            list_66code_keys,
+            create_66code_key,
+            delete_66code_key,
+            select_active_66code_key,
+            get_66code_checkout_info,
+            create_66code_order,
+            verify_66code_order,
+            redeem_66code_code,
+            get_66code_pricing,
+            get_66code_channel_status,
+            get_66code_usage_dashboard,
+            run_downgrade_question,
+            list_providers,
+            save_provider,
+            delete_provider,
+            list_agent_profiles,
+            save_agent_profile,
+            detect_agents,
+            get_env_doctor,
+            install_agent_official,
+            apply_agent_config_cmd,
+            list_config_snapshots,
+            restore_config_snapshot_cmd,
+            probe_agent_connection,
+            import_custom_adapter_cmd,
+            get_proxy_status,
+            toggle_global_proxy,
+            list_routing_rules,
+            save_routing_rule,
+            delete_routing_rule,
+            get_proxy_budget,
+            update_proxy_budget,
+            resume_proxy_budget,
+            list_proxy_logs,
+            list_workspaces,
+            add_workspace,
+            remove_workspace,
+            list_worktrees_cmd,
+            create_worktree_cmd,
+            remove_worktree_cmd,
+            get_worktree_diff_cmd,
+            open_external_tool_cmd,
+            list_pty_sessions,
+            spawn_pty_session,
+            write_pty_input,
+            resize_pty,
+            close_pty_session,
+            scan_local_sessions,
+            search_archived_sessions,
+            get_archived_session_messages,
+            export_archived_session,
+            build_handoff_package,
+            scan_asset_security,
+            list_installed_assets,
+            install_asset_cmd,
+            delete_installed_asset_cmd,
+            fetch_github_asset_cmd,
+            get_app_setting,
+            set_app_setting,
+            get_plaza_auth_token
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building CodeDeck")
+        .run(move |_app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                proxy_for_exit.restore_direct_on_exit();
+            }
+        });
+}

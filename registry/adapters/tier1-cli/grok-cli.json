@@ -1,0 +1,43 @@
+{
+  "id": "grok-cli",
+  "name": "Grok CLI",
+  "vendor": "xAI / Community",
+  "tier": "tier1-cli",
+  "category": "coding-cli",
+  "description": "面向 Grok 系列模型的轻量终端编程代理，支持直接对接 66code Grok 通道。",
+  "descriptionEn": "Lightweight terminal coding agent tailored for Grok models via OpenAI-compatible endpoints.",
+  "homepage": "https://github.com/superagent-ai/grok-cli",
+  "binary": "grok",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "npm",
+    "packageName": "@vibe-kit/grok-cli",
+    "command": "npm install -g @vibe-kit/grok-cli",
+    "mirrorCommand": "npm install -g @vibe-kit/grok-cli --registry=https://registry.npmmirror.com",
+    "url": "https://github.com/superagent-ai/grok-cli",
+    "requires": ["node"]
+  },
+  "config": {
+    "format": "json",
+    "pathTemplate": "~/.grok/user-settings.json",
+    "protocol": "openai-chat",
+    "appendV1": true,
+    "defaultModel": "grok-4.7",
+    "envKeys": {
+      "baseUrl": "GROK_BASE_URL",
+      "apiKey": "GROK_API_KEY"
+    }
+  },
+  "session": {
+    "format": "generic-jsonl",
+    "pathTemplate": "~/.grok/sessions"
+  },
+  "assets": {
+    "rulesFile": "AGENTS.md"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

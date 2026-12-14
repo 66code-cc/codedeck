@@ -1,0 +1,52 @@
+{
+  "id": "codex",
+  "name": "Codex CLI",
+  "vendor": "OpenAI",
+  "tier": "tier1-cli",
+  "category": "coding-cli",
+  "description": "OpenAI 官方终端编程智能体，支持 Responses 流式协议、沙箱执行与代码审查。",
+  "descriptionEn": "OpenAI official terminal coding agent powered by the Responses API with sandboxed execution.",
+  "homepage": "https://github.com/openai/codex",
+  "binary": "codex",
+  "versionArgs": ["--version"],
+  "install": {
+    "kind": "npm",
+    "packageName": "@openai/codex",
+    "command": "npm install -g @openai/codex",
+    "mirrorCommand": "npm install -g @openai/codex --registry=https://registry.npmmirror.com",
+    "repo": "openai/codex",
+    "url": "https://github.com/openai/codex/releases",
+    "requires": ["node", "git"],
+    "notes": "Uses OpenAI Responses wire API with /v1 suffix. Avoid legacy gpt-5.5 model id."
+  },
+  "config": {
+    "format": "toml",
+    "pathTemplate": "~/.codex/config.toml",
+    "protocol": "openai-responses",
+    "appendV1": true,
+    "wireApi": "responses",
+    "defaultModel": "gpt-6.1-sol",
+    "envKeys": {
+      "baseUrl": "OPENAI_BASE_URL",
+      "apiKey": "OPENAI_API_KEY",
+      "model": "CODEX_MODEL"
+    }
+  },
+  "session": {
+    "format": "codex-jsonl",
+    "pathTemplate": "~/.codex/sessions",
+    "resumeCommand": "codex resume {sessionId}"
+  },
+  "assets": {
+    "skillsDir": "~/.codex/skills",
+    "rolesDir": "~/.codex/agents",
+    "mcpConfigPath": "~/.codex/config.toml",
+    "mcpJsonKey": "mcp_servers",
+    "rulesFile": "AGENTS.md"
+  },
+  "launchArgs": [],
+  "supportsEmbeddedPty": true,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": true,
+  "builtin": true
+}

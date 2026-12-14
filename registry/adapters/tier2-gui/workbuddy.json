@@ -1,0 +1,42 @@
+{
+  "id": "workbuddy",
+  "name": "WorkBuddy",
+  "vendor": "WorkBuddy / CodeBuddy",
+  "tier": "tier2-gui",
+  "category": "office-agent",
+  "description": "全场景桌面办公与文档协作智能体（表格、汇报、PPT、本地文件自动化），支持一键下载官方版与外部拉起。",
+  "descriptionEn": "All-scenario desktop office & local document automation agent with official installer launch.",
+  "homepage": "https://workbuddy.ai",
+  "detectPaths": {
+    "windows": [
+      "%LOCALAPPDATA%\\Programs\\WorkBuddy\\WorkBuddy.exe",
+      "%PROGRAMFILES%\\WorkBuddy\\WorkBuddy.exe"
+    ],
+    "macos": ["/Applications/WorkBuddy.app"],
+    "linux": ["/usr/bin/workbuddy"]
+  },
+  "install": {
+    "kind": "official-url",
+    "url": "https://workbuddy.ai",
+    "windowsUrl": "https://workbuddy.ai",
+    "macosUrl": "https://workbuddy.ai",
+    "notes": "Official desktop client. Opens official download page or triggers verified release installer."
+  },
+  "config": {
+    "format": "none",
+    "pathTemplate": "~/.workbuddy/config.json",
+    "protocol": "openai-chat"
+  },
+  "session": {
+    "format": "none",
+    "pathTemplate": ""
+  },
+  "assets": {
+    "skillsDir": "~/.workbuddy/skills",
+    "rulesFile": "AGENTS.md"
+  },
+  "supportsEmbeddedPty": false,
+  "supportsWorktree": false,
+  "supportsCustomBaseUrl": false,
+  "builtin": true
+}
