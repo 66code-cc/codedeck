@@ -24,8 +24,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 9
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -37,7 +35,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev
       - run: pnpm install
       - run: pnpm validate:adapters
       - uses: tauri-apps/tauri-action@v0
@@ -47,8 +45,8 @@ jobs:
           projectPath: apps/desktop
           tagName: v__VERSION__
           releaseName: "CodeDeck v__VERSION__"
-          releaseBody: "CodeDeck by 66code — MIT Open-Source AI Coding Agent Control Tower. See changelog for details."
-          releaseDraft: true
+          releaseBody: "CodeDeck by 66code — MIT Open-Source AI Coding Agent Control Tower. Live 66code Desktop OAuth + Dynamic Plaza enabled out of the box."
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
 
@@ -58,16 +56,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 9
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install
       - run: pnpm --filter @codedeck/plaza-worker test
-      - name: Deploy Cloudflare Workers Plaza
-        if: env.CLOUDFLARE_API_TOKEN != ''
+      - name: Deploy Cloudflare Workers Plaza (optional override)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: pnpm --filter @codedeck/plaza-worker deploy
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+            pnpm --filter @codedeck/plaza-worker deploy
+          else
+            echo "CLOUDFLARE_API_TOKEN not set; live Plaza already served at https://api.66code.cc/api/v1/plaza/*"
+          fi
