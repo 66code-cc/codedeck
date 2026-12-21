@@ -1635,13 +1635,13 @@ export const ipc = {
   async checkAppUpdate(): Promise<AppUpdateInfo> {
     if (isTauriRuntime()) return invoke('check_app_update_cmd')
     return {
-      currentVersion: '0.1.1',
-      latestVersion: '0.1.1',
+      currentVersion: '0.1.2',
+      latestVersion: '0.1.2',
       hasUpdate: false,
       isPrerelease: true,
-      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.1',
-      notes: 'CodeDeck v0.1.1 Early Preview',
-      assetName: 'CodeDeck_0.1.1_x64-setup.exe',
+      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.2',
+      notes: 'CodeDeck v0.1.2 Preview',
+      assetName: 'CodeDeck_0.1.2_x64-setup.exe',
       assetUrl: null,
       assetSizeBytes: 0,
       publishedAt: new Date().toISOString(),

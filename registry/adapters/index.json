@@ -122,6 +122,23 @@
     "versionArgs": [
       "--version"
     ],
+    "detectPaths": {
+      "windows": [
+        "%LOCALAPPDATA%\\OpenAI\\Codex\\bin\\codex-current\\codex.exe",
+        "%APPDATA%\\npm\\codex.cmd",
+        "%USERPROFILE%\\.local\\bin\\codex.exe",
+        "msix:OpenAI.Codex_"
+      ],
+      "macos": [
+        "/opt/homebrew/bin/codex",
+        "/usr/local/bin/codex",
+        "/Applications/Codex.app"
+      ],
+      "linux": [
+        "/usr/local/bin/codex",
+        "~/.local/bin/codex"
+      ]
+    },
     "install": {
       "kind": "npm",
       "packageName": "@openai/codex",

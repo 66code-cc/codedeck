@@ -376,7 +376,18 @@ fn detect_single_agent(adapter: &AgentAdapterManifest) -> (bool, Option<String>,
                 }
                 let p = expand_path(raw);
                 if p.exists() {
-                    return (true, Some(p.to_string_lossy().to_string()), None);
+                    let s = p.to_string_lossy().to_string();
+                    let ver = if adapter.tier == "tier1-cli" {
+                        let args: Vec<&str> = adapter
+                            .version_args
+                            .as_ref()
+                            .map(|v| v.iter().map(|x| x.as_str()).collect())
+                            .unwrap_or_else(|| vec!["--version"]);
+                        probe_cmd_version(&s, &args)
+                    } else {
+                        None
+                    };
+                    return (true, Some(s), ver);
                 }
             }
         }
@@ -465,21 +476,59 @@ pub fn find_in_path(binary: &str) -> Option<String> {
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    if cfg!(target_os = "windows") {
-        pick_best_windows_candidate(stdout.lines())
-    } else {
-        let line = stdout.lines().next()?.trim();
-        if line.is_empty() {
-            None
-        } else {
-            Some(line.to_string())
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let hit = if cfg!(target_os = "windows") {
+                pick_best_windows_candidate(stdout.lines())
+            } else {
+                let line = stdout.lines().next().unwrap_or("").trim();
+                if line.is_empty() {
+                    None
+                } else {
+                    Some(line.to_string())
+                }
+            };
+            if hit.is_some() {
+                return hit;
+            }
         }
     }
+
+    // Fallback: GUI processes launched from Explorer can inherit a stale PATH before recent installs.
+    // Check well-known user CLI directories directly via filesystem (zero extra process spawns).
+    #[cfg(target_os = "windows")]
+    {
+        let mut fallback_dirs: Vec<PathBuf> = Vec::new();
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            fallback_dirs.push(PathBuf::from(&appdata).join("npm"));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            fallback_dirs.push(PathBuf::from(&local).join("OpenAI").join("Codex").join("bin").join("codex-current"));
+            fallback_dirs.push(PathBuf::from(&local).join("Microsoft").join("WinGet").join("Links"));
+            fallback_dirs.push(PathBuf::from(&local).join("Programs"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            fallback_dirs.push(home.join(".local").join("bin"));
+            fallback_dirs.push(home.join(".cargo").join("bin"));
+            fallback_dirs.push(home.join(".bun").join("bin"));
+        }
+        let mut candidates = Vec::new();
+        for dir in fallback_dirs {
+            for ext in ["exe", "cmd", "bat"] {
+                let cand = dir.join(format!("{binary}.{ext}"));
+                if cand.is_file() {
+                    candidates.push(cand.to_string_lossy().to_string());
+                }
+            }
+        }
+        let refs: Vec<&str> = candidates.iter().map(|s| s.as_str()).collect();
+        if let Some(best) = pick_best_windows_candidate(refs) {
+            return Some(best);
+        }
+    }
+
+    None
 }
 
 fn probe_cmd_version(bin: &str, args: &[&str]) -> Option<String> {
