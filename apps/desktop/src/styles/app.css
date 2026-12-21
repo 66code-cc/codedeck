@@ -218,3 +218,58 @@
   height: 100%;
   padding: 10px 12px;
 }
+
+/* Light, fluid tactile animations for Login & Dynamic Quick Start (GPU-only transform/opacity) */
+.step-stage-enter {
+  animation: rise-in var(--dur-smooth) var(--ease-silk) both;
+}
+
+.card-lift {
+  transition: transform var(--dur-base) var(--ease-silk),
+    border-color var(--dur-fast) var(--ease-subtle),
+    background-color var(--dur-fast) var(--ease-subtle),
+    box-shadow var(--dur-base) var(--ease-silk);
+}
+.card-lift:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+.card-lift:active {
+  transform: scale(var(--press-scale-card));
+}
+
+.stagger-card {
+  animation: pop-in var(--dur-smooth) var(--ease-silk) both;
+}
+
+.ambient-backdrop {
+  position: relative;
+  overflow: hidden;
+}
+.ambient-backdrop::before,
+.ambient-backdrop::after {
+  content: '';
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+  filter: blur(80px);
+  opacity: 0.42;
+  z-index: 0;
+}
+.ambient-backdrop::before {
+  width: 420px;
+  height: 420px;
+  top: -160px;
+  right: -80px;
+  background: radial-gradient(circle, var(--ambient-orb-1) 0%, transparent 70%);
+  animation: ambient-drift-a 24s var(--ease-subtle) infinite;
+}
+.ambient-backdrop::after {
+  width: 360px;
+  height: 360px;
+  bottom: -140px;
+  left: -80px;
+  background: radial-gradient(circle, var(--ambient-orb-2) 0%, transparent 70%);
+  animation: ambient-drift-b 28s var(--ease-subtle) infinite;
+}

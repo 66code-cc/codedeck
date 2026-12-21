@@ -9,17 +9,13 @@ import {
   LogOut,
   ExternalLink,
   CheckCircle2,
-  FlaskConical,
-  Play,
   Globe,
   RefreshCw,
   X,
   ClipboardPaste,
 } from 'lucide-react'
 import { ipc, type AuthState } from '@/lib/ipc'
-import { BENCHMARK_QUESTIONS } from '@codedeck/shared/downgrade-bench'
 import type {
-  ChannelProbeItem,
   PricingModel,
   ProviderConfig,
   SixSixCodeApiKey,
@@ -28,6 +24,7 @@ import type {
 interface AccountPageProps {
   auth: AuthState | null
   providers: ProviderConfig[]
+  onOpenLogin: () => void
   onRefreshAuth: () => Promise<void>
   onRefreshProviders: () => Promise<void>
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
@@ -36,20 +33,15 @@ interface AccountPageProps {
 export const AccountPage: React.FC<AccountPageProps> = ({
   auth,
   providers,
+  onOpenLogin,
   onRefreshAuth,
   onRefreshProviders,
   onToast,
 }) => {
-  const [subTab, setSubTab] = useState<'keys' | 'recharge' | 'pricing' | 'downgrade' | 'byok'>('keys')
+  const [subTab, setSubTab] = useState<'keys' | 'recharge' | 'pricing' | 'byok'>('keys')
   const [keys, setKeys] = useState<SixSixCodeApiKey[]>([])
   const [pricing, setPricing] = useState<PricingModel[]>([])
-  const [channels, setChannels] = useState<ChannelProbeItem[]>([])
   const [priceSearch, setPriceSearch] = useState('')
-
-  // Login modal
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [loggingIn, setLoggingIn] = useState(false)
 
   // New Key modal
   const [newKeyModal, setNewKeyModal] = useState(false)
@@ -63,13 +55,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const [pendingTradeNo, setPendingTradeNo] = useState<string | null>(null)
   const [redeemCode, setRedeemCode] = useState('')
 
-  // 8-Question Downgrade Check
-  const [benchModel, setBenchModel] = useState('claude-sonnet-5-5')
-  const [benchProviderId, setBenchProviderId] = useState('66code-official')
-  const [benchResults, setBenchResults] = useState<
-    Record<string, { running: boolean; passed?: boolean; latencyMs?: number; answer?: string; error?: string }>
-  >({})
-
   // BYOK form
   const [byokModal, setByokModal] = useState(false)
   const [byokName, setByokName] = useState('')
@@ -80,9 +65,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const [usageDash, setUsageDash] = useState<Record<string, unknown> | null>(null)
 
   const loadAccountData = async () => {
-    const [p, ch] = await Promise.all([ipc.get66codePricing(), ipc.get66codeChannelStatus()])
+    const p = await ipc.get66codePricing()
     setPricing(p)
-    setChannels(ch)
     if (auth?.loggedIn) {
       const [k, u] = await Promise.all([ipc.list66codeKeys(), ipc.get66codeUsageDashboard()])
       setKeys(k)
@@ -96,32 +80,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   useEffect(() => {
     void loadAccountData()
   }, [auth?.loggedIn])
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!email.trim() || !password) return
-    setLoggingIn(true)
-    try {
-      await ipc.login66code(email.trim(), password)
-      await onRefreshAuth()
-      onToast('66code 登录成功', 'success')
-      setPassword('')
-    } catch (err) {
-      onToast(String(err), 'error')
-    } finally {
-      setLoggingIn(false)
-    }
-  }
-
-  const handleOAuth = async (provider: 'github' | 'google') => {
-    try {
-      const url = await ipc.startDesktopOAuth(provider)
-      await ipc.openExternal(url)
-      onToast(`已在浏览器打开 ${provider.toUpperCase()} 登录，完成后自动回传 CodeDeck`, 'info')
-    } catch (err) {
-      onToast(String(err), 'error')
-    }
-  }
 
   const handleCreateKey = async () => {
     if (!newKeyName.trim()) return
@@ -189,36 +147,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     if (text) {
       setRedeemCode(text)
       onToast('已从剪贴板填入兑换码', 'info')
-    }
-  }
-
-  const runBenchItem = async (qId: string) => {
-    const q = BENCHMARK_QUESTIONS.find((x) => x.id === qId)
-    if (!q) return
-    setBenchResults((prev) => ({ ...prev, [qId]: { running: true } }))
-    try {
-      const res = await ipc.runDowngradeQuestion({
-        providerId: benchProviderId,
-        model: benchModel,
-        protocol: benchModel.toLowerCase().startsWith('claude') ? 'anthropic' : 'openai-chat',
-        prompt: q.prompt,
-        maxTokens: q.maxTokens,
-      })
-      const passed = q.judge(res.answer)
-      setBenchResults((prev) => ({
-        ...prev,
-        [qId]: {
-          running: false,
-          passed,
-          latencyMs: res.latencyMs,
-          answer: res.answer.slice(0, 120),
-        },
-      }))
-    } catch (err) {
-      setBenchResults((prev) => ({
-        ...prev,
-        [qId]: { running: false, passed: false, error: String(err) },
-      }))
     }
   }
 
@@ -314,53 +242,28 @@ export const AccountPage: React.FC<AccountPageProps> = ({
               </div>
             </>
           ) : (
-            <form onSubmit={handleLogin} className="w-full flex flex-wrap items-end justify-between gap-4">
-              <div className="flex-1 min-w-[260px]">
-                <h1 className="text-[18px] font-semibold text-fg mb-1">登录 66code 账号（或下方直接使用 BYOK）</h1>
-                <p className="text-[12.5px] text-fg-secondary">
-                  登录后自动同步 API Key、余额充值、通道探活与 D1 云收藏。服务地区以上游支持范围为准。
+            <div className="w-full flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h1 className="text-[18px] font-semibold text-fg">当前未登录 66code</h1>
+                <p className="text-[12.5px] text-fg-secondary mt-0.5">
+                  登录后可管理云端 Key 与余额充值，或在下方继续使用你的自定义 API Key。
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="邮箱"
-                  className="input-field !w-[190px]"
-                  required
-                />
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="密码"
-                  className="input-field !w-[160px]"
-                  required
-                />
-                <button type="submit" disabled={loggingIn} className="btn-primary">
-                  {loggingIn ? '登录中...' : '登录'}
-                </button>
-                <button type="button" onClick={() => void handleOAuth('github')} className="btn-secondary">
-                  GitHub
-                </button>
-                <button type="button" onClick={() => void handleOAuth('google')} className="btn-secondary">
-                  Google
-                </button>
-              </div>
-            </form>
+              <button onClick={onOpenLogin} className="btn-primary">
+                <span>前往登录页面</span>
+              </button>
+            </div>
           )}
         </div>
 
-        {/* Sub-navigation Tabs */}
+        {/* Sub-navigation Tabs (Clean 4 tabs — Downgrade test removed) */}
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-[9px] w-fit" style={{ background: 'var(--bg-2)' }}>
           {(
             [
               ['keys', 'API Keys', KeyRound],
               ['recharge', '充值与兑换码', CreditCard],
-              ['pricing', `模型价目与探活 (${pricing.length})`, Globe],
-              ['downgrade', '8 题纯血/降智自测', FlaskConical],
-              ['byok', `BYOK 供应商 (${providers.length})`, Plus],
+              ['pricing', `模型价目 (${pricing.length})`, Globe],
+              ['byok', `自定义接口 (${providers.length})`, Plus],
             ] as const
           ).map(([id, lbl, Icon]) => (
             <button
@@ -560,14 +463,14 @@ export const AccountPage: React.FC<AccountPageProps> = ({
           </div>
         )}
 
-        {/* Tab 3: Live Pricing & Channel Health */}
+        {/* Tab 3: Live Pricing (Clean, zero internal channel details) */}
         {subTab === 'pricing' && (
           <div className="surface-card overflow-hidden">
             <div
               className="px-4 py-3 flex flex-wrap items-center justify-between gap-2"
               style={{ borderBottom: '1px solid var(--border-subtle)' }}
             >
-              <span className="text-[13.5px] font-semibold text-fg">实时公开价目（实付人民币口径 / 1M tokens 或按张）</span>
+              <span className="text-[13.5px] font-semibold text-fg">模型价目（人民币 / 1M Tokens 或按次）</span>
               <input
                 value={priceSearch}
                 onChange={(e) => setPriceSearch(e.target.value)}
@@ -579,136 +482,40 @@ export const AccountPage: React.FC<AccountPageProps> = ({
               <table className="w-full text-left border-collapse text-[12.5px]">
                 <thead>
                   <tr style={{ background: 'var(--bg-3)', color: 'var(--text-tertiary)' }}>
-                    <th className="py-2.5 px-4 font-medium">模型 ID</th>
+                    <th className="py-2.5 px-4 font-medium">模型</th>
                     <th className="py-2.5 px-3 font-medium">平台</th>
                     <th className="py-2.5 px-3 font-medium text-right">倍率</th>
                     <th className="py-2.5 px-3 font-medium text-right">输入价</th>
-                    <th className="py-2.5 px-3 font-medium text-right">输出价 / 按次价</th>
-                    <th className="py-2.5 px-4 font-medium text-right">通道状态</th>
+                    <th className="py-2.5 px-4 font-medium text-right">输出价 / 按次价</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredPricing.slice(0, 80).map((m) => {
-                    const ch = channels.find((c) => c.covered_models?.includes(m.model) || c.primary_model === m.model)
-                    return (
-                      <tr key={m.model} style={{ borderTop: '1px solid var(--border-subtle)' }}>
-                        <td className="py-2.5 px-4 font-mono text-fg">{m.model}</td>
-                        <td className="py-2.5 px-3 text-fg-tertiary">{m.platform}</td>
-                        <td className="py-2.5 px-3 text-right font-mono num text-fg-secondary">
-                          {m.multiplier != null ? `×${m.multiplier}` : '按次'}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono num text-fg">
-                          {m.input_price != null ? `¥${m.input_price}` : '—'}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono num text-fg">
-                          {m.output_price != null
-                            ? `¥${m.output_price}`
-                            : m.per_request_price != null
-                              ? `¥${m.per_request_price}/次`
-                              : '—'}
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono num text-[11.5px]">
-                          {ch ? (
-                            <span
-                              style={{
-                                color:
-                                  ch.primary_status === 'operational'
-                                    ? 'var(--probe-ok)'
-                                    : ch.primary_status === 'degraded'
-                                      ? 'var(--probe-warn)'
-                                      : 'var(--probe-err)',
-                              }}
-                            >
-                              {ch.primary_latency_ms ? `${ch.primary_latency_ms}ms` : ch.primary_status}
-                            </span>
-                          ) : (
-                            <span className="text-fg-tertiary">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    )
-                  })}
+                  {filteredPricing.slice(0, 80).map((m) => (
+                    <tr key={m.model} style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                      <td className="py-2.5 px-4 font-mono text-fg">{m.model}</td>
+                      <td className="py-2.5 px-3 text-fg-tertiary">{m.platform}</td>
+                      <td className="py-2.5 px-3 text-right font-mono num text-fg-secondary">
+                        {m.multiplier != null ? `×${m.multiplier}` : '按次'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono num text-fg">
+                        {m.input_price != null ? `¥${m.input_price}` : '—'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono num text-fg">
+                        {m.output_price != null
+                          ? `¥${m.output_price}`
+                          : m.per_request_price != null
+                            ? `¥${m.per_request_price}/次`
+                            : '—'}
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
           </div>
         )}
 
-        {/* Tab 4: 8-Question Pure-Blood / Downgrade Benchmark */}
-        {subTab === 'downgrade' && (
-          <div className="flex flex-col gap-4">
-            <div className="surface-card p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <select
-                  value={benchProviderId}
-                  onChange={(e) => setBenchProviderId(e.target.value)}
-                  className="input-field !w-[200px]"
-                >
-                  {providers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={benchModel}
-                  onChange={(e) => setBenchModel(e.target.value)}
-                  className="input-field !w-[220px] font-mono"
-                  placeholder="模型名，如 claude-sonnet-5-5"
-                />
-              </div>
-              <button
-                onClick={async () => {
-                  for (const q of BENCHMARK_QUESTIONS) {
-                    await runBenchItem(q.id)
-                  }
-                  onToast('8 题纯血/降智基准测试全部运行完成', 'success')
-                }}
-                className="btn-primary"
-              >
-                <Play size={14} />
-                <span>一键跑完 8 题</span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {BENCHMARK_QUESTIONS.map((q) => {
-                const st = benchResults[q.id]
-                return (
-                  <div key={q.id} className="surface-card p-4 flex flex-col justify-between gap-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-[13.5px] font-semibold text-fg">{q.title}</div>
-                        <div className="text-[11.5px] text-fg-tertiary font-mono">{q.source} · 上限 {q.maxTokens} tok</div>
-                      </div>
-                      <button
-                        onClick={() => void runBenchItem(q.id)}
-                        disabled={st?.running}
-                        className="btn-secondary !h-7 text-[11.5px]"
-                      >
-                        {st?.running ? '评测中...' : '单题点测'}
-                      </button>
-                    </div>
-                    <div className="text-[12px] text-fg-secondary">判定标准：{q.criteria}</div>
-                    {st && !st.running && (
-                      <div
-                        className="p-2 rounded-[7px] font-mono text-[11.5px] num"
-                        style={{
-                          background: st.passed ? 'var(--success-soft)' : 'var(--danger-soft)',
-                          color: st.passed ? 'var(--success-text)' : 'var(--danger-text)',
-                        }}
-                      >
-                        {st.passed ? `✅ PASS (${st.latencyMs}ms)` : `❌ FAIL`} · {st.error || st.answer}
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Tab 5: BYOK Providers */}
+        {/* Tab 4: BYOK Providers */}
         {subTab === 'byok' && (
           <div className="surface-card overflow-hidden">
             <div
@@ -716,11 +523,11 @@ export const AccountPage: React.FC<AccountPageProps> = ({
               style={{ borderBottom: '1px solid var(--border-subtle)' }}
             >
               <span className="text-[13.5px] font-semibold text-fg">
-                多供应商密钥保险库（OS Keychain 加密存储，66code 与任意官方/中转站自由混用）
+                自定义接口（密钥加密存储在本机）
               </span>
               <button onClick={() => setByokModal(true)} className="btn-primary !h-8 text-[12px]">
                 <Plus size={13} />
-                <span>添加 BYOK 供应商</span>
+                <span>添加自定义接口</span>
               </button>
             </div>
             <div>

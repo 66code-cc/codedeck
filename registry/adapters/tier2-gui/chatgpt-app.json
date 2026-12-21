@@ -1,0 +1,41 @@
+{
+  "id": "chatgpt-app",
+  "name": "ChatGPT",
+  "vendor": "OpenAI",
+  "tier": "tier2-gui",
+  "category": "desktop-app",
+  "description": "OpenAI 官方桌面客户端，开箱即用对话、语音与屏幕协作，适合日常与新手直接使用。",
+  "descriptionEn": "Official OpenAI ChatGPT desktop app for Windows and macOS.",
+  "homepage": "https://openai.com/chatgpt/download/",
+  "detectPaths": {
+    "windows": [
+      "msix:OpenAI.ChatGPT",
+      "%LOCALAPPDATA%\\Programs\\ChatGPT\\ChatGPT.exe"
+    ],
+    "macos": ["/Applications/ChatGPT.app"],
+    "linux": []
+  },
+  "install": {
+    "kind": "official-url",
+    "windowsCommand": "winget install --id 9PLM9XGG6VKS -s msstore --accept-package-agreements --accept-source-agreements",
+    "macosCommand": "brew install --cask chatgpt",
+    "url": "https://openai.com/chatgpt/download/",
+    "windowsUrl": "https://apps.microsoft.com/detail/9PLM9XGG6VKS",
+    "macosUrl": "https://openai.com/chatgpt/download/",
+    "linuxUrl": "https://chatgpt.com/"
+  },
+  "config": {
+    "format": "none",
+    "pathTemplate": "",
+    "protocol": "openai-chat"
+  },
+  "session": {
+    "format": "none",
+    "pathTemplate": ""
+  },
+  "assets": {},
+  "supportsEmbeddedPty": false,
+  "supportsWorktree": false,
+  "supportsCustomBaseUrl": false,
+  "builtin": true
+}

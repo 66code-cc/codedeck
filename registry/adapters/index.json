@@ -370,26 +370,28 @@
   },
   {
     "id": "grok-cli",
-    "name": "Grok CLI",
-    "vendor": "xAI / Community",
+    "name": "Grok Build",
+    "vendor": "xAI",
     "tier": "tier1-cli",
     "category": "coding-cli",
-    "description": "面向 Grok 系列模型的轻量终端编程代理，支持直接对接 66code Grok 通道。",
-    "descriptionEn": "Lightweight terminal coding agent tailored for Grok models via OpenAI-compatible endpoints.",
-    "homepage": "https://github.com/superagent-ai/grok-cli",
+    "description": "xAI 官方终端编程智能体（Grok Build），支持官方脚本一键安装并接入自定义网关。",
+    "descriptionEn": "Official xAI Grok Build terminal coding agent with native installer and custom gateway support.",
+    "homepage": "https://x.ai/cli",
     "binary": "grok",
     "versionArgs": [
       "--version"
     ],
     "install": {
-      "kind": "npm",
-      "packageName": "@vibe-kit/grok-cli",
-      "command": "npm install -g @vibe-kit/grok-cli",
-      "mirrorCommand": "npm install -g @vibe-kit/grok-cli --registry=https://registry.npmmirror.com",
-      "url": "https://github.com/superagent-ai/grok-cli",
-      "requires": [
-        "node"
-      ]
+      "kind": "script-sh",
+      "windowsCommand": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm https://x.ai/cli/install.ps1 | iex\"",
+      "macosCommand": "curl -fsSL https://x.ai/cli/install.sh | bash",
+      "linuxCommand": "curl -fsSL https://x.ai/cli/install.sh | bash",
+      "command": "curl -fsSL https://x.ai/cli/install.sh | bash",
+      "repo": "xai-org/grok-build",
+      "url": "https://x.ai/cli",
+      "windowsUrl": "https://x.ai/cli",
+      "macosUrl": "https://x.ai/cli",
+      "linuxUrl": "https://x.ai/cli"
     },
     "config": {
       "format": "json",
@@ -667,6 +669,148 @@
     "builtin": true
   },
   {
+    "id": "antigravity",
+    "name": "Antigravity",
+    "vendor": "Google",
+    "tier": "tier2-gui",
+    "category": "ide-gui",
+    "description": "Google 新一代 AI 编程桌面应用与智能体 IDE，支持官方一键下载、桌面直启与 MCP 同步。",
+    "descriptionEn": "Google Antigravity AI coding desktop app and agentic IDE with official download and MCP sync.",
+    "homepage": "https://antigravity.google",
+    "binary": "antigravity",
+    "detectPaths": {
+      "windows": [
+        "%LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe",
+        "%PROGRAMFILES%\\Antigravity\\Antigravity.exe"
+      ],
+      "macos": [
+        "/Applications/Antigravity.app"
+      ],
+      "linux": [
+        "/usr/bin/antigravity",
+        "/opt/Antigravity/antigravity"
+      ]
+    },
+    "install": {
+      "kind": "official-url",
+      "url": "https://antigravity.google/download",
+      "windowsUrl": "https://antigravity.google/download",
+      "macosUrl": "https://antigravity.google/download",
+      "linuxUrl": "https://antigravity.google/download"
+    },
+    "config": {
+      "format": "none",
+      "pathTemplate": "~/.gemini/antigravity/mcp_config.json",
+      "protocol": "gemini"
+    },
+    "session": {
+      "format": "none",
+      "pathTemplate": ""
+    },
+    "assets": {
+      "skillsDir": "~/.gemini/antigravity/skills",
+      "mcpConfigPath": "~/.gemini/antigravity/mcp_config.json",
+      "mcpJsonKey": "mcpServers",
+      "rulesFile": "AGENTS.md"
+    },
+    "supportsEmbeddedPty": false,
+    "supportsWorktree": true,
+    "supportsCustomBaseUrl": false,
+    "builtin": true
+  },
+  {
+    "id": "chatgpt-app",
+    "name": "ChatGPT",
+    "vendor": "OpenAI",
+    "tier": "tier2-gui",
+    "category": "desktop-app",
+    "description": "OpenAI 官方桌面客户端，开箱即用对话、语音与屏幕协作，适合日常与新手直接使用。",
+    "descriptionEn": "Official OpenAI ChatGPT desktop app for Windows and macOS.",
+    "homepage": "https://openai.com/chatgpt/download/",
+    "detectPaths": {
+      "windows": [
+        "msix:OpenAI.ChatGPT",
+        "%LOCALAPPDATA%\\Programs\\ChatGPT\\ChatGPT.exe"
+      ],
+      "macos": [
+        "/Applications/ChatGPT.app"
+      ],
+      "linux": []
+    },
+    "install": {
+      "kind": "official-url",
+      "windowsCommand": "winget install --id 9PLM9XGG6VKS -s msstore --accept-package-agreements --accept-source-agreements",
+      "macosCommand": "brew install --cask chatgpt",
+      "url": "https://openai.com/chatgpt/download/",
+      "windowsUrl": "https://apps.microsoft.com/detail/9PLM9XGG6VKS",
+      "macosUrl": "https://openai.com/chatgpt/download/",
+      "linuxUrl": "https://chatgpt.com/"
+    },
+    "config": {
+      "format": "none",
+      "pathTemplate": "",
+      "protocol": "openai-chat"
+    },
+    "session": {
+      "format": "none",
+      "pathTemplate": ""
+    },
+    "assets": {},
+    "supportsEmbeddedPty": false,
+    "supportsWorktree": false,
+    "supportsCustomBaseUrl": false,
+    "builtin": true
+  },
+  {
+    "id": "claude-app",
+    "name": "Claude App",
+    "vendor": "Anthropic",
+    "tier": "tier2-gui",
+    "category": "desktop-app",
+    "description": "Anthropic 官方 Claude 桌面客户端，图形界面直接对话并自动同步本地 MCP 工具。",
+    "descriptionEn": "Official Anthropic Claude Desktop app with native MCP configuration sync.",
+    "homepage": "https://claude.ai/download",
+    "detectPaths": {
+      "windows": [
+        "msix:Claude_",
+        "%LOCALAPPDATA%\\AnthropicClaude\\claude.exe",
+        "%LOCALAPPDATA%\\Programs\\claude-desktop\\Claude.exe"
+      ],
+      "macos": [
+        "/Applications/Claude.app"
+      ],
+      "linux": [
+        "/usr/bin/claude-desktop"
+      ]
+    },
+    "install": {
+      "kind": "official-url",
+      "windowsCommand": "winget install --id Anthropic.Claude -e --accept-package-agreements --accept-source-agreements",
+      "macosCommand": "brew install --cask claude",
+      "url": "https://claude.ai/download",
+      "windowsUrl": "https://claude.ai/download",
+      "macosUrl": "https://claude.ai/download",
+      "linuxUrl": "https://claude.ai/download"
+    },
+    "config": {
+      "format": "none",
+      "pathTemplate": "%APPDATA%\\Claude\\claude_desktop_config.json",
+      "protocol": "anthropic"
+    },
+    "session": {
+      "format": "none",
+      "pathTemplate": ""
+    },
+    "assets": {
+      "mcpConfigPath": "%APPDATA%\\Claude\\claude_desktop_config.json",
+      "mcpJsonKey": "mcpServers"
+    },
+    "supportsEmbeddedPty": false,
+    "supportsWorktree": false,
+    "supportsCustomBaseUrl": false,
+    "builtin": true
+  },
+  {
     "id": "cline",
     "name": "Cline / Roo Code",
     "vendor": "Cline Bot",
@@ -745,6 +889,47 @@
     },
     "supportsEmbeddedPty": false,
     "supportsWorktree": true,
+    "supportsCustomBaseUrl": false,
+    "builtin": true
+  },
+  {
+    "id": "gemini-app",
+    "name": "Google Gemini",
+    "vendor": "Google",
+    "tier": "tier2-gui",
+    "category": "desktop-app",
+    "description": "Google 官方 Gemini 桌面应用与网页工作台，图形界面一键直达多模态对话与长文本分析。",
+    "descriptionEn": "Official Google Gemini desktop and web application for multimodal assistance.",
+    "homepage": "https://gemini.google/desktop",
+    "detectPaths": {
+      "windows": [
+        "%LOCALAPPDATA%\\Programs\\Gemini\\Gemini.exe",
+        "msix:Google.Gemini"
+      ],
+      "macos": [
+        "/Applications/Gemini.app"
+      ],
+      "linux": []
+    },
+    "install": {
+      "kind": "official-url",
+      "url": "https://gemini.google/desktop",
+      "windowsUrl": "https://gemini.google/desktop",
+      "macosUrl": "https://gemini.google/desktop",
+      "linuxUrl": "https://gemini.google.com/"
+    },
+    "config": {
+      "format": "none",
+      "pathTemplate": "",
+      "protocol": "gemini"
+    },
+    "session": {
+      "format": "none",
+      "pathTemplate": ""
+    },
+    "assets": {},
+    "supportsEmbeddedPty": false,
+    "supportsWorktree": false,
     "supportsCustomBaseUrl": false,
     "builtin": true
   },

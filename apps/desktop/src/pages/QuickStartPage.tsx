@@ -1,20 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
-  CheckCircle2,
-  Circle,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Download,
   KeyRound,
   Play,
-  RefreshCw,
-  Rocket,
-  ShieldCheck,
   Sparkles,
-  Wrench,
   ArrowRight,
-  ExternalLink,
-  AlertCircle,
+  Monitor,
+  Terminal,
+  ShieldCheck,
 } from 'lucide-react'
-import { ipc, type AuthState, type EnvDoctorReport } from '@/lib/ipc'
+import { ipc, type AuthState } from '@/lib/ipc'
+import { OfficialDownloadModal } from '@/components/OfficialDownloadModal'
 import type { NavTab } from '@/components/Sidebar'
 import type { AppUpdateInfo, DetectedAgentStatus, ProviderConfig } from '@codedeck/shared/types'
 
@@ -24,18 +23,13 @@ interface QuickStartPageProps {
   providers: ProviderConfig[]
   updateInfo: AppUpdateInfo | null
   onNavigate: (tab: NavTab) => void
+  onOpenLogin: () => void
+  onLaunchCliInWorkspace: (agentId: string) => void
   onRefreshAll: () => Promise<void>
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
-const FEATURED_AGENT_IDS = [
-  'claude-code',
-  'codex',
-  'cursor-ide',
-  'kimi-code',
-  'opencode',
-  'workbuddy',
-]
+const TOP_FIVE_IDS = ['codex', 'antigravity', 'claude-code', 'grok-cli', 'dsh']
 
 export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   auth,
@@ -43,29 +37,41 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   providers,
   updateInfo,
   onNavigate,
+  onOpenLogin,
+  onLaunchCliInWorkspace,
   onRefreshAll,
   onToast,
 }) => {
-  const [doctor, setDoctor] = useState<EnvDoctorReport | null>(null)
-  const [quickKeyMode, setQuickKeyMode] = useState<'66code' | 'byok'>('66code')
-  const [byokName, setByokName] = useState('自定义中转 / 官方 Key')
-  const [byokUrl, setByokUrl] = useState('https://api.66code.cc/v1')
-  const [byokKey, setByokKey] = useState('')
-  const [byokFormat, setByokFormat] = useState<'auto' | 'openai-chat' | 'anthropic'>('auto')
+  const hasKey = Boolean(auth?.loggedIn || providers.some((p) => p.enabled && p.apiKeyMasked))
+
+  const [step, setStep] = useState<1 | 2 | 3>(() => (hasKey ? 2 : 1))
+  const [showCustomKeyForm, setShowCustomKeyForm] = useState(false)
+  const [customBaseUrl, setCustomBaseUrl] = useState('https://api.66code.cc/v1')
+  const [customApiKey, setCustomApiKey] = useState('')
   const [savingKey, setSavingKey] = useState(false)
 
-  const [useChinaMirror, setUseChinaMirror] = useState(true)
-  const [busyId, setBusyId] = useState<string | null>(null)
-  const [dlProgress, setDlProgress] = useState<Record<string, number>>({})
-  const [configuringAll, setConfiguringAll] = useState(false)
+  const [showAllTools, setShowAllTools] = useState(false)
+  const [launchingId, setLaunchingId] = useState<string | null>(null)
+  const [launchedToolName, setLaunchedToolName] = useState<string | null>(null)
+
+  // Official Download modal state
+  const [downloadTarget, setDownloadTarget] = useState<DetectedAgentStatus | null>(null)
+  const [installingId, setInstallingId] = useState<string | null>(null)
+  const [progressMap, setProgressMap] = useState<Record<string, number>>({})
   const [updatingApp, setUpdatingApp] = useState(false)
 
+  // Auto-advance from Step 1 -> Step 2 once key becomes ready
   useEffect(() => {
-    void ipc.getEnvDoctor().then(setDoctor)
+    if (hasKey && step === 1) {
+      setStep(2)
+    }
+  }, [hasKey, step])
+
+  useEffect(() => {
     let unlisten: (() => void) | null = null
     void ipc
-      .listenEvent<{ agentId: string; percent: number }>('agent:install-progress', (ev) => {
-        setDlProgress((prev) => ({ ...prev, [ev.agentId]: ev.percent }))
+      .onAgentInstallProgress((ev) => {
+        setProgressMap((prev) => ({ ...prev, [ev.agentId]: ev.percent }))
       })
       .then((fn) => {
         unlisten = fn
@@ -75,54 +81,50 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
     }
   }, [])
 
-  const hasValidKey = useMemo(
-    () =>
-      Boolean(auth?.loggedIn) ||
-      providers.some((p) => p.apiKeyMasked && p.apiKeyMasked.trim().length > 0),
-    [auth, providers],
-  )
-
-  const installedCliAgents = useMemo(
-    () => agents.filter((a) => a.adapter.tier === 'tier1-cli' && a.installed),
-    [agents],
-  )
-
-  const configuredCount = useMemo(
-    () => agents.filter((a) => Boolean(a.configuredProvider)).length,
-    [agents],
-  )
-
-  const featuredAgents = useMemo(() => {
-    const map = new Map(agents.map((a) => [a.adapter.id, a]))
-    return FEATURED_AGENT_IDS.map((id) => map.get(id)).filter(Boolean) as DetectedAgentStatus[]
+  const topFiveTools = useMemo(() => {
+    return TOP_FIVE_IDS.map((id) => agents.find((a) => a.adapter.id === id)).filter(
+      (a): a is DetectedAgentStatus => Boolean(a),
+    )
   }, [agents])
 
-  const activeProviderId = useMemo(() => {
-    if (auth?.loggedIn) return '66code-official'
-    const firstWithKey = providers.find((p) => p.apiKeyMasked && p.apiKeyMasked.trim().length > 0)
-    return firstWithKey?.id || '66code-official'
-  }, [auth, providers])
+  const extraTools = useMemo(() => {
+    const topSet = new Set(TOP_FIVE_IDS)
+    // Put consumer GUI apps first inside the expanded drawer so novices see ChatGPT / Claude / Gemini right away
+    return agents
+      .filter((a) => !topSet.has(a.adapter.id))
+      .sort((a, b) => {
+        const aGui = a.adapter.tier === 'tier2-gui' ? 0 : 1
+        const bGui = b.adapter.tier === 'tier2-gui' ? 0 : 1
+        return aGui - bGui
+      })
+  }, [agents])
 
-  const handleSaveQuickKey = async () => {
-    if (!byokKey.trim() || !byokUrl.trim()) {
+  const visibleTools = showAllTools ? [...topFiveTools, ...extraTools] : topFiveTools
+
+  const handleSaveCustomKey = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!customBaseUrl.trim() || !customApiKey.trim()) {
       onToast('请填写接口地址和 API Key', 'error')
       return
     }
     setSavingKey(true)
     try {
-      const id = byokUrl.includes('66code.cc') ? '66code-official' : `byok-${Date.now()}`
+      const url = customBaseUrl.trim().replace(/\/$/, '')
+      const isAnthropic = url.includes('anthropic') || customApiKey.trim().startsWith('sk-ant-')
       await ipc.saveProvider({
-        id,
-        name: byokUrl.includes('66code.cc') ? '66code (主力直连)' : byokName.trim() || '自定义供应商',
-        kind: byokUrl.includes('66code.cc') ? '66code' : byokFormat === 'anthropic' ? 'anthropic' : 'openai',
-        apiFormat: byokFormat,
-        baseUrl: byokUrl.trim(),
-        apiKey: byokKey.trim(),
+        id: 'custom-primary',
+        name: '自定义接口',
+        kind: isAnthropic ? 'anthropic' : 'openai',
+        apiFormat: 'auto',
+        baseUrl: url,
+        apiKey: customApiKey.trim(),
         priority: 1,
       })
-      setByokKey('')
+      setCustomApiKey('')
+      setShowCustomKeyForm(false)
       await onRefreshAll()
-      onToast('密钥已安全存入系统密钥链，可以直接配置工具了', 'success')
+      onToast('密钥已保存，请选择要使用的工具', 'success')
+      setStep(2)
     } catch (err) {
       onToast(String(err), 'error')
     } finally {
@@ -130,72 +132,61 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
     }
   }
 
-  const handleInstallRuntime = async (runtime: 'node' | 'git') => {
-    setBusyId(`rt-${runtime}`)
+  const handleOneClickLaunch = async (item: DetectedAgentStatus) => {
+    setLaunchingId(item.adapter.id)
     try {
-      const res = await ipc.installPrerequisite(runtime)
-      if (res.startsWith('OPEN_URL:')) {
-        await ipc.openExternal(res.replace('OPEN_URL:', ''))
-        onToast(`已为你打开 ${runtime === 'node' ? 'Node.js' : 'Git'} 官方安装页`, 'info')
+      // Silently write key config first if this tool supports auto-config and user has a provider ready
+      const activeProviderId = auth?.loggedIn ? '66code-official' : providers[0]?.id
+      if (activeProviderId && item.adapter.config.format !== 'none') {
+        try {
+          await ipc.applyAgentConfig({
+            agentId: item.adapter.id,
+            providerId: activeProviderId,
+            useLocalProxy: false,
+          })
+        } catch {
+          // Proceed to launch even if config write skipped (e.g., official OAuth mode)
+        }
+      }
+
+      if (item.adapter.tier === 'tier2-gui') {
+        await ipc.launchAgentApp(item.adapter.id)
+        setLaunchedToolName(item.adapter.name)
+        setStep(3)
+        onToast(`已启动 ${item.adapter.name}`, 'success')
       } else {
-        onToast(`${runtime === 'node' ? 'Node.js' : 'Git'} 安装完成，建议重启客户端生效`, 'success')
-        setDoctor(await ipc.getEnvDoctor())
+        setLaunchedToolName(item.adapter.name)
+        setStep(3)
+        onToast(`已配置并正在打开 ${item.adapter.name}`, 'success')
+        onLaunchCliInWorkspace(item.adapter.id)
       }
     } catch (err) {
       onToast(String(err), 'error')
     } finally {
-      setBusyId(null)
+      setLaunchingId(null)
     }
   }
 
-  const handleInstallAgent = async (item: DetectedAgentStatus) => {
-    setBusyId(item.adapter.id)
+  const handleDirectInstall = async (agent: DetectedAgentStatus, useChinaMirror: boolean) => {
+    setInstallingId(agent.adapter.id)
     try {
-      const res = await ipc.installAgentOfficial(item.adapter.id, useChinaMirror)
+      const res = await ipc.installAgentOfficial(agent.adapter.id, useChinaMirror)
       if (res.startsWith('OPEN_URL:')) {
         await ipc.openExternal(res.replace('OPEN_URL:', ''))
-        onToast(`已打开 ${item.adapter.name} 官方下载页`, 'info')
+        onToast(`已打开 ${agent.adapter.name} 官方下载页`, 'info')
       } else if (res.startsWith('DOWNLOADED:')) {
-        onToast(`${item.adapter.name} 官方安装包已下载并自动启动安装向导`, 'success')
+        onToast(`${agent.adapter.name} 官方安装包已下载并拉起安装向导`, 'success')
+        setDownloadTarget(null)
       } else {
-        onToast(`${item.adapter.name} 官方版安装完成`, 'success')
+        onToast(`${agent.adapter.name} 官方版安装完成`, 'success')
+        setDownloadTarget(null)
         await onRefreshAll()
       }
     } catch (err) {
       onToast(String(err), 'error')
     } finally {
-      setBusyId(null)
+      setInstallingId(null)
     }
-  }
-
-  const handleConfigureAllInstalled = async () => {
-    if (!hasValidKey) {
-      onToast('请先在第 1 步登录 66code 或填入 API Key', 'error')
-      return
-    }
-    if (installedCliAgents.length === 0) {
-      onToast('本机尚未检测到已安装的 CLI 工具，请先在第 2 步安装一个', 'error')
-      return
-    }
-    setConfiguringAll(true)
-    let okCount = 0
-    for (const item of installedCliAgents) {
-      if (item.adapter.config.format === 'none') continue
-      try {
-        await ipc.applyAgentConfig({
-          agentId: item.adapter.id,
-          providerId: activeProviderId,
-          model: item.adapter.config.defaultModel,
-          useLocalProxy: false,
-        })
-        okCount += 1
-      } catch {
-        // continue remaining tools
-      }
-    }
-    setConfiguringAll(false)
-    await onRefreshAll()
-    onToast(`已为 ${okCount} 个已安装工具写入防踩坑配置（原配置均已自动备份）`, 'success')
   }
 
   const handleDownloadUpdate = async () => {
@@ -204,7 +195,7 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
       setUpdatingApp(true)
       try {
         await ipc.downloadInstallUpdate(updateInfo.assetUrl, updateInfo.assetName)
-        onToast('新版安装程序已下载并自动拉起', 'success')
+        onToast('新版安装包已下载并启动', 'success')
       } catch (err) {
         onToast(String(err), 'error')
       } finally {
@@ -215,321 +206,332 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
     }
   }
 
-  const step1Done = hasValidKey
-  const step2Done = installedCliAgents.length > 0
-  const step3Done = configuredCount > 0
+  const stepItems: Array<{ num: 1 | 2 | 3; label: string; done: boolean }> = [
+    { num: 1, label: '填写密钥', done: hasKey },
+    { num: 2, label: '选择工具', done: Boolean(launchedToolName) },
+    { num: 3, label: '开始使用', done: step === 3 },
+  ]
 
   return (
-    <div className="h-full overflow-y-auto p-6">
-      <div className="max-w-[1120px] mx-auto flex flex-col gap-5">
-        {/* Update Banner (only shown if newer GitHub Release exists) */}
+    <div className="ambient-backdrop h-full overflow-y-auto px-6 py-7">
+      <div className="relative z-10 max-w-[900px] mx-auto flex flex-col items-center">
+        {/* Optional subtle update pill */}
         {updateInfo?.hasUpdate && (
           <div
-            className="p-3.5 rounded-[12px] flex flex-wrap items-center justify-between gap-3"
-            style={{ background: 'var(--brand-soft)', border: '1px solid var(--brand)' }}
+            className="mb-4 px-3.5 py-2 rounded-full flex items-center gap-3 text-[12px] step-stage-enter"
+            style={{ background: 'var(--accent-soft)', border: '1px solid var(--accent-border)' }}
           >
-            <div className="flex items-center gap-2.5 text-[13px]">
-              <Sparkles size={15} style={{ color: 'var(--brand)' }} />
-              <span className="font-medium text-fg">
-                发现新版本 <code className="font-mono">v{updateInfo.latestVersion}</code>（当前 v{updateInfo.currentVersion}）
-              </span>
-            </div>
-            <button onClick={handleDownloadUpdate} disabled={updatingApp} className="btn-primary !h-8">
-              <Download size={13} />
-              <span>{updatingApp ? '正在下载...' : '一键下载并更新'}</span>
+            <Sparkles size={13} style={{ color: 'var(--brand)' }} />
+            <span className="text-fg">发现新版本 v{updateInfo.latestVersion}</span>
+            <button
+              onClick={handleDownloadUpdate}
+              disabled={updatingApp}
+              className="font-medium cursor-pointer hover:underline"
+              style={{ color: 'var(--accent-text)' }}
+            >
+              {updatingApp ? '下载中...' : '立即更新'}
             </button>
           </div>
         )}
 
-        {/* Calm, Jargon-Free Hero Header */}
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-[22px] font-semibold tracking-tight text-fg">
-                3 步配好你的 AI 编程工具
-              </h1>
-              <span
-                className="badge-pill font-mono num"
-                style={{ background: 'var(--neutral-soft)', color: 'var(--text-secondary)' }}
-              >
-                v0.1.0 Preview
-              </span>
-            </div>
-            <p className="text-[13.5px] text-fg-secondary mt-1">
-              不用手改 JSON/TOML、不用记 <code className="font-mono">/v1</code> 暗坑——填好密钥、装好官方工具、一键配通即可开用。
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <button onClick={() => void onRefreshAll()} className="btn-secondary">
-              <RefreshCw size={14} />
-              <span>重新体检</span>
-            </button>
-            <button onClick={() => onNavigate('workspace')} className="btn-primary">
-              <Rocket size={14} />
-              <span>进入调度工作台</span>
-            </button>
-          </div>
-        </div>
-
-        {/* 3-Step Visual Progress Strip */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {[
-            { num: '01', title: '登录或填入 API Key', done: step1Done, sub: step1Done ? '密钥已就绪' : '支持 66code 或任意平台 Key' },
-            { num: '02', title: '下载官方 AI 工具', done: step2Done, sub: step2Done ? `本机已装 ${installedCliAgents.length} 个 CLI` : '点一下直接下载安装官方版' },
-            { num: '03', title: '一键写入防坑配置', done: step3Done, sub: step3Done ? `已配置 ${configuredCount} 个工具` : '自动备份原配置，随时回滚' },
-          ].map((s) => (
-            <div
-              key={s.num}
-              className="surface-card p-4 flex items-center gap-3.5"
-              style={{ borderColor: s.done ? 'var(--success)' : undefined }}
-            >
-              {s.done ? (
-                <CheckCircle2 size={20} style={{ color: 'var(--success-text)' }} className="shrink-0" />
-              ) : (
-                <Circle size={20} className="text-fg-tertiary shrink-0" />
-              )}
-              <div className="min-w-0">
-                <div className="text-[13.5px] font-semibold text-fg flex items-center gap-2">
-                  <span className="font-mono num text-[11.5px] text-fg-tertiary">{s.num}</span>
-                  <span className="truncate">{s.title}</span>
-                </div>
-                <div className="text-[12px] text-fg-secondary mt-0.5 truncate">{s.sub}</div>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Step 1 Card: Key / Account */}
-        <section className="surface-card p-5 flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <KeyRound size={16} style={{ color: 'var(--brand)' }} />
-              <h2 className="text-[15px] font-semibold text-fg">第 1 步 · 绑定你的 API 密钥</h2>
-              {step1Done && (
-                <span className="badge-pill" style={{ background: 'var(--success-soft)', color: 'var(--success-text)' }}>
-                  已完成
-                </span>
-              )}
-            </div>
-            <div className="flex gap-1.5">
-              <button
-                onClick={() => setQuickKeyMode('66code')}
-                className={quickKeyMode === '66code' ? 'btn-primary !h-7 text-[12px]' : 'btn-secondary !h-7 text-[12px]'}
-              >
-                66code 账号（推荐）
-              </button>
-              <button
-                onClick={() => setQuickKeyMode('byok')}
-                className={quickKeyMode === 'byok' ? 'btn-primary !h-7 text-[12px]' : 'btn-secondary !h-7 text-[12px]'}
-              >
-                直接填任意 API Key
-              </button>
-            </div>
-          </div>
-
-          {quickKeyMode === '66code' ? (
-            <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-[10px]" style={{ background: 'var(--bg-3)', border: '1px solid var(--border-subtle)' }}>
-              <div>
-                {auth?.loggedIn ? (
-                  <>
-                    <div className="text-[14px] font-medium text-fg flex items-center gap-2">
-                      <ShieldCheck size={15} style={{ color: 'var(--success-text)' }} />
-                      已登录 {auth.user?.username || auth.user?.email}，当前余额{' '}
-                      <span className="font-mono num" style={{ color: 'var(--brand)' }}>
-                        ¥{(auth.user?.balance ?? 0).toFixed(2)}
-                      </span>
-                    </div>
-                    <div className="text-[12.5px] text-fg-secondary mt-1">
-                      已自动关联 66code 主力 Key，后续配置任何工具都不需要手动复制粘贴密钥。
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="text-[14px] font-medium text-fg">登录 66code，自动同步余额、Key 与全部 148 个模型价目</div>
-                    <div className="text-[12.5px] text-fg-secondary mt-1">
-                      支持邮箱密码、GitHub 或 Google 一键登录；密钥仅保存在你的电脑系统密钥链。
-                    </div>
-                  </>
-                )}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button onClick={() => onNavigate('account')} className="btn-primary">
-                  <span>{auth?.loggedIn ? '管理 Key 与充值' : '去登录 66code'}</span>
-                  <ArrowRight size={14} />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-4 rounded-[10px]" style={{ background: 'var(--bg-3)', border: '1px solid var(--border-subtle)' }}>
-              <div className="md:col-span-3">
-                <label className="block text-[12px] text-fg-secondary mb-1">名称</label>
-                <input value={byokName} onChange={(e) => setByokName(e.target.value)} className="input-field" placeholder="如 DeepSeek / 66code" />
-              </div>
-              <div className="md:col-span-3">
-                <label className="block text-[12px] text-fg-secondary mb-1">接口地址 (Base URL)</label>
-                <input value={byokUrl} onChange={(e) => setByokUrl(e.target.value)} className="input-field font-mono" placeholder="https://api.66code.cc/v1" />
-              </div>
-              <div className="md:col-span-2">
-                <label className="block text-[12px] text-fg-secondary mb-1">接口协议</label>
-                <select value={byokFormat} onChange={(e) => setByokFormat(e.target.value as 'auto' | 'openai-chat' | 'anthropic')} className="input-field">
-                  <option value="auto">自动识别</option>
-                  <option value="openai-chat">OpenAI 兼容</option>
-                  <option value="anthropic">Anthropic 原生</option>
-                </select>
-              </div>
-              <div className="md:col-span-2">
-                <label className="block text-[12px] text-fg-secondary mb-1">API Key</label>
-                <input type="password" value={byokKey} onChange={(e) => setByokKey(e.target.value)} className="input-field font-mono" placeholder="sk-..." />
-              </div>
-              <div className="md:col-span-2 flex items-end">
-                <button onClick={handleSaveQuickKey} disabled={savingKey} className="btn-primary w-full justify-center">
-                  {savingKey ? '保存中...' : '保存密钥'}
-                </button>
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* Step 2 Card: Prerequisites + Popular Official Downloads */}
-        <section className="surface-card p-5 flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <Download size={16} style={{ color: 'var(--brand)' }} />
-              <h2 className="text-[15px] font-semibold text-fg">第 2 步 · 一键安装你常用的官方 AI 工具</h2>
-            </div>
-            <div className="flex items-center gap-3">
-              <label className="flex items-center gap-1.5 text-[12.5px] text-fg-secondary cursor-pointer">
-                <input type="checkbox" checked={useChinaMirror} onChange={(e) => setUseChinaMirror(e.target.checked)} />
-                <span>使用国内合法 npm 镜像加速</span>
-              </label>
-              <button onClick={() => onNavigate('agents')} className="btn-secondary !h-8 text-[12.5px]">
-                <span>查看全部 {agents.length} 款工具</span>
-                <ArrowRight size={13} />
-              </button>
-            </div>
-          </div>
-
-          {/* Beginner-friendly Missing Runtime Auto-Fix */}
-          {doctor && (!doctor.nodeVersion || !doctor.gitVersion) && (
-            <div
-              className="p-3.5 rounded-[10px] flex flex-wrap items-center justify-between gap-3"
-              style={{ background: 'var(--warning-soft)', border: '1px solid var(--warning)' }}
-            >
-              <div className="flex items-center gap-2 text-[12.5px]" style={{ color: 'var(--warning-text)' }}>
-                <AlertCircle size={15} />
-                <span>
-                  检测到本机缺少基础运行环境（安装 Claude Code / Codex 等工具需要它），点一下即可自动装好：
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                {!doctor.nodeVersion && (
-                  <button
-                    onClick={() => void handleInstallRuntime('node')}
-                    disabled={busyId === 'rt-node'}
-                    className="btn-primary !h-7 text-[12px]"
-                  >
-                    {busyId === 'rt-node' ? '安装中...' : '一键安装 Node.js'}
-                  </button>
-                )}
-                {!doctor.gitVersion && (
-                  <button
-                    onClick={() => void handleInstallRuntime('git')}
-                    disabled={busyId === 'rt-git'}
-                    className="btn-secondary !h-7 text-[12px]"
-                  >
-                    {busyId === 'rt-git' ? '安装中...' : '一键安装 Git'}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {featuredAgents.map((item) => {
-              const pct = dlProgress[item.adapter.id]
-              const isBusy = busyId === item.adapter.id
-              const isWebOnly =
-                item.adapter.tier === 'tier2-gui' &&
-                !item.adapter.install.directDownloadWindows &&
-                !item.adapter.install.windowsCommand &&
-                !item.adapter.install.command &&
-                item.adapter.install.kind !== 'github-release'
-              return (
-                <div
-                  key={item.adapter.id}
-                  className="p-3.5 rounded-[10px] flex flex-col justify-between gap-3"
-                  style={{ background: 'var(--bg-3)', border: '1px solid var(--border-subtle)' }}
+        {/* Lightweight, slim 3-step pill stepper */}
+        <nav
+          aria-label="引导步骤"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full mb-10"
+          style={{
+            background: 'var(--bg-2)',
+            border: '1px solid var(--border-subtle)',
+          }}
+        >
+          {stepItems.map((s, idx) => {
+            const active = step === s.num
+            return (
+              <React.Fragment key={s.num}>
+                <button
+                  type="button"
+                  onClick={() => setStep(s.num)}
+                  className="flex items-center gap-1.5 px-2.5 h-7 rounded-full text-[12px] font-medium cursor-pointer transition-all"
+                  style={{
+                    background: active ? 'var(--select-bg)' : 'transparent',
+                    color: active
+                      ? 'var(--accent-text)'
+                      : s.done
+                        ? 'var(--text-primary)'
+                        : 'var(--text-tertiary)',
+                  }}
                 >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13.5px] font-semibold text-fg truncate">{item.adapter.name}</span>
-                      <span
-                        className="badge-pill shrink-0"
-                        style={{
-                          background: item.installed ? 'var(--success-soft)' : 'var(--neutral-soft)',
-                          color: item.installed ? 'var(--success-text)' : 'var(--text-tertiary)',
-                        }}
-                      >
-                        {item.installed ? '已安装' : '未安装'}
-                      </span>
-                    </div>
-                    <p className="text-[12px] text-fg-secondary mt-1 line-clamp-2">{item.adapter.description}</p>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] text-fg-tertiary truncate">
-                      {item.version || item.adapter.vendor}
-                    </span>
-                    <button
-                      onClick={() => void handleInstallAgent(item)}
-                      disabled={isBusy}
-                      className={item.installed ? 'btn-secondary !h-7 !px-2.5 text-[12px]' : 'btn-primary !h-7 !px-2.5 text-[12px]'}
-                    >
-                      {isWebOnly ? <ExternalLink size={12} /> : <Download size={12} />}
-                      <span>
-                        {isBusy
-                          ? pct !== undefined
-                            ? `下载 ${pct}%`
-                            : '安装中...'
-                          : item.installed
-                            ? '更新/重装'
-                            : isWebOnly
-                              ? '官网下载'
-                              : '一键安装'}
-                      </span>
-                    </button>
+                  <span
+                    className="w-4 h-4 rounded-full flex items-center justify-center text-[11px] font-mono num"
+                    style={{
+                      background: s.done
+                        ? 'var(--success-soft)'
+                        : active
+                          ? 'var(--brand)'
+                          : 'var(--bg-4)',
+                      color: s.done
+                        ? 'var(--success-text)'
+                        : active
+                          ? 'var(--text-on-accent)'
+                          : 'var(--text-tertiary)',
+                    }}
+                  >
+                    {s.done ? <Check size={10} /> : s.num}
+                  </span>
+                  <span>{s.label}</span>
+                </button>
+                {idx < stepItems.length - 1 && (
+                  <span className="w-4 h-px" style={{ background: 'var(--border-default)' }} />
+                )}
+              </React.Fragment>
+            )
+          })}
+        </nav>
+
+        {/* ================= Dynamic Center Stage ================= */}
+        {step === 1 && (
+          <section key="stage-1" className="w-full max-w-[540px] flex flex-col items-center step-stage-enter">
+            <h1 className="text-[26px] font-semibold tracking-tight text-fg text-center">
+              先准备你的 API 密钥
+            </h1>
+            <p className="text-[13.5px] text-fg-secondary text-center mt-2">
+              选择一种方式接入，后续工具会自动配置好，不用再手改任何文件
+            </p>
+
+            <div className="mt-8 w-full grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                className="surface-card card-lift p-5 text-left flex flex-col justify-between gap-4 cursor-pointer"
+                style={{ borderColor: 'var(--accent-border)' }}
+              >
+                <div className="flex items-center justify-between">
+                  <span
+                    className="w-9 h-9 rounded-[10px] flex items-center justify-center"
+                    style={{ background: 'var(--select-bg)', color: 'var(--brand)' }}
+                  >
+                    <Sparkles size={18} />
+                  </span>
+                  <span
+                    className="badge-pill"
+                    style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }}
+                  >
+                    推荐
+                  </span>
+                </div>
+                <div>
+                  <div className="text-[15px] font-semibold text-fg">登录 66code 账号</div>
+                  <div className="text-[12.5px] text-fg-secondary mt-1">
+                    自动同步 Key、余额与全系主流模型
                   </div>
                 </div>
-              )
-            })}
-          </div>
-        </section>
+                <div className="flex items-center gap-1 text-[12.5px] font-medium" style={{ color: 'var(--accent-text)' }}>
+                  <span>立即登录</span>
+                  <ArrowRight size={13} />
+                </div>
+              </button>
 
-        {/* Step 3 Card: 1-Click Auto Configure & Launch */}
-        <section className="surface-card p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2.5">
-              <Wrench size={16} style={{ color: 'var(--brand)' }} />
-              <h2 className="text-[15px] font-semibold text-fg">第 3 步 · 一键配好所有已装工具并直接开始</h2>
+              <button
+                type="button"
+                onClick={() => setShowCustomKeyForm((v) => !v)}
+                className="surface-card card-lift p-5 text-left flex flex-col justify-between gap-4 cursor-pointer"
+              >
+                <span
+                  className="w-9 h-9 rounded-[10px] flex items-center justify-center"
+                  style={{ background: 'var(--bg-3)', color: 'var(--text-primary)' }}
+                >
+                  <KeyRound size={18} />
+                </span>
+                <div>
+                  <div className="text-[15px] font-semibold text-fg">使用自定义 Key</div>
+                  <div className="text-[12.5px] text-fg-secondary mt-1">
+                    填入任意官方或第三方 Base URL + API Key
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 text-[12.5px] font-medium text-fg-secondary">
+                  <span>填写密钥</span>
+                  <ArrowRight size={13} />
+                </div>
+              </button>
             </div>
-            <p className="text-[12.5px] text-fg-secondary mt-1">
-              自动写入正确接口地址与推荐模型（自动去除 Claude Code 多余 <code className="font-mono">/v1</code>、规避 Codex 旧模型 503），写入前自动备份原配置文件。
+
+            {showCustomKeyForm && (
+              <form
+                onSubmit={handleSaveCustomKey}
+                className="mt-4 w-full surface-card p-5 flex flex-col gap-3 step-stage-enter"
+              >
+                <div>
+                  <label className="text-[12px] text-fg-secondary block mb-1">接口地址（Base URL）</label>
+                  <input
+                    value={customBaseUrl}
+                    onChange={(e) => setCustomBaseUrl(e.target.value)}
+                    placeholder="https://api.openai.com/v1"
+                    className="input-field font-mono text-[12.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="text-[12px] text-fg-secondary block mb-1">API Key</label>
+                  <input
+                    type="password"
+                    value={customApiKey}
+                    onChange={(e) => setCustomApiKey(e.target.value)}
+                    placeholder="sk-..."
+                    autoFocus
+                    className="input-field font-mono text-[12.5px]"
+                  />
+                </div>
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[11.5px] text-fg-tertiary flex items-center gap-1">
+                    <ShieldCheck size={12} style={{ color: 'var(--success-text)' }} />
+                    加密存于本机钥匙串
+                  </span>
+                  <button type="submit" disabled={savingKey} className="btn-primary">
+                    <span>{savingKey ? '保存中...' : '保存并进入下一步'}</span>
+                    <ArrowRight size={14} />
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+        )}
+
+        {step === 2 && (
+          <section key="stage-2" className="w-full flex flex-col items-center step-stage-enter">
+            <h1 className="text-[24px] font-semibold tracking-tight text-fg text-center">
+              选择你想使用的 AI 工具
+            </h1>
+            <p className="text-[13px] text-fg-secondary text-center mt-1.5">
+              本机已安装的工具可直接一键启动；未安装的提供官方正版渠道下载
             </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
-              onClick={handleConfigureAllInstalled}
-              disabled={configuringAll}
-              className="btn-primary"
+
+            {/* 5 Flagship Cards -> Smoothly expands all 23 when toggled */}
+            <div className="mt-7 w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {visibleTools.map((item, idx) => {
+                const isGui = item.adapter.tier === 'tier2-gui'
+                const isLaunching = launchingId === item.adapter.id
+                return (
+                  <div
+                    key={item.adapter.id}
+                    className="surface-card card-lift stagger-card p-4 flex flex-col justify-between gap-4"
+                    style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-7 h-7 rounded-[8px] flex items-center justify-center shrink-0"
+                            style={{
+                              background: item.installed ? 'var(--select-bg)' : 'var(--bg-3)',
+                              color: item.installed ? 'var(--brand)' : 'var(--text-secondary)',
+                            }}
+                          >
+                            {isGui ? <Monitor size={14} /> : <Terminal size={14} />}
+                          </span>
+                          <span className="text-[14.5px] font-semibold text-fg truncate">
+                            {item.adapter.name}
+                          </span>
+                        </div>
+                        <span
+                          className="badge-pill shrink-0"
+                          style={{
+                            background: item.installed ? 'var(--success-soft)' : 'var(--neutral-soft)',
+                            color: item.installed ? 'var(--success-text)' : 'var(--text-tertiary)',
+                          }}
+                        >
+                          {item.installed ? '已安装' : '官方下载'}
+                        </span>
+                      </div>
+                      <p className="text-[12px] text-fg-secondary mt-2 line-clamp-2">
+                        {item.adapter.description}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[11.5px] text-fg-tertiary truncate">
+                        {item.adapter.vendor}
+                      </span>
+                      {item.installed ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleOneClickLaunch(item)}
+                          disabled={isLaunching}
+                          className="btn-primary !h-8 !px-3.5 text-[12.5px]"
+                        >
+                          <Play size={12} />
+                          <span>{isLaunching ? '启动中...' : '一键启动'}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setDownloadTarget(item)}
+                          className="btn-secondary !h-8 !px-3 text-[12.5px]"
+                        >
+                          <Download size={12} />
+                          <span>官方下载</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+
+            {/* Bottom Expand All Button */}
+            <div className="mt-6 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowAllTools((v) => !v)}
+                className="btn-secondary !h-9 !px-4 rounded-full text-[12.5px]"
+              >
+                {showAllTools ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                <span>
+                  {showAllTools
+                    ? '收起列表'
+                    : `更多工具（含 ChatGPT、Claude App、Gemini 等共 ${agents.length} 款）`}
+                </span>
+              </button>
+            </div>
+          </section>
+        )}
+
+        {step === 3 && (
+          <section key="stage-3" className="w-full max-w-[480px] flex flex-col items-center text-center step-stage-enter">
+            <div
+              className="w-12 h-12 rounded-full flex items-center justify-center mb-4"
+              style={{ background: 'var(--success-soft)', color: 'var(--success-text)' }}
             >
-              <Play size={14} />
-              <span>{configuringAll ? '正在配置...' : `一键配置全部已装工具 (${installedCliAgents.length})`}</span>
-            </button>
-            <button onClick={() => onNavigate('plaza')} className="btn-secondary">
-              <span>去广场装技能与 MCP</span>
-            </button>
-          </div>
-        </section>
+              <Check size={24} />
+            </div>
+            <h1 className="text-[24px] font-semibold tracking-tight text-fg">
+              {launchedToolName ? `${launchedToolName} 已就绪` : '一切准备就绪'}
+            </h1>
+            <p className="text-[13.5px] text-fg-secondary mt-2">
+              密钥与工具已经配通，你可以直接使用，或随时切换其它 AI 工具与广场技能
+            </p>
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+              <button type="button" onClick={() => setStep(2)} className="btn-secondary">
+                <span>切换 / 启动其它工具</span>
+              </button>
+              <button type="button" onClick={() => onNavigate('workspace')} className="btn-primary">
+                <span>进入工作台</span>
+                <ArrowRight size={14} />
+              </button>
+              <button type="button" onClick={() => onNavigate('plaza')} className="btn-ghost">
+                <span>逛逛技能广场</span>
+              </button>
+            </div>
+          </section>
+        )}
       </div>
+
+      {/* Shared Official Download Dual-Option Modal */}
+      <OfficialDownloadModal
+        agent={downloadTarget}
+        progressPct={downloadTarget ? progressMap[downloadTarget.adapter.id] : undefined}
+        installing={Boolean(downloadTarget && installingId === downloadTarget.adapter.id)}
+        onClose={() => setDownloadTarget(null)}
+        onStartDirectInstall={handleDirectInstall}
+        onToast={onToast}
+      />
     </div>
   )
 }

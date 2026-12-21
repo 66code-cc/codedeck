@@ -278,7 +278,8 @@ async fn get_66code_pricing(state: State<'_, AppState>) -> Result<Value, String>
 
 #[tauri::command]
 async fn get_66code_channel_status(state: State<'_, AppState>) -> Result<Value, String> {
-    state
+    let started = std::time::Instant::now();
+    let res = state
         .vault
         .api_request(
             &state.db,
@@ -287,7 +288,57 @@ async fn get_66code_channel_status(state: State<'_, AppState>) -> Result<Value, 
             None,
             false,
         )
-        .await
+        .await;
+    let latency_ms = started.elapsed().as_millis() as i64;
+    // Sanitize: NEVER expose raw internal channel/pool names to end users!
+    match res {
+        Ok(raw) => {
+            let items = raw
+                .get("channels")
+                .or_else(|| raw.get("items"))
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let total = items.len();
+            let ok_count = items
+                .iter()
+                .filter(|c| {
+                    let st = c.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                    matches!(st, "healthy" | "ok" | "online" | "active")
+                        || c.get("healthy").and_then(|v| v.as_bool()).unwrap_or(false)
+                })
+                .count();
+            let overall = if total == 0 || ok_count == total {
+                "operational"
+            } else if ok_count > 0 {
+                "degraded"
+            } else {
+                "offline"
+            };
+            Ok(json!({
+                "overall": overall,
+                "latencyMs": latency_ms,
+                "checkedAt": chrono::Utc::now().to_rfc3339(),
+            }))
+        }
+        Err(_) => Ok(json!({
+            "overall": "offline",
+            "latencyMs": latency_ms,
+            "checkedAt": chrono::Utc::now().to_rfc3339(),
+        })),
+    }
+}
+
+#[tauri::command]
+async fn launch_agent_app_cmd(
+    agent_id: String,
+    project_path: Option<String>,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        agent_registry::launch_agent_app(&agent_id, project_path.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -905,6 +956,17 @@ fn get_plaza_auth_token(state: State<'_, AppState>) -> Option<String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Suppress Windows system error popups ("This app can't run on your PC") during background CLI probes
+    #[cfg(target_os = "windows")]
+    {
+        extern "system" {
+            fn SetErrorMode(uMode: u32) -> u32;
+        }
+        unsafe {
+            SetErrorMode(0x0001 | 0x8000);
+        }
+    }
+
     let db = Arc::new(Database::open_default().expect("failed to initialize CodeDeck SQLite DB"));
     let vault = Arc::new(AccountVault::new().expect("failed to initialize AccountVault"));
     let proxy = Arc::new(LocalProxyState::new(Arc::clone(&db), Arc::clone(&vault)));
@@ -1012,6 +1074,7 @@ pub fn run() {
             get_env_doctor,
             install_agent_official,
             install_prerequisite_cmd,
+            launch_agent_app_cmd,
             apply_agent_config_cmd,
             list_config_snapshots,
             restore_config_snapshot_cmd,

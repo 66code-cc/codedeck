@@ -1,6 +1,15 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { scanAssetFiles } from '@codedeck/shared/security-scanner'
+import {
+  fetchOnlineMcps,
+  fetchOnlineRoles,
+  fetchOnlineRules,
+  fetchOnlineSkills,
+  resolveRemoteAssetContent,
+  SUBCATEGORIES_BY_KIND,
+  type AggregatedPlazaItem,
+} from './aggregator.js'
 
 export interface Env {
   DB: D1Database
@@ -114,7 +123,7 @@ export async function verify66codeUser(
   const resp = await fetcher(`${base}/api/v1/auth/me`, {
     headers: {
       Authorization: `Bearer ${token}`,
-      'User-Agent': 'CodeDeck-Plaza-Worker/0.1.0',
+      'User-Agent': 'CodeDeck-Plaza-Worker/0.1.1',
       Accept: 'application/json',
     },
   })
@@ -146,17 +155,20 @@ app.get('/api/v1/plaza/health', (c) => {
 })
 
 app.get('/api/v1/plaza/items', async (c) => {
-  const kind = c.req.query('kind')
-  const q = c.req.query('q')?.trim()
+  const kindRaw = c.req.query('kind') || 'skill'
+  const kind = ['skill', 'role', 'mcp', 'rule'].includes(kindRaw)
+    ? (kindRaw as 'skill' | 'role' | 'mcp' | 'rule')
+    : 'skill'
+  const subcat = (c.req.query('subcat') || 'all').trim().toLowerCase()
+  const q = (c.req.query('q') || '').trim()
   const sort = c.req.query('sort') || 'featured'
+  const page = Math.max(1, Number(c.req.query('page') || 1))
+  const limit = Math.min(60, Math.max(6, Number(c.req.query('limit') || 24)))
+  const includeOnline = c.req.query('online') !== '0'
 
-  const conditions: string[] = ["status = 'approved'"]
-  const binds: unknown[] = []
-
-  if (kind && ['skill', 'role', 'mcp', 'rule'].includes(kind)) {
-    conditions.push('kind = ?')
-    binds.push(kind)
-  }
+  // 1. Load local curated/official/community DB rows
+  const conditions: string[] = ["status = 'approved'", 'kind = ?']
+  const binds: unknown[] = [kind]
   if (q) {
     conditions.push('(title LIKE ? OR summary LIKE ? OR tags_json LIKE ?)')
     const like = `%${q}%`
@@ -172,9 +184,138 @@ app.get('/api/v1/plaza/items', async (c) => {
 
   const sql = `SELECT * FROM plaza_items WHERE ${conditions.join(' AND ')} ORDER BY ${orderBy} LIMIT 100`
   const stmt = c.env.DB.prepare(sql)
-  const res = await (binds.length > 0 ? stmt.bind(...binds) : stmt).all<PlazaRow>()
-  return c.json({ items: (res.results || []).map(mapRow) })
+  const dbRes = await stmt.bind(...binds).all<PlazaRow>()
+  const dbItems: AggregatedPlazaItem[] = (dbRes.results || []).map((r) => {
+    const mapped = mapRow(r)
+    return {
+      ...mapped,
+      kind: mapped.kind as 'skill' | 'role' | 'mcp' | 'rule',
+      sourceType: mapped.sourceType as 'official' | 'seeded' | 'community',
+      securityVerdict: mapped.securityVerdict as 'safe' | 'caution' | 'blocked',
+      subcategory: mapped.sourceType === 'official' ? 'official' : inferLocalSubcat(kind, mapped.title, mapped.tags),
+      sourceBadge: mapped.sourceType === 'official' ? '66code 官方' : '精选收录',
+    }
+  })
+
+  // 2. Live online aggregation (skills.sh / Official MCP Registry / agency-agents & VoltAgent / awesome-cursorrules)
+  let onlineItems: AggregatedPlazaItem[] = []
+  let ecosystemTotal = dbItems.length
+
+  if (includeOnline && subcat !== 'official') {
+    if (kind === 'skill') {
+      const live = await fetchOnlineSkills(q, subcat)
+      onlineItems = live.items
+      ecosystemTotal = live.ecosystemTotal
+    } else if (kind === 'role') {
+      const live = await fetchOnlineRoles()
+      onlineItems = live.items
+      ecosystemTotal = live.ecosystemTotal + dbItems.length
+    } else if (kind === 'mcp') {
+      const live = await fetchOnlineMcps(q, subcat)
+      onlineItems = live.items
+      ecosystemTotal = live.ecosystemTotal
+    } else if (kind === 'rule') {
+      const live = await fetchOnlineRules()
+      onlineItems = live.items
+      ecosystemTotal = live.ecosystemTotal + dbItems.length
+    }
+  }
+
+  // 3. Merge deduplicated + filter by subcategory & search query
+  const merged: AggregatedPlazaItem[] = []
+  const seenSlugs = new Set<string>()
+  const qLower = q.toLowerCase()
+
+  const pushIfMatch = (item: AggregatedPlazaItem, checkQuery: boolean) => {
+    if (seenSlugs.has(item.slug)) return
+    if (subcat !== 'all') {
+      if (subcat === 'official') {
+        if (item.sourceType !== 'official' && !item.featured) return
+      } else if (item.subcategory !== subcat && !(kind === 'skill' && item.sourceType === 'online' && !qLower)) {
+        return
+      }
+    }
+    if (checkQuery && qLower) {
+      const hay = `${item.title} ${item.summary} ${item.authorName} ${item.tags.join(' ')}`.toLowerCase()
+      if (!hay.includes(qLower)) return
+    }
+    seenSlugs.add(item.slug)
+    merged.push(item)
+  }
+
+  // Push official items (excluding internal benchmark items on default browse) + massive online items, then rank by real popularity
+  for (const item of dbItems) {
+    if (subcat === 'all' && item.slug.includes('downgrade-check')) continue
+    pushIfMatch(item, false)
+  }
+  for (const item of onlineItems) {
+    // Roles & Rules are full in-memory indexes so filter query locally; skills.sh & MCP already queried upstream
+    pushIfMatch(item, kind === 'role' || kind === 'rule')
+  }
+
+  // Keep true 66code official MCP pinned first, and sort the rest by real install popularity so million-install skills shine on Row 1!
+  merged.sort((a, b) => {
+    const aPin = a.slug === 'mcp-openai-image' ? 1 : 0
+    const bPin = b.slug === 'mcp-openai-image' ? 1 : 0
+    if (aPin !== bPin) return bPin - aPin
+    return (b.installCount || 0) - (a.installCount || 0)
+  })
+
+  const totalMatched = merged.length
+  const start = (page - 1) * limit
+  const paged = merged.slice(start, start + limit)
+
+  return c.json({
+    items: paged,
+    kind,
+    subcat,
+    page,
+    limit,
+    totalCount: totalMatched,
+    ecosystemTotal,
+    hasMore: start + limit < totalMatched,
+    subcategories: SUBCATEGORIES_BY_KIND[kind],
+  })
 })
+
+app.post('/api/v1/plaza/resolve', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    resolver?: string
+    rawUrl?: string
+    source?: string
+    skillId?: string
+  }
+  const content = await resolveRemoteAssetContent(body)
+  if (!content) {
+    return c.json({ error: '未能拉取到该资产的远程内容' }, 404)
+  }
+  return c.json({ ok: true, content })
+})
+
+function inferLocalSubcat(kind: string, title: string, tags: string[]): string {
+  const t = `${title} ${tags.join(' ')}`.toLowerCase()
+  if (kind === 'skill') {
+    if (/react|ui|前端|设计/.test(t)) return 'frontend'
+    if (/test|tdd|debug|排错|review|playwright/.test(t)) return 'testing'
+    if (/rust|sql|api|重构|架构/.test(t)) return 'backend'
+    return 'official'
+  }
+  if (kind === 'role') {
+    if (/前端|ui|设计/.test(t)) return 'design'
+    if (/安全|漏洞|审计|缺陷|review/.test(t)) return 'security'
+    if (/sre|运维|数据库/.test(t)) return 'devops'
+    return 'engineering'
+  }
+  if (kind === 'mcp') {
+    if (/postgres|sqlite|sql/.test(t)) return 'database'
+    if (/playwright|浏览器/.test(t)) return 'browser'
+    if (/github|context7|文件/.test(t)) return 'devtools'
+    return 'official'
+  }
+  if (/typescript|react|ui/.test(t)) return 'frontend'
+  if (/rust/.test(t)) return 'backend'
+  return 'fullstack'
+}
 
 app.get('/api/v1/plaza/items/:slug', async (c) => {
   const slug = c.req.param('slug')

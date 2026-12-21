@@ -118,10 +118,10 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
       >
         <div className="p-3.5 flex flex-col gap-2.5" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
           <div className="flex items-center justify-between">
-            <h1 className="text-[14px] font-semibold text-fg">本地对话档案馆</h1>
+            <h1 className="text-[14px] font-semibold text-fg">历史对话记录</h1>
             <button onClick={handleScanDisk} disabled={scanning} className="btn-secondary !h-7 !px-2.5 text-[12px]">
               <RefreshCw size={12} className={scanning ? 'animate-spin' : ''} />
-              <span>{scanning ? '扫描中' : '扫描本机日志'}</span>
+              <span>{scanning ? '同步中' : '刷新记录'}</span>
             </button>
           </div>
 
@@ -130,7 +130,7 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="FTS5 毫秒全文检索所有 Agent 对话..."
+              placeholder="搜索历史对话内容..."
               className="input-field !h-8 !pl-8"
             />
           </div>

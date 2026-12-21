@@ -1,0 +1,39 @@
+{
+  "id": "gemini-app",
+  "name": "Google Gemini",
+  "vendor": "Google",
+  "tier": "tier2-gui",
+  "category": "desktop-app",
+  "description": "Google 官方 Gemini 桌面应用与网页工作台，图形界面一键直达多模态对话与长文本分析。",
+  "descriptionEn": "Official Google Gemini desktop and web application for multimodal assistance.",
+  "homepage": "https://gemini.google/desktop",
+  "detectPaths": {
+    "windows": [
+      "%LOCALAPPDATA%\\Programs\\Gemini\\Gemini.exe",
+      "msix:Google.Gemini"
+    ],
+    "macos": ["/Applications/Gemini.app"],
+    "linux": []
+  },
+  "install": {
+    "kind": "official-url",
+    "url": "https://gemini.google/desktop",
+    "windowsUrl": "https://gemini.google/desktop",
+    "macosUrl": "https://gemini.google/desktop",
+    "linuxUrl": "https://gemini.google.com/"
+  },
+  "config": {
+    "format": "none",
+    "pathTemplate": "",
+    "protocol": "gemini"
+  },
+  "session": {
+    "format": "none",
+    "pathTemplate": ""
+  },
+  "assets": {},
+  "supportsEmbeddedPty": false,
+  "supportsWorktree": false,
+  "supportsCustomBaseUrl": false,
+  "builtin": true
+}

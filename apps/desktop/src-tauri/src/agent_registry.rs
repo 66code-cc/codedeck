@@ -318,6 +318,28 @@ pub fn detect_all_agents(db: &Database) -> Vec<DetectedAgentStatus> {
         .collect()
 }
 
+fn detect_msix_package(prefix: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let local = std::env::var("LOCALAPPDATA").ok()?;
+        let packages_dir = PathBuf::from(local).join("Packages");
+        let entries = std::fs::read_dir(packages_dir).ok()?;
+        let lower_prefix = prefix.to_ascii_lowercase();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.to_ascii_lowercase().starts_with(&lower_prefix) {
+                return Some(format!("msix:{name}"));
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = prefix;
+        None
+    }
+}
+
 fn detect_single_agent(adapter: &AgentAdapterManifest) -> (bool, Option<String>, Option<String>) {
     if let Some(ref bin) = adapter.binary {
         if let Some(exe) = find_in_path(bin) {
@@ -326,7 +348,12 @@ fn detect_single_agent(adapter: &AgentAdapterManifest) -> (bool, Option<String>,
                 .as_ref()
                 .map(|v| v.iter().map(|s| s.as_str()).collect())
                 .unwrap_or_else(|| vec!["--version"]);
-            let ver = probe_cmd_version(&exe, &args);
+            // Avoid spawning heavy desktop GUI apps with --version (some Electron/IDE binaries open a window)
+            let ver = if adapter.tier == "tier1-cli" {
+                probe_cmd_version(&exe, &args)
+            } else {
+                None
+            };
             return (true, Some(exe), ver);
         }
     }
@@ -341,6 +368,12 @@ fn detect_single_agent(adapter: &AgentAdapterManifest) -> (bool, Option<String>,
         };
         if let Some(list) = candidates {
             for raw in list {
+                if let Some(msix_prefix) = raw.strip_prefix("msix:") {
+                    if let Some(found) = detect_msix_package(msix_prefix) {
+                        return (true, Some(found), None);
+                    }
+                    continue;
+                }
                 let p = expand_path(raw);
                 if p.exists() {
                     return (true, Some(p.to_string_lossy().to_string()), None);
@@ -352,9 +385,76 @@ fn detect_single_agent(adapter: &AgentAdapterManifest) -> (bool, Option<String>,
     (false, None, None)
 }
 
+/// Checks whether a candidate path on Windows is a genuine PE binary ("MZ" header, >= 64 bytes)
+/// and NOT a 0-byte WindowsApps Store stub or an extensionless POSIX shell script.
+pub fn is_safe_windows_exe(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "exe" && ext != "com" {
+        return false;
+    }
+    // Skip Microsoft Store zero-byte App Execution Aliases (e.g. WindowsApps\python3.exe)
+    if lower.contains("\\microsoft\\windowsapps\\") {
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if meta.len() == 0 {
+                return false;
+            }
+        }
+    }
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = f.metadata() else {
+        return false;
+    };
+    if meta.len() < 64 {
+        return false;
+    }
+    let mut magic = [0u8; 2];
+    std::io::Read::read_exact(&mut f, &mut magic).is_ok() && magic == *b"MZ"
+}
+
+/// Picks the safest executable from `where.exe` output lines on Windows:
+/// strictly ignores extensionless POSIX shims (e.g. `%APPDATA%\npm\claude`) that trigger
+/// the Windows 10 "This app can't run on your PC" modal popup.
+pub fn pick_best_windows_candidate<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut best_cmd: Option<String> = None;
+    for raw in lines {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = Path::new(trimmed);
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "exe" | "com" => {
+                if is_safe_windows_exe(p) {
+                    return Some(trimmed.to_string());
+                }
+            }
+            "cmd" | "bat" => {
+                if best_cmd.is_none() && p.is_file() {
+                    best_cmd = Some(trimmed.to_string());
+                }
+            }
+            // NEVER pick extensionless POSIX scripts, .ps1, .sh, etc.
+            _ => {}
+        }
+    }
+    best_cmd
+}
+
 pub fn find_in_path(binary: &str) -> Option<String> {
     let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = Command::new("where");
+        let mut c = Command::new("where.exe");
         c.arg(binary);
         c
     } else {
@@ -370,22 +470,42 @@ pub fn find_in_path(binary: &str) -> Option<String> {
         return None;
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let line = stdout.lines().next()?.trim();
-    if line.is_empty() {
-        None
+    if cfg!(target_os = "windows") {
+        pick_best_windows_candidate(stdout.lines())
     } else {
-        Some(line.to_string())
+        let line = stdout.lines().next()?.trim();
+        if line.is_empty() {
+            None
+        } else {
+            Some(line.to_string())
+        }
     }
 }
 
 fn probe_cmd_version(bin: &str, args: &[&str]) -> Option<String> {
-    let mut cmd = if cfg!(target_os = "windows") && !bin.ends_with(".exe") {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(bin);
-        for a in args {
-            c.arg(a);
+    let mut cmd = if cfg!(target_os = "windows") {
+        let lower = bin.to_ascii_lowercase();
+        if lower.ends_with(".exe") || lower.ends_with(".com") {
+            if !is_safe_windows_exe(Path::new(bin)) {
+                return None;
+            }
+            let mut c = Command::new(bin);
+            for a in args {
+                c.arg(a);
+            }
+            c
+        } else if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            let mut c = Command::new("cmd.exe");
+            c.args(["/D", "/Q", "/C", bin]);
+            for a in args {
+                c.arg(a);
+            }
+            c
+        } else {
+            // Bare name or non-Windows script: resolve first or bail out safely to avoid Win10 error popups
+            let resolved = find_in_path(bin)?;
+            return probe_cmd_version(&resolved, args);
         }
-        c
     } else {
         let mut c = Command::new(bin);
         for a in args {
@@ -412,6 +532,83 @@ fn probe_cmd_version(bin: &str, args: &[&str]) -> Option<String> {
         }
     } else {
         Some(first.chars().take(64).collect())
+    }
+}
+
+pub fn launch_agent_app(agent_id: &str, project_path: Option<&str>) -> Result<String, String> {
+    let adapters = load_all_adapters();
+    let adapter = adapters
+        .into_iter()
+        .find(|a| a.id == agent_id)
+        .ok_or_else(|| format!("未找到工具适配器: {agent_id}"))?;
+
+    let (installed, exec_path, _) = detect_single_agent(&adapter);
+    if !installed {
+        return Err(format!("本机尚未检测到 {}，请先点击官方下载安装", adapter.name));
+    }
+    let exe = exec_path.unwrap_or_default();
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(pfm) = exe.strip_prefix("msix:") {
+            // Resolve exact AppUserModelId quietly via PowerShell StartApps, fallback to shell:AppsFolder
+            let ps_script = format!(
+                "$a = (Get-StartApps | Where-Object {{ $_.AppID -like '{pfm}*' }} | Select-Object -First 1).AppID; if ($a) {{ Start-Process ('shell:AppsFolder\\' + $a) }} else {{ Start-Process ('shell:AppsFolder\\{pfm}!App') }}"
+            );
+            let mut c = Command::new("powershell.exe");
+            c.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script]);
+            c.creation_flags(CREATE_NO_WINDOW);
+            c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
+            return Ok(format!("已启动 {}", adapter.name));
+        }
+        let lower = exe.to_ascii_lowercase();
+        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            let mut c = Command::new("cmd.exe");
+            c.args(["/D", "/C", "start", "", &exe]);
+            if let Some(dir) = project_path.filter(|s| !s.trim().is_empty()) {
+                c.arg(dir);
+            }
+            c.creation_flags(CREATE_NO_WINDOW);
+            c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
+        } else {
+            let mut c = Command::new(&exe);
+            if adapter.supports_worktree {
+                if let Some(dir) = project_path.filter(|s| !s.trim().is_empty()) {
+                    c.arg(dir);
+                }
+            }
+            c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
+        }
+        return Ok(format!("已启动 {}", adapter.name));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = Command::new("open");
+        if exe.ends_with(".app") {
+            c.arg("-a").arg(&exe);
+            if adapter.supports_worktree {
+                if let Some(dir) = project_path.filter(|s| !s.trim().is_empty()) {
+                    c.arg(dir);
+                }
+            }
+        } else {
+            c.arg(&exe);
+        }
+        c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
+        return Ok(format!("已启动 {}", adapter.name));
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let mut c = Command::new(&exe);
+        if adapter.supports_worktree {
+            if let Some(dir) = project_path.filter(|s| !s.trim().is_empty()) {
+                c.arg(dir);
+            }
+        }
+        c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
+        Ok(format!("已启动 {}", adapter.name))
     }
 }
 
@@ -1206,9 +1403,13 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn embeds_all_19_adapters_and_fixes_claude_codex_pitfalls() {
+    fn embeds_all_23_adapters_and_fixes_claude_codex_pitfalls() {
         let list = load_all_adapters();
-        assert_eq!(list.len(), 19);
+        assert_eq!(list.len(), 23);
+        assert!(list.iter().any(|a| a.id == "antigravity"));
+        assert!(list.iter().any(|a| a.id == "chatgpt-app"));
+        assert!(list.iter().any(|a| a.id == "claude-app"));
+        assert!(list.iter().any(|a| a.id == "gemini-app"));
         let cc = list.iter().find(|a| a.id == "claude-code").unwrap();
         assert_eq!(
             format_effective_base_url(cc, "https://api.66code.cc/v1"),
@@ -1227,6 +1428,25 @@ mod tests {
         let codex_cfg = build_codex_toml_config("", "https://api.66code.cc/v1", "sk-test", Some("gpt-5.5")).unwrap();
         assert!(codex_cfg.contains("gpt-6.1-sol"));
         assert!(codex_cfg.contains("wire_api = \"responses\""));
+    }
+
+    #[test]
+    fn windows_candidate_filter_skips_posix_scripts_and_invalid_exes() {
+        let dir = tempdir().unwrap();
+        let posix_shim = dir.path().join("claude");
+        let cmd_shim = dir.path().join("claude.cmd");
+        let fake_exe = dir.path().join("broken.exe");
+        std::fs::write(&posix_shim, "#!/bin/sh\nexec node cli.js \"$@\"\n").unwrap();
+        std::fs::write(&cmd_shim, "@echo off\r\nnode cli.js %*\r\n").unwrap();
+        std::fs::write(&fake_exe, "not a PE binary").unwrap();
+
+        let chosen = pick_best_windows_candidate([
+            posix_shim.to_string_lossy().as_ref(),
+            fake_exe.to_string_lossy().as_ref(),
+            cmd_shim.to_string_lossy().as_ref(),
+        ]);
+        assert_eq!(chosen, Some(cmd_shim.to_string_lossy().to_string()));
+        assert!(!is_safe_windows_exe(&fake_exe));
     }
 
     #[test]

@@ -430,11 +430,13 @@ export interface PlazaItem {
   id: string
   slug: string
   kind: AssetKind
+  subcategory?: string
   title: string
   summary: string
   descriptionMd: string
   authorName: string
-  sourceType: 'seeded' | 'community' | 'official'
+  sourceType: 'seeded' | 'community' | 'official' | 'online'
+  sourceBadge?: string
   sourceUrl: string
   r2BundleKey: string | null
   sha256: string | null
@@ -450,6 +452,20 @@ export interface PlazaItem {
   installSpec: Record<string, unknown>
   createdAt: string
   updatedAt: string
+}
+
+export interface PlazaSubcategory {
+  id: string
+  label: string
+}
+
+export interface PlazaCatalogResponse {
+  items: PlazaItem[]
+  live: boolean
+  totalCount: number
+  ecosystemTotal: number
+  hasMore: boolean
+  subcategories: PlazaSubcategory[]
 }
 
 export interface PlazaReview {

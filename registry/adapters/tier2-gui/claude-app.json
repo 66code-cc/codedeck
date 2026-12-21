@@ -1,0 +1,45 @@
+{
+  "id": "claude-app",
+  "name": "Claude App",
+  "vendor": "Anthropic",
+  "tier": "tier2-gui",
+  "category": "desktop-app",
+  "description": "Anthropic 官方 Claude 桌面客户端，图形界面直接对话并自动同步本地 MCP 工具。",
+  "descriptionEn": "Official Anthropic Claude Desktop app with native MCP configuration sync.",
+  "homepage": "https://claude.ai/download",
+  "detectPaths": {
+    "windows": [
+      "msix:Claude_",
+      "%LOCALAPPDATA%\\AnthropicClaude\\claude.exe",
+      "%LOCALAPPDATA%\\Programs\\claude-desktop\\Claude.exe"
+    ],
+    "macos": ["/Applications/Claude.app"],
+    "linux": ["/usr/bin/claude-desktop"]
+  },
+  "install": {
+    "kind": "official-url",
+    "windowsCommand": "winget install --id Anthropic.Claude -e --accept-package-agreements --accept-source-agreements",
+    "macosCommand": "brew install --cask claude",
+    "url": "https://claude.ai/download",
+    "windowsUrl": "https://claude.ai/download",
+    "macosUrl": "https://claude.ai/download",
+    "linuxUrl": "https://claude.ai/download"
+  },
+  "config": {
+    "format": "none",
+    "pathTemplate": "%APPDATA%\\Claude\\claude_desktop_config.json",
+    "protocol": "anthropic"
+  },
+  "session": {
+    "format": "none",
+    "pathTemplate": ""
+  },
+  "assets": {
+    "mcpConfigPath": "%APPDATA%\\Claude\\claude_desktop_config.json",
+    "mcpJsonKey": "mcpServers"
+  },
+  "supportsEmbeddedPty": false,
+  "supportsWorktree": false,
+  "supportsCustomBaseUrl": false,
+  "builtin": true
+}

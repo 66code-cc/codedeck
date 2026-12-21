@@ -490,14 +490,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               >
                 <Terminal size={22} style={{ color: 'var(--brand)' }} />
               </div>
-              <h2 className="text-[16px] font-semibold text-fg mb-1.5">多 Agent 并行 Worktree 终端</h2>
-              <p className="text-[13px] text-fg-secondary max-w-md mb-5">
-                每个终端按进程隔离注入 66code / BYOK Key 与本地 127.0.0.1 智能省钱代理，支持自动创建独立 Git Worktree（自动拷贝 .env）与双栏分屏，绝不污染全局环境。
+              <h2 className="text-[16px] font-semibold text-fg mb-1.5">终端工作台</h2>
+              <p className="text-[13px] text-fg-secondary max-w-sm mb-5">
+                在独立终端里并行运行多个 AI 编程工具，支持分支隔离与实时代码差异查看。
               </p>
               <div className="flex items-center gap-2.5">
                 <button onClick={() => setNewModalOpen(true)} className="btn-primary">
                   <Play size={14} />
-                  <span>一键启动 Agent 终端</span>
+                  <span>启动 AI 终端</span>
                 </button>
                 <button onClick={handleAddProject} className="btn-secondary">
                   <FolderPlus size={14} />

@@ -9,7 +9,6 @@ import type {
   AppUpdateInfo,
   ArchivedMessage,
   ArchivedSessionSummary,
-  ChannelProbeItem,
   ConfigBundleResult,
   ConfigSnapshot,
   DetectedAgentStatus,
@@ -17,6 +16,7 @@ import type {
   InstalledAsset,
   McpServerConfig,
   McpTestResult,
+  PlazaCatalogResponse,
   PlazaItem,
   PlazaReview,
   PricingModel,
@@ -281,9 +281,19 @@ export const SEEDED_PLAZA_ITEMS: PlazaItem[] = [
   },
 ]
 
+export interface ChannelHealthSummary {
+  overall: 'operational' | 'degraded' | 'offline'
+  latencyMs: number
+  checkedAt: string
+}
+
 // Browser preview state (used ONLY when running in Vite preview / headless Playwright outside Tauri)
+const previewLoggedOut =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('screen') === 'login'
+
 const previewState = {
-  loggedIn: true,
+  loggedIn: !previewLoggedOut,
   user: {
     id: 1042,
     email: 'dev@66code.cc',
@@ -799,18 +809,20 @@ export const ipc = {
     ]
   },
 
-  async get66codeChannelStatus(): Promise<ChannelProbeItem[]> {
+  async get66codeChannelStatus(): Promise<ChannelHealthSummary> {
     if (isTauriRuntime()) {
-      const res = await invoke<{ items?: ChannelProbeItem[] }>('get_66code_channel_status')
-      return res.items || []
+      try {
+        const res = await invoke<ChannelHealthSummary>('get_66code_channel_status')
+        if (res && res.overall) return res
+      } catch {
+        return { overall: 'offline', latencyMs: 0, checkedAt: new Date().toISOString() }
+      }
     }
-    return [
-      { group_name: 'Claude 主力', primary_model: 'claude-sonnet-5-5', primary_status: 'operational', primary_latency_ms: 482, availability_7d: 99.4, covered_models: ['claude-sonnet-5-5', 'claude-opus-5-5'] },
-      { group_name: 'Claude 轻享', primary_model: 'claude-sonnet-5-轻享', primary_status: 'operational', primary_latency_ms: 390, availability_7d: 98.8, covered_models: ['claude-sonnet-5-轻享', 'claude-opus-5-轻享'] },
-      { group_name: 'GPT Responses', primary_model: 'gpt-6.1-sol', primary_status: 'operational', primary_latency_ms: 510, availability_7d: 99.1, covered_models: ['gpt-6.1-sol', 'gpt-6.2-astra'] },
-      { group_name: 'DeepSeek 国模', primary_model: 'DeepSeek-V4.1-Flash', primary_status: 'operational', primary_latency_ms: 280, availability_7d: 99.7, covered_models: ['DeepSeek-V4.1-Flash', 'deepseek-v4-pro'] },
-      { group_name: 'Gemini 通道', primary_model: 'gemini-4-neon', primary_status: 'degraded', primary_latency_ms: 1420, availability_7d: 91.2, covered_models: ['gemini-4-neon', 'gemini-4-argon'] },
-    ]
+    return {
+      overall: 'operational',
+      latencyMs: 368,
+      checkedAt: new Date().toISOString(),
+    }
   },
 
   async runDowngradeQuestion(params: {
@@ -895,7 +907,7 @@ export const ipc = {
   async detectAgents(): Promise<DetectedAgentStatus[]> {
     if (isTauriRuntime()) return invoke('detect_agents')
     const adapters = builtinAdaptersJson as unknown as AgentAdapterManifest[]
-    const installedIds = new Set(['claude-code', 'codex', 'gemini-cli', 'opencode', 'kimi-code', 'cursor-ide'])
+    const installedIds = new Set(['antigravity', 'claude-app', 'claude-code', 'codex', 'cursor-ide'])
     return adapters.map((adapter) => ({
       adapter,
       installed: installedIds.has(adapter.id),
@@ -937,6 +949,17 @@ export const ipc = {
   async installPrerequisite(runtime: 'node' | 'git' | 'python' | 'uv'): Promise<string> {
     if (isTauriRuntime()) return invoke('install_prerequisite_cmd', { runtime })
     return 'INSTALLED'
+  },
+
+  async launchAgentApp(agentId: string, projectPath?: string): Promise<string> {
+    if (isTauriRuntime()) return invoke('launch_agent_app_cmd', { agentId, projectPath: projectPath || null })
+    return `已启动 ${agentId}`
+  },
+
+  async onAgentInstallProgress(
+    cb: (ev: { agentId: string; downloaded: number; total: number; percent: number }) => void,
+  ): Promise<UnlistenFn> {
+    return this.listenEvent('agent:install-progress', cb)
   },
 
   async applyAgentConfig(params: {
@@ -1307,26 +1330,50 @@ export const ipc = {
     return localStorage.getItem('codedeck_plaza_base') || PLAZA_DEFAULT_BASE
   },
 
-  async fetchPlazaItems(params?: { kind?: string; q?: string }): Promise<{ items: PlazaItem[]; live: boolean }> {
+  async fetchPlazaItems(params?: {
+    kind?: string
+    subcat?: string
+    q?: string
+    page?: number
+    limit?: number
+  }): Promise<PlazaCatalogResponse> {
     const base = await this.getPlazaBase()
+    const kind = params?.kind && params.kind !== 'all' ? params.kind : 'skill'
     try {
       const qs = new URLSearchParams()
-      if (params?.kind && params.kind !== 'all') qs.set('kind', params.kind)
+      qs.set('kind', kind)
+      if (params?.subcat && params.subcat !== 'all') qs.set('subcat', params.subcat)
       if (params?.q?.trim()) qs.set('q', params.q.trim())
+      if (params?.page) qs.set('page', String(params.page))
+      qs.set('limit', String(params?.limit || 24))
+
       const res = await fetch(`${base.replace(/\/$/, '')}/api/v1/plaza/items?${qs.toString()}`, {
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(10000),
       })
       if (res.ok) {
-        const json = (await res.json()) as { items?: PlazaItem[] }
-        if (Array.isArray(json.items) && json.items.length > 0) {
-          return { items: json.items, live: true }
+        const json = (await res.json()) as {
+          items?: PlazaItem[]
+          totalCount?: number
+          ecosystemTotal?: number
+          hasMore?: boolean
+          subcategories?: Array<{ id: string; label: string }>
+        }
+        if (Array.isArray(json.items)) {
+          return {
+            items: json.items,
+            live: true,
+            totalCount: Number(json.totalCount ?? json.items.length),
+            ecosystemTotal: Number(json.ecosystemTotal ?? json.items.length),
+            hasMore: Boolean(json.hasMore),
+            subcategories: json.subcategories || [],
+          }
         }
       }
     } catch {
-      // Fall back gracefully to built-in curated seed catalog when Worker domain isn't live yet
+      // Fall back gracefully to built-in curated seed catalog when offline
     }
     const filtered = SEEDED_PLAZA_ITEMS.filter((it) => {
-      if (params?.kind && params.kind !== 'all' && it.kind !== params.kind) return false
+      if (it.kind !== kind) return false
       if (params?.q?.trim()) {
         const q = params.q.toLowerCase()
         return (
@@ -1337,7 +1384,37 @@ export const ipc = {
       }
       return true
     })
-    return { items: filtered, live: false }
+    return {
+      items: filtered,
+      live: false,
+      totalCount: filtered.length,
+      ecosystemTotal: filtered.length,
+      hasMore: false,
+      subcategories: [{ id: 'all', label: '全部' }],
+    }
+  },
+
+  async resolvePlazaAssetContent(installSpec: Record<string, unknown>, fallback: string): Promise<string> {
+    if (typeof installSpec?.content === 'string' && installSpec.content.trim().length > 0) {
+      return installSpec.content
+    }
+    if (!installSpec?.resolver) return fallback
+    const base = await this.getPlazaBase()
+    try {
+      const res = await fetch(`${base.replace(/\/$/, '')}/api/v1/plaza/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(installSpec),
+        signal: AbortSignal.timeout(10000),
+      })
+      if (res.ok) {
+        const data = (await res.json()) as { content?: string }
+        if (data.content && data.content.trim().length > 0) return data.content
+      }
+    } catch {
+      // fallback
+    }
+    return fallback
   },
 
   async fetchPlazaReviews(slug: string): Promise<PlazaReview[]> {
@@ -1558,13 +1635,13 @@ export const ipc = {
   async checkAppUpdate(): Promise<AppUpdateInfo> {
     if (isTauriRuntime()) return invoke('check_app_update_cmd')
     return {
-      currentVersion: '0.1.0',
-      latestVersion: '0.1.0',
+      currentVersion: '0.1.1',
+      latestVersion: '0.1.1',
       hasUpdate: false,
       isPrerelease: true,
-      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.0',
-      notes: 'CodeDeck v0.1.0 Early Preview',
-      assetName: 'CodeDeck_0.1.0_x64-setup.exe',
+      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.1',
+      notes: 'CodeDeck v0.1.1 Early Preview',
+      assetName: 'CodeDeck_0.1.1_x64-setup.exe',
       assetUrl: null,
       assetSizeBytes: 0,
       publishedAt: new Date().toISOString(),

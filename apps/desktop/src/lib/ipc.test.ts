@@ -2,13 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { ipc, SEEDED_PLAZA_ITEMS } from './ipc'
 
 describe('CodeDeck desktop IPC & adapter integration', () => {
-  it('loads all 19 built-in agent adapters including Orca + ZCode/Kimi/dsh/MiniMax/WorkBuddy', async () => {
+  it('loads all 23 built-in agent adapters including major desktop AI apps and CLI agents', async () => {
     const detected = await ipc.detectAgents()
-    expect(detected.length).toBe(19)
+    expect(detected.length).toBe(23)
     const ids = new Set(detected.map((d) => d.adapter.id))
     for (const required of [
+      'chatgpt-app',
+      'claude-app',
+      'gemini-app',
+      'antigravity',
       'claude-code',
       'codex',
+      'grok-cli',
       'gemini-cli',
       'opencode',
       'kimi-code',

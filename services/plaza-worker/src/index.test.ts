@@ -86,7 +86,7 @@ describe('plaza-worker', () => {
     const health = await worker.fetch(new Request('https://plaza.66code.cc/health'), env)
     expect(health.status).toBe(200)
 
-    const list = await worker.fetch(new Request('https://plaza.66code.cc/api/v1/plaza/items'), env)
+    const list = await worker.fetch(new Request('https://plaza.66code.cc/api/v1/plaza/items?kind=mcp&online=0'), env)
     expect(list.status).toBe(200)
     const body = (await list.json()) as { items: Array<{ slug: string }> }
     expect(body.items[0].slug).toBe('mcp-openai-image')

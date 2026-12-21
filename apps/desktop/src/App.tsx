@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Sidebar, type NavTab } from '@/components/Sidebar'
 import { CommandPalette } from '@/components/CommandPalette'
+import { LoginScreen } from '@/pages/LoginScreen'
 import { QuickStartPage } from '@/pages/QuickStartPage'
 import { WorkspacePage } from '@/pages/WorkspacePage'
 import { AgentsPage } from '@/pages/AgentsPage'
@@ -32,6 +33,12 @@ export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>('zh')
   const [cmdOpen, setCmdOpen] = useState(false)
 
+  const [bootChecked, setBootChecked] = useState(false)
+  const [forceLoginScreen, setForceLoginScreen] = useState(
+    () => new URLSearchParams(window.location.search).get('screen') === 'login',
+  )
+  const [skippedLogin, setSkippedLogin] = useState(false)
+
   const [auth, setAuth] = useState<AuthState | null>(null)
   const [proxy, setProxy] = useState<ProxyStatus | null>(null)
   const [agents, setAgents] = useState<DetectedAgentStatus[]>([])
@@ -50,7 +57,7 @@ export const App: React.FC = () => {
     setToasts((prev) => [...prev.slice(-3), { id, msg, tone }])
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id))
-    }, 3800)
+    }, 3600)
   }, [])
 
   const refreshAuth = useCallback(async () => {
@@ -78,7 +85,9 @@ export const App: React.FC = () => {
   }, [activeTab])
 
   useEffect(() => {
-    void Promise.all([refreshAuth(), refreshProxy(), refreshAgents(), refreshProviders()])
+    void Promise.all([refreshAuth(), refreshProxy(), refreshAgents(), refreshProviders()]).finally(() => {
+      setBootChecked(true)
+    })
     void ipc.checkAppUpdate().then(setUpdateInfo).catch(() => {})
   }, [refreshAuth, refreshProxy, refreshAgents, refreshProviders])
 
@@ -95,7 +104,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  // Support programmatic theme/tab switching for deterministic render audit screenshots
+  // Support programmatic switching for deterministic render audit screenshots
   useEffect(() => {
     const w = window as unknown as {
       __codedeckAudit?: {
@@ -108,6 +117,78 @@ export const App: React.FC = () => {
       setTheme: (th) => setTheme(th),
     }
   }, [])
+
+  const hasAnyCredential = Boolean(
+    auth?.loggedIn ||
+      providers.some((p) => !p.isBuiltin66code && p.enabled && Boolean(p.apiKeyMasked)) ||
+      (auth?.selectedKeyId && providers.some((p) => p.isBuiltin66code && p.apiKeyMasked)),
+  )
+
+  const showLoginGate = forceLoginScreen || (bootChecked && !hasAnyCredential && !skippedLogin)
+
+  const handleLaunchCliInWorkspace = useCallback((agentId: string) => {
+    setPendingHandoff({
+      agentId,
+      projectPath: '',
+      prompt: '',
+    })
+    setActiveTab('workspace')
+  }, [])
+
+  const toastPortal = (
+    <div
+      className="fixed bottom-4 right-4 flex flex-col gap-2 pointer-events-none"
+      style={{ zIndex: 'var(--z-toast)' }}
+    >
+      {toasts.map((item) => (
+        <div
+          key={item.id}
+          className="pointer-events-auto px-3.5 py-2.5 rounded-[10px] text-[12.5px] font-medium shadow-pop"
+          style={{
+            background: 'var(--bg-overlay)',
+            border: `1px solid ${
+              item.tone === 'error'
+                ? 'var(--danger-border)'
+                : item.tone === 'success'
+                  ? 'var(--success-border)'
+                  : 'var(--border-strong)'
+            }`,
+            color:
+              item.tone === 'error'
+                ? 'var(--danger-text)'
+                : item.tone === 'success'
+                  ? 'var(--success-text)'
+                  : 'var(--text-primary)',
+          }}
+        >
+          {item.msg}
+        </div>
+      ))}
+    </div>
+  )
+
+  if (showLoginGate) {
+    return (
+      <>
+        <LoginScreen
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onComplete={async () => {
+            await Promise.all([refreshAuth(), refreshProviders(), refreshAgents()])
+            setForceLoginScreen(false)
+            setSkippedLogin(false)
+            setActiveTab('quickstart')
+          }}
+          onSkip={() => {
+            setForceLoginScreen(false)
+            setSkippedLogin(true)
+          }}
+          onToast={pushToast}
+        />
+        {toastPortal}
+      </>
+    )
+  }
 
   return (
     <div className="h-full w-full flex overflow-hidden bg-surface-0 text-fg">
@@ -134,6 +215,8 @@ export const App: React.FC = () => {
             providers={providers}
             updateInfo={updateInfo}
             onNavigate={setActiveTab}
+            onOpenLogin={() => setForceLoginScreen(true)}
+            onLaunchCliInWorkspace={handleLaunchCliInWorkspace}
             onRefreshAll={async () => {
               await Promise.all([refreshAuth(), refreshProxy(), refreshAgents(), refreshProviders()])
             }}
@@ -153,6 +236,7 @@ export const App: React.FC = () => {
           <AgentsPage
             agents={agents}
             providers={providers}
+            onLaunchCliInWorkspace={handleLaunchCliInWorkspace}
             onRefreshAgents={refreshAgents}
             onToast={pushToast}
           />
@@ -180,6 +264,7 @@ export const App: React.FC = () => {
           <AccountPage
             auth={auth}
             providers={providers}
+            onOpenLogin={() => setForceLoginScreen(true)}
             onRefreshAuth={refreshAuth}
             onRefreshProviders={refreshProviders}
             onToast={pushToast}
@@ -195,36 +280,7 @@ export const App: React.FC = () => {
         theme={theme}
       />
 
-      {/* Toast stack */}
-      <div
-        className="fixed bottom-4 right-4 flex flex-col gap-2 pointer-events-none"
-        style={{ zIndex: 'var(--z-toast)' }}
-      >
-        {toasts.map((item) => (
-          <div
-            key={item.id}
-            className="pointer-events-auto px-3.5 py-2.5 rounded-[10px] text-[12.5px] font-medium shadow-pop"
-            style={{
-              background: 'var(--bg-overlay)',
-              border: `1px solid ${
-                item.tone === 'error'
-                  ? 'var(--danger-border)'
-                  : item.tone === 'success'
-                    ? 'var(--success-border)'
-                    : 'var(--border-strong)'
-              }`,
-              color:
-                item.tone === 'error'
-                  ? 'var(--danger-text)'
-                  : item.tone === 'success'
-                    ? 'var(--success-text)'
-                    : 'var(--text-primary)',
-            }}
-          >
-            {item.msg}
-          </div>
-        ))}
-      </div>
+      {toastPortal}
     </div>
   )
 }

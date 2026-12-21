@@ -1,0 +1,45 @@
+{
+  "id": "antigravity",
+  "name": "Antigravity",
+  "vendor": "Google",
+  "tier": "tier2-gui",
+  "category": "ide-gui",
+  "description": "Google 新一代 AI 编程桌面应用与智能体 IDE，支持官方一键下载、桌面直启与 MCP 同步。",
+  "descriptionEn": "Google Antigravity AI coding desktop app and agentic IDE with official download and MCP sync.",
+  "homepage": "https://antigravity.google",
+  "binary": "antigravity",
+  "detectPaths": {
+    "windows": [
+      "%LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe",
+      "%PROGRAMFILES%\\Antigravity\\Antigravity.exe"
+    ],
+    "macos": ["/Applications/Antigravity.app"],
+    "linux": ["/usr/bin/antigravity", "/opt/Antigravity/antigravity"]
+  },
+  "install": {
+    "kind": "official-url",
+    "url": "https://antigravity.google/download",
+    "windowsUrl": "https://antigravity.google/download",
+    "macosUrl": "https://antigravity.google/download",
+    "linuxUrl": "https://antigravity.google/download"
+  },
+  "config": {
+    "format": "none",
+    "pathTemplate": "~/.gemini/antigravity/mcp_config.json",
+    "protocol": "gemini"
+  },
+  "session": {
+    "format": "none",
+    "pathTemplate": ""
+  },
+  "assets": {
+    "skillsDir": "~/.gemini/antigravity/skills",
+    "mcpConfigPath": "~/.gemini/antigravity/mcp_config.json",
+    "mcpJsonKey": "mcpServers",
+    "rulesFile": "AGENTS.md"
+  },
+  "supportsEmbeddedPty": false,
+  "supportsWorktree": true,
+  "supportsCustomBaseUrl": false,
+  "builtin": true
+}
