@@ -180,8 +180,10 @@
       "--version"
     ],
     "install": {
-      "kind": "official-url",
-      "command": "curl https://cursor.com/install -fsS | bash",
+      "kind": "script-sh",
+      "windowsCommand": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm 'https://cursor.com/install?win32=true' | iex\"",
+      "macosCommand": "curl https://cursor.com/install -fsS | bash",
+      "linuxCommand": "curl https://cursor.com/install -fsS | bash",
       "url": "https://cursor.com/cli",
       "requires": [
         "git"
@@ -325,15 +327,17 @@
     "category": "coding-cli",
     "description": "Block 开源的可扩展本地开发代理，原生支持 MCP 扩展与自定义 OpenAI/Anthropic 网关。",
     "descriptionEn": "Block open-source extensible local developer agent with native MCP and custom provider support.",
-    "homepage": "https://block.github.io/goose/",
+    "homepage": "https://github.com/aaif-goose/goose",
     "binary": "goose",
     "versionArgs": [
       "--version"
     ],
     "install": {
       "kind": "github-release",
-      "repo": "block/goose",
-      "url": "https://github.com/block/goose/releases",
+      "repo": "aaif-goose/goose",
+      "macosCommand": "CONFIGURE=false curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+      "linuxCommand": "CONFIGURE=false curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+      "url": "https://github.com/aaif-goose/goose/releases",
       "requires": [
         "git"
       ]
@@ -425,12 +429,13 @@
       "--version"
     ],
     "install": {
-      "kind": "github-release",
+      "kind": "script-sh",
       "repo": "NousResearch/hermes-agent",
+      "windowsCommand": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"iex (irm https://hermes-agent.nousresearch.com/install.ps1)\"",
+      "macosCommand": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+      "linuxCommand": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
       "url": "https://github.com/NousResearch/hermes-agent",
-      "requires": [
-        "python"
-      ]
+      "requires": []
     },
     "config": {
       "format": "env-only",
@@ -470,10 +475,13 @@
       "--version"
     ],
     "install": {
-      "kind": "github-release",
+      "kind": "script-sh",
       "repo": "MoonshotAI/kimi-code",
       "command": "npm install -g @moonshot-ai/kimi-code",
       "mirrorCommand": "npm install -g @moonshot-ai/kimi-code --registry=https://registry.npmmirror.com",
+      "windowsCommand": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm https://code.kimi.com/kimi-code/install.ps1 | iex\"",
+      "macosCommand": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+      "linuxCommand": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
       "url": "https://github.com/MoonshotAI/kimi-code/releases",
       "requires": [
         "git"
@@ -521,14 +529,12 @@
       "--version"
     ],
     "install": {
-      "kind": "npm",
-      "packageName": "@minimax-ai/mcode",
-      "command": "npm install -g @minimax-ai/mcode",
-      "mirrorCommand": "npm install -g @minimax-ai/mcode --registry=https://registry.npmmirror.com",
+      "kind": "script-sh",
+      "windowsCommand": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm https://filecdn.minimax.chat/public/install.ps1 | iex\"",
+      "macosCommand": "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash",
+      "linuxCommand": "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash",
       "url": "https://agent.minimax.io",
-      "requires": [
-        "node"
-      ]
+      "requires": []
     },
     "config": {
       "format": "json",
@@ -670,7 +676,7 @@
     "descriptionEn": "Open-source autonomous VS Code agent extension; supports marketplace install, .clinerules & MCP sync.",
     "homepage": "https://cline.bot",
     "install": {
-      "kind": "official-url",
+      "kind": "script-sh",
       "command": "code --install-extension saoudrizwan.claude-dev",
       "url": "https://marketplace.visualstudio.com/items?itemName=saoudrizwan.claude-dev"
     },
@@ -715,6 +721,8 @@
     },
     "install": {
       "kind": "official-url",
+      "windowsCommand": "winget install --id=Anysphere.Cursor -e --accept-package-agreements --accept-source-agreements",
+      "directDownloadWindows": "https://api2.cursor.sh/updates/download-latest?os=win32-x64&arch=x64",
       "url": "https://cursor.com/downloads",
       "windowsUrl": "https://cursor.com/downloads",
       "macosUrl": "https://cursor.com/downloads",
@@ -748,7 +756,7 @@
     "category": "design-agent",
     "description": "MiniMax 官方多模态设计与工程桌面端（支持 UI/3D/WebGL 原型与 Agent Team 编排），一键直达官方安装包。",
     "descriptionEn": "MiniMax official multimodal design & engineering desktop studio with Agent Team workflows.",
-    "homepage": "https://agent.minimax.io",
+    "homepage": "https://element.minimax.io",
     "detectPaths": {
       "windows": [
         "%LOCALAPPDATA%\\Programs\\MiniMax\\MiniMax.exe",
@@ -764,10 +772,10 @@
     },
     "install": {
       "kind": "official-url",
-      "url": "https://agent.minimax.io",
-      "windowsUrl": "https://agent.minimax.io",
-      "macosUrl": "https://agent.minimax.io",
-      "notes": "Official MiniMax Desktop / Design studio installer."
+      "url": "https://element.minimax.io",
+      "windowsUrl": "https://element.minimax.io",
+      "macosUrl": "https://element.minimax.io",
+      "notes": "Official MiniMax Design desktop studio (macOS download / Windows Store)."
     },
     "config": {
       "format": "none",
@@ -812,6 +820,8 @@
     },
     "install": {
       "kind": "official-url",
+      "windowsCommand": "winget install --id=Codeium.Windsurf -e --accept-package-agreements --accept-source-agreements",
+      "macosCommand": "brew install --cask windsurf",
       "url": "https://windsurf.com/download"
     },
     "config": {
@@ -841,7 +851,7 @@
     "category": "office-agent",
     "description": "全场景桌面办公与文档协作智能体（表格、汇报、PPT、本地文件自动化），支持一键下载官方版与外部拉起。",
     "descriptionEn": "All-scenario desktop office & local document automation agent with official installer launch.",
-    "homepage": "https://workbuddy.ai",
+    "homepage": "https://www.workbuddy.ai/",
     "detectPaths": {
       "windows": [
         "%LOCALAPPDATA%\\Programs\\WorkBuddy\\WorkBuddy.exe",
@@ -856,10 +866,10 @@
     },
     "install": {
       "kind": "official-url",
-      "url": "https://workbuddy.ai",
-      "windowsUrl": "https://workbuddy.ai",
-      "macosUrl": "https://workbuddy.ai",
-      "notes": "Official desktop client. Opens official download page or triggers verified release installer."
+      "url": "https://www.workbuddy.ai/",
+      "windowsUrl": "https://www.workbuddy.ai/",
+      "macosUrl": "https://www.workbuddy.ai/",
+      "notes": "Official WorkBuddy desktop client (Windows & macOS)."
     },
     "config": {
       "format": "none",

@@ -9,13 +9,14 @@ import {
   ChevronRight,
   Lock,
   X,
+  Play,
 } from 'lucide-react'
 import { ipc, type HandoffPackage } from '@/lib/ipc'
 import type { ArchivedMessage, ArchivedSessionSummary, DetectedAgentStatus } from '@codedeck/shared/types'
 
 interface SessionsPageProps {
   agents: DetectedAgentStatus[]
-  onLaunchHandoff: (handoff: { agentId: string; projectPath: string; prompt: string }) => void
+  onLaunchHandoff: (handoff: { agentId: string; projectPath: string; prompt: string; initialCommand?: string }) => void
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
@@ -89,6 +90,21 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
     const pkg = await ipc.buildHandoffPackage(selected.uuid)
     setHandoffPkg(pkg)
     setHandoffTargetAgent(selected.agentId === 'claude-code' ? 'codex' : 'claude-code')
+  }
+
+  const handleResumeNative = async () => {
+    if (!selected) return
+    try {
+      const res = await ipc.getSessionResume(selected.uuid)
+      onLaunchHandoff({
+        agentId: res.agentId,
+        projectPath: res.projectPath,
+        prompt: '',
+        initialCommand: res.command,
+      })
+    } catch (err) {
+      onToast(String(err), 'error')
+    }
   }
 
   const cliAgents = agents.filter((a) => a.adapter.supportsEmbeddedPty)
@@ -211,6 +227,10 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
                 <button onClick={() => void handleExport('html')} className="btn-secondary !h-8 text-[12px]">
                   <Download size={13} />
                   <span>HTML</span>
+                </button>
+                <button onClick={handleResumeNative} className="btn-secondary !h-8 text-[12px]">
+                  <Play size={13} />
+                  <span>继续原会话</span>
                 </button>
                 <button onClick={handlePrepareHandoff} className="btn-primary !h-8 text-[12px]">
                   <ArrowRightLeft size={13} />

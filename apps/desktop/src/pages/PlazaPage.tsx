@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { ipc } from '@/lib/ipc'
 import { SecurityScanModal } from '@/components/SecurityScanModal'
+import { McpManagerPanel } from '@/components/McpManagerPanel'
 import type {
   DetectedAgentStatus,
   InstalledAsset,
@@ -30,10 +31,14 @@ interface PlazaPageProps {
 }
 
 export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
-  const [subTab, setSubTab] = useState<'plaza' | 'installed'>('plaza')
+  const [subTab, setSubTab] = useState<'plaza' | 'mcp' | 'installed'>(() => {
+    const p = new URLSearchParams(window.location.search).get('subtab')
+    return p === 'mcp' || p === 'installed' ? p : 'plaza'
+  })
   const [kindFilter, setKindFilter] = useState<'all' | 'skill' | 'role' | 'mcp' | 'rule'>('all')
   const [query, setQuery] = useState('')
   const [plazaItems, setPlazaItems] = useState<PlazaItem[]>([])
+  const [plazaLoading, setPlazaLoading] = useState(true)
   const [plazaLive, setPlazaLive] = useState(false)
   const [installed, setInstalled] = useState<InstalledAsset[]>([])
   const [likedSlugs, setLikedSlugs] = useState<Set<string>>(new Set())
@@ -73,9 +78,14 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
     .map((a) => ({ id: a.adapter.id, name: a.adapter.name }))
 
   const loadPlaza = async () => {
-    const res = await ipc.fetchPlazaItems({ kind: kindFilter, q: query })
-    setPlazaItems(res.items)
-    setPlazaLive(res.live)
+    setPlazaLoading(true)
+    try {
+      const res = await ipc.fetchPlazaItems({ kind: kindFilter, q: query })
+      setPlazaItems(res.items)
+      setPlazaLive(res.live)
+    } finally {
+      setPlazaLoading(false)
+    }
   }
 
   const loadInstalled = async () => {
@@ -104,7 +114,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
       slug: item.slug,
       name: item.title,
       description: item.summary,
-      version: '1.0.0',
+      version: '0.1.0',
       sourceType: 'plaza',
       sourceUrl: item.sourceUrl,
       content,
@@ -238,6 +248,16 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
                 广场发现 ({plazaItems.length})
               </button>
               <button
+                onClick={() => setSubTab('mcp')}
+                className="px-3.5 h-7 rounded-[6px] text-[12.5px] font-medium cursor-pointer"
+                style={{
+                  background: subTab === 'mcp' ? 'var(--select-bg)' : 'transparent',
+                  color: subTab === 'mcp' ? 'var(--accent-text)' : 'var(--text-secondary)',
+                }}
+              >
+                MCP 管理 (JSON + TOML)
+              </button>
+              <button
                 onClick={() => setSubTab('installed')}
                 className="px-3.5 h-7 rounded-[6px] text-[12.5px] font-medium cursor-pointer"
                 style={{
@@ -255,7 +275,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
                 color: plazaLive ? 'var(--success-text)' : 'var(--text-tertiary)',
               }}
             >
-              {plazaLive ? 'Cloudflare D1 实时源' : '内置精选 + 云端待连'}
+              {plazaLive ? '线上实时广场' : '本地精选缓存'}
             </span>
           </div>
 
@@ -297,7 +317,27 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
         </div>
 
         {/* Plaza Discovery Grid */}
-        {subTab === 'plaza' ? (
+        {subTab === 'mcp' ? (
+          <McpManagerPanel agents={agents} onToast={onToast} />
+        ) : subTab === 'plaza' ? (
+          plazaLoading && plazaItems.length === 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="surface-card p-4 h-[196px] flex flex-col justify-between animate-pulse"
+                >
+                  <div className="flex flex-col gap-2.5">
+                    <div className="h-4 w-24 rounded bg-surface-3" />
+                    <div className="h-4 w-3/4 rounded bg-surface-3" />
+                    <div className="h-3 w-full rounded bg-surface-3" />
+                    <div className="h-3 w-2/3 rounded bg-surface-3" />
+                  </div>
+                  <div className="h-7 w-full rounded bg-surface-3" />
+                </div>
+              ))}
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
             {plazaItems.map((item) => {
               const isInstalled = installed.some((a) => a.slug === item.slug)
@@ -422,6 +462,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
               )
             })}
           </div>
+          )
         ) : (
           /* Local Installed Assets Table */
           <div className="surface-card overflow-hidden">

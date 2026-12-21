@@ -15,6 +15,8 @@
   },
   "install": {
     "kind": "official-url",
+    "windowsCommand": "winget install --id=Anysphere.Cursor -e --accept-package-agreements --accept-source-agreements",
+    "directDownloadWindows": "https://api2.cursor.sh/updates/download-latest?os=win32-x64&arch=x64",
     "url": "https://cursor.com/downloads",
     "windowsUrl": "https://cursor.com/downloads",
     "macosUrl": "https://cursor.com/downloads",

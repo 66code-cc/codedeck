@@ -45,9 +45,17 @@ jobs:
           projectPath: apps/desktop
           tagName: v__VERSION__
           releaseName: "CodeDeck v__VERSION__"
-          releaseBody: "CodeDeck by 66code — MIT Open-Source AI Coding Agent Control Tower. Live 66code Desktop OAuth + Dynamic Plaza enabled out of the box."
+          releaseBody: |
+            CodeDeck by 66code (`v__VERSION__`) — MIT Open-Source AI Coding Agent Control Tower.
+
+            Highlights:
+            - **Zero-Barrier 3-Step Quick Start Wizard** + 1-click Node.js/Git/Python/uv prerequisite auto-installer
+            - **19+ Official Agent Adapters** with verified OS-native & direct binary 1-click downloaders
+            - **CC Switch Parity**: Cross-protocol bridge (Anthropic Messages ↔ OpenAI Chat, incl. SSE & tools), real SSE Token/Cost analytics, custom Routing Rules CRUD, JSON + Codex TOML Visual MCP Manager with live probe, AES-256-GCM encrypted Config Bundle migration, and built-in SemVer Auto-Updater
+            - **Orca Workspace**: Split-pane PTY terminals, Git Worktree auto `.env` copy, Diff inline comments & 1-click Stage/Commit, native OS notifications
+            - **Session Vault & Live Plaza**: 1-click native `--resume`, 5-min auto-archive, and 30+ security-scanned Skills/Roles/MCPs/Rules live at `https://api.66code.cc/api/v1/plaza/*`
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ startsWith(github.ref_name, 'v0.') }}
           args: ${{ matrix.args }}
 
   deploy-plaza-worker:

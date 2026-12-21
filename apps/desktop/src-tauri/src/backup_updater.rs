@@ -1,0 +1,611 @@
+use crate::account_vault::{AccountVault, CODEDECK_UA};
+use crate::agent_registry::custom_adapters_dir;
+use crate::asset_manager::{install_and_sync_asset, save_and_sync_mcp_server, InstallAssetRequest};
+use crate::db::{
+    Database, McpServerRow, ProviderRow, RoutingRuleRow, WorkspaceProjectRow,
+};
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use base64::Engine as _;
+use chrono::Utc;
+use futures_util::StreamExt;
+use hmac::Hmac;
+use pbkdf2::pbkdf2;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::Sha256;
+use std::collections::HashMap;
+use tauri::Emitter;
+
+const BUNDLE_FORMAT: &str = "codedeck-bundle-v1";
+const PBKDF2_ITERS: u32 = 100_000;
+const GITHUB_RELEASES_URL: &str =
+    "https://api.github.com/repos/66code-cc/codedeck/releases?per_page=10";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigBundleResult {
+    pub exported_at: String,
+    pub encrypted_secrets: bool,
+    pub providers_count: usize,
+    pub routing_rules_count: usize,
+    pub mcp_servers_count: usize,
+    pub assets_count: usize,
+    pub workspaces_count: usize,
+    pub bundle_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportBundleSummary {
+    pub providers_imported: usize,
+    pub secrets_restored: usize,
+    pub routing_rules_imported: usize,
+    pub mcp_servers_imported: usize,
+    pub assets_imported: usize,
+    pub workspaces_imported: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EncryptedSecretsBlob {
+    pub algorithm: String,
+    pub kdf: String,
+    pub iterations: u32,
+    pub salt_b64: String,
+    pub nonce_b64: String,
+    pub ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedAssetItem {
+    pub kind: String,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub source_type: String,
+    pub source_url: Option<String>,
+    pub synced_agents: Vec<String>,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub is_prerelease: bool,
+    pub release_url: String,
+    pub notes: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub asset_size_bytes: u64,
+    pub published_at: Option<String>,
+}
+
+fn encrypt_secrets(
+    secrets: &HashMap<String, String>,
+    passphrase: &str,
+) -> Result<EncryptedSecretsBlob, String> {
+    if passphrase.len() < 4 {
+        return Err("加密口令长度至少 4 位".into());
+    }
+    let mut salt = [0u8; 16];
+    let mut nonce_bytes = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut salt);
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+
+    let mut key = [0u8; 32];
+    pbkdf2::<Hmac<Sha256>>(passphrase.as_bytes(), &salt, PBKDF2_ITERS, &mut key)
+        .map_err(|e| format!("PBKDF2 派生失败: {e}"))?;
+
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
+    let plaintext = serde_json::to_vec(secrets).map_err(|e| e.to_string())?;
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_ref())
+        .map_err(|_| "密钥加密失败".to_string())?;
+
+    let b64 = base64::engine::general_purpose::STANDARD;
+    Ok(EncryptedSecretsBlob {
+        algorithm: "AES-256-GCM".into(),
+        kdf: "PBKDF2-HMAC-SHA256".into(),
+        iterations: PBKDF2_ITERS,
+        salt_b64: b64.encode(salt),
+        nonce_b64: b64.encode(nonce_bytes),
+        ciphertext_b64: b64.encode(ciphertext),
+    })
+}
+
+fn decrypt_secrets(
+    blob: &EncryptedSecretsBlob,
+    passphrase: &str,
+) -> Result<HashMap<String, String>, String> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let salt = b64
+        .decode(&blob.salt_b64)
+        .map_err(|_| "备份文件 salt 格式无效".to_string())?;
+    let nonce_bytes = b64
+        .decode(&blob.nonce_b64)
+        .map_err(|_| "备份文件 nonce 格式无效".to_string())?;
+    let ciphertext = b64
+        .decode(&blob.ciphertext_b64)
+        .map_err(|_| "备份文件密文格式无效".to_string())?;
+
+    let mut key = [0u8; 32];
+    pbkdf2::<Hmac<Sha256>>(
+        passphrase.as_bytes(),
+        &salt,
+        blob.iterations.max(10_000),
+        &mut key,
+    )
+    .map_err(|e| format!("PBKDF2 派生失败: {e}"))?;
+
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
+    let plaintext = cipher
+        .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext.as_ref())
+        .map_err(|_| "解密失败：口令错误或备份文件已被篡改".to_string())?;
+
+    serde_json::from_slice(&plaintext).map_err(|e| format!("解析密钥载荷失败: {e}"))
+}
+
+pub fn export_config_bundle(
+    db: &Database,
+    vault: &AccountVault,
+    include_secrets: bool,
+    passphrase: Option<&str>,
+) -> Result<ConfigBundleResult, String> {
+    let providers = db.list_providers()?;
+    let routing_rules = db.list_routing_rules()?;
+    let mcp_servers = db.list_mcp_servers()?;
+    let installed_assets = db.list_installed_assets()?;
+    let workspaces = db.list_workspaces()?;
+    let budget_raw = db.get_setting("proxy_budget_config")?.unwrap_or_default();
+
+    let mut assets_out = Vec::new();
+    for a in &installed_assets {
+        let content = std::fs::read_to_string(&a.local_path).unwrap_or_default();
+        assets_out.push(ExportedAssetItem {
+            kind: a.kind.clone(),
+            slug: a.slug.clone(),
+            name: a.name.clone(),
+            description: a.description.clone(),
+            version: a.version.clone(),
+            source_type: a.source_type.clone(),
+            source_url: a.source_url.clone(),
+            synced_agents: a.synced_agents.clone(),
+            content,
+        });
+    }
+
+    let mut custom_adapters: Vec<Value> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(custom_adapters_dir()) {
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|s| s.to_str()) == Some("json") {
+                if let Ok(raw) = std::fs::read_to_string(entry.path()) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                        custom_adapters.push(v);
+                    }
+                }
+            }
+        }
+    }
+
+    let encrypted_blob = if include_secrets {
+        let pass = passphrase
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "导出包含密钥的迁移包必须提供加密口令（严禁明文导出）".to_string())?;
+        let mut secret_map = HashMap::new();
+        for p in &providers {
+            if let Some(k) = vault.resolve_provider_key(db, &p.id) {
+                if !k.is_empty() {
+                    secret_map.insert(p.id.clone(), k);
+                }
+            }
+        }
+        Some(encrypt_secrets(&secret_map, pass)?)
+    } else {
+        None
+    };
+
+    let exported_at = Utc::now().to_rfc3339();
+    let payload = json!({
+        "format": BUNDLE_FORMAT,
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "exportedAt": exported_at,
+        "providers": providers,
+        "routingRules": routing_rules,
+        "budgetConfig": serde_json::from_str::<Value>(&budget_raw).ok(),
+        "mcpServers": mcp_servers,
+        "assets": assets_out,
+        "workspaces": workspaces,
+        "customAdapters": custom_adapters,
+        "encryptedSecrets": encrypted_blob
+    });
+
+    let bundle_json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    Ok(ConfigBundleResult {
+        exported_at,
+        encrypted_secrets: encrypted_blob.is_some(),
+        providers_count: providers.len(),
+        routing_rules_count: routing_rules.len(),
+        mcp_servers_count: mcp_servers.len(),
+        assets_count: assets_out.len(),
+        workspaces_count: workspaces.len(),
+        bundle_json,
+    })
+}
+
+pub fn import_config_bundle(
+    db: &Database,
+    vault: &AccountVault,
+    bundle_json: &str,
+    passphrase: Option<&str>,
+) -> Result<ImportBundleSummary, String> {
+    let root: Value =
+        serde_json::from_str(bundle_json).map_err(|e| format!("迁移包 JSON 无效: {e}"))?;
+    let fmt = root.get("format").and_then(|v| v.as_str()).unwrap_or("");
+    if fmt != BUNDLE_FORMAT {
+        return Err(format!("不支持的迁移包格式: {fmt}"));
+    }
+
+    let mut summary = ImportBundleSummary {
+        providers_imported: 0,
+        secrets_restored: 0,
+        routing_rules_imported: 0,
+        mcp_servers_imported: 0,
+        assets_imported: 0,
+        workspaces_imported: 0,
+    };
+
+    // Decrypt secrets first if present and passphrase supplied
+    let mut restored_secrets: HashMap<String, String> = HashMap::new();
+    if let Some(enc_val) = root.get("encryptedSecrets").filter(|v| !v.is_null()) {
+        let blob: EncryptedSecretsBlob = serde_json::from_value(enc_val.clone())
+            .map_err(|e| format!("加密密钥段格式错误: {e}"))?;
+        if let Some(pass) = passphrase.map(str::trim).filter(|s| !s.is_empty()) {
+            restored_secrets = decrypt_secrets(&blob, pass)?;
+        }
+    }
+
+    if let Some(arr) = root.get("providers").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Ok(p) = serde_json::from_value::<ProviderRow>(item.clone()) {
+                let raw_key = restored_secrets.get(&p.id).cloned();
+                if raw_key.is_some() {
+                    summary.secrets_restored += 1;
+                }
+                let _ = vault.save_byok_provider_with_format(
+                    db,
+                    p.id,
+                    p.name,
+                    p.kind,
+                    p.api_format,
+                    p.base_url,
+                    raw_key,
+                    p.priority,
+                    p.is_builtin_66code,
+                );
+                summary.providers_imported += 1;
+            }
+        }
+    }
+
+    if let Some(arr) = root.get("routingRules").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Ok(r) = serde_json::from_value::<RoutingRuleRow>(item.clone()) {
+                if db.upsert_routing_rule(&r).is_ok() {
+                    summary.routing_rules_imported += 1;
+                }
+            }
+        }
+    }
+
+    if let Some(budget) = root.get("budgetConfig").filter(|v| v.is_object()) {
+        if let Ok(s) = serde_json::to_string(budget) {
+            let _ = db.set_setting("proxy_budget_config", &s);
+        }
+    }
+
+    if let Some(arr) = root.get("mcpServers").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Ok(m) = serde_json::from_value::<McpServerRow>(item.clone()) {
+                if save_and_sync_mcp_server(db, m).is_ok() {
+                    summary.mcp_servers_imported += 1;
+                }
+            }
+        }
+    }
+
+    if let Some(arr) = root.get("assets").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Ok(a) = serde_json::from_value::<ExportedAssetItem>(item.clone()) {
+                if !a.content.is_empty() {
+                    let req = InstallAssetRequest {
+                        kind: a.kind,
+                        slug: a.slug,
+                        name: a.name,
+                        description: a.description,
+                        version: a.version,
+                        source_type: a.source_type,
+                        source_url: a.source_url,
+                        content: a.content,
+                        target_agents: a.synced_agents,
+                        project_path: None,
+                        allow_caution_override: false,
+                    };
+                    if let Ok(res) = install_and_sync_asset(db, req) {
+                        if res.installed {
+                            summary.assets_imported += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(arr) = root.get("workspaces").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Ok(w) = serde_json::from_value::<WorkspaceProjectRow>(item.clone()) {
+                if db.add_workspace(&w.name, &w.root_path, &w.default_branch).is_ok() {
+                    summary.workspaces_imported += 1;
+                }
+            }
+        }
+    }
+
+    if let Some(arr) = root.get("customAdapters").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Ok(s) = serde_json::to_string_pretty(item) {
+                let _ = crate::agent_registry::import_custom_adapter(&s);
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+fn parse_semver(raw: &str) -> (u64, u64, u64) {
+    let clean = raw
+        .trim()
+        .trim_start_matches('v')
+        .split('-')
+        .next()
+        .unwrap_or("0.0.0");
+    let parts: Vec<u64> = clean
+        .split('.')
+        .map(|s| s.parse::<u64>().unwrap_or(0))
+        .collect();
+    (
+        *parts.first().unwrap_or(&0),
+        *parts.get(1).unwrap_or(&0),
+        *parts.get(2).unwrap_or(&0),
+    )
+}
+
+pub fn is_newer_version(current: &str, candidate: &str) -> bool {
+    parse_semver(candidate) > parse_semver(current)
+}
+
+fn pick_os_release_asset(assets: &[Value]) -> Option<(String, String, u64)> {
+    let os = std::env::consts::OS;
+    let preferred_exts: &[&str] = match os {
+        "windows" => &["-setup.exe", ".msi", ".exe"],
+        "macos" => &[".dmg", ".app.tar.gz"],
+        _ => &[".AppImage", ".deb", ".rpm"],
+    };
+
+    for ext in preferred_exts {
+        for a in assets {
+            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if name.ends_with(ext) {
+                let url = a
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let size = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                if !url.is_empty() {
+                    return Some((name.to_string(), url, size));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub async fn check_app_update(http: &reqwest::Client) -> Result<AppUpdateInfo, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let resp = http
+        .get(GITHUB_RELEASES_URL)
+        .header("User-Agent", CODEDECK_UA)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("检查更新失败: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("GitHub Releases 返回 HTTP {}", resp.status().as_u16()));
+    }
+
+    let list: Vec<Value> = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析更新列表失败: {e}"))?;
+
+    let latest = list
+        .into_iter()
+        .find(|r| !r.get("draft").and_then(|v| v.as_bool()).unwrap_or(false))
+        .ok_or_else(|| "暂无已发布的版本".to_string())?;
+
+    let tag = latest
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&current_version)
+        .trim_start_matches('v')
+        .to_string();
+    let release_url = latest
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/66code-cc/codedeck/releases")
+        .to_string();
+    let notes = latest
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let is_prerelease = latest
+        .get("prerelease")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let published_at = latest
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let assets = latest
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let picked = pick_os_release_asset(&assets);
+
+    Ok(AppUpdateInfo {
+        has_update: is_newer_version(&current_version, &tag),
+        current_version,
+        latest_version: tag,
+        is_prerelease,
+        release_url,
+        notes,
+        asset_name: picked.as_ref().map(|p| p.0.clone()),
+        asset_url: picked.as_ref().map(|p| p.1.clone()),
+        asset_size_bytes: picked.as_ref().map(|p| p.2).unwrap_or(0),
+        published_at,
+    })
+}
+
+pub async fn download_and_install_update(
+    app: &tauri::AppHandle,
+    http: &reqwest::Client,
+    asset_url: &str,
+    asset_name: &str,
+) -> Result<String, String> {
+    let safe_name: String = asset_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let dl_dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("CodeDeck-Updates");
+    std::fs::create_dir_all(&dl_dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
+    let dest = dl_dir.join(&safe_name);
+
+    let resp = http
+        .get(asset_url)
+        .header("User-Agent", CODEDECK_UA)
+        .send()
+        .await
+        .map_err(|e| format!("下载更新包失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载返回 HTTP {}", resp.status().as_u16()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    let mut file = std::fs::File::create(&dest).map_err(|e| format!("创建安装文件失败: {e}"))?;
+    let mut stream = resp.bytes_stream();
+    let mut downloaded = 0u64;
+    let mut last_pct = 999u64;
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("读取下载流失败: {e}"))?;
+        std::io::Write::write_all(&mut file, &chunk).map_err(|e| e.to_string())?;
+        downloaded += chunk.len() as u64;
+        let pct = if total > 0 {
+            ((downloaded * 100) / total).min(100)
+        } else {
+            0
+        };
+        if pct != last_pct {
+            last_pct = pct;
+            let _ = app.emit(
+                "updater:progress",
+                json!({
+                    "downloaded": downloaded,
+                    "total": total,
+                    "percent": pct,
+                    "done": false
+                }),
+            );
+        }
+    }
+    drop(file);
+
+    let _ = app.emit(
+        "updater:progress",
+        json!({
+            "downloaded": downloaded,
+            "total": total.max(downloaded),
+            "percent": 100,
+            "done": true,
+            "path": dest.to_string_lossy()
+        }),
+    );
+
+    // Launch downloaded official installer cleanly using OS default handler
+    launch_downloaded_file(&dest)?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+pub fn launch_downloaded_file(path: &std::path::Path) -> Result<(), String> {
+    let target = path.to_string_lossy().to_string();
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &target])
+            .spawn()
+            .map_err(|e| format!("启动安装程序失败: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("打开安装包失败: {e}"))?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("打开安装包失败: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encrypted_secrets_roundtrip_and_rejects_wrong_passphrase() {
+        let mut map = HashMap::new();
+        map.insert("66code-official".into(), "sk-66code-secret-1234567890".into());
+        let blob = encrypt_secrets(&map, "my-strong-pass").unwrap();
+        assert_ne!(blob.ciphertext_b64, "sk-66code-secret-1234567890");
+        let ok = decrypt_secrets(&blob, "my-strong-pass").unwrap();
+        assert_eq!(ok.get("66code-official").unwrap(), "sk-66code-secret-1234567890");
+        assert!(decrypt_secrets(&blob, "wrong-pass").is_err());
+    }
+
+    #[test]
+    fn semver_comparison_handles_prerelease_and_v_prefix() {
+        assert!(is_newer_version("0.1.0", "v0.2.0"));
+        assert!(is_newer_version("0.1.0", "0.1.1"));
+        assert!(!is_newer_version("0.1.0", "v0.1.0"));
+        assert!(!is_newer_version("0.2.0", "0.1.9"));
+    }
+}

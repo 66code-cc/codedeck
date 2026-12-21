@@ -74,17 +74,22 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const [byokModal, setByokModal] = useState(false)
   const [byokName, setByokName] = useState('')
   const [byokKind, setByokKind] = useState('openai')
+  const [byokApiFormat, setByokApiFormat] = useState<'auto' | 'openai-chat' | 'anthropic' | 'openai-responses'>('auto')
   const [byokUrl, setByokUrl] = useState('')
   const [byokKey, setByokKey] = useState('')
+  const [usageDash, setUsageDash] = useState<Record<string, unknown> | null>(null)
 
   const loadAccountData = async () => {
     const [p, ch] = await Promise.all([ipc.get66codePricing(), ipc.get66codeChannelStatus()])
     setPricing(p)
     setChannels(ch)
     if (auth?.loggedIn) {
-      setKeys(await ipc.list66codeKeys())
+      const [k, u] = await Promise.all([ipc.list66codeKeys(), ipc.get66codeUsageDashboard()])
+      setKeys(k)
+      setUsageDash(u)
     } else {
       setKeys([])
+      setUsageDash(null)
     }
   }
 
@@ -224,6 +229,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       id,
       name: byokName.trim(),
       kind: byokKind,
+      apiFormat: byokApiFormat,
       baseUrl: byokUrl.trim(),
       apiKey: byokKey.trim() || undefined,
       priority: providers.length + 1,
@@ -261,6 +267,14 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                   >
                     66code 已登录
                   </span>
+                  {usageDash && typeof usageDash.today_cost === 'number' && (
+                    <span
+                      className="badge-pill font-mono num"
+                      style={{ background: 'var(--bg-3)', color: 'var(--text-secondary)' }}
+                    >
+                      今日云端消耗 ¥{Number(usageDash.today_cost).toFixed(2)}
+                    </span>
+                  )}
                 </div>
                 <div className="text-[12.5px] text-fg-secondary mt-1 flex flex-wrap items-center gap-4">
                   <span>{auth.user.email}</span>
@@ -838,6 +852,16 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                 <option value="gemini">Google Gemini</option>
                 <option value="deepseek">DeepSeek</option>
                 <option value="custom">自定义网关</option>
+              </select>
+              <select
+                value={byokApiFormat}
+                onChange={(e) => setByokApiFormat(e.target.value as 'auto' | 'openai-chat' | 'anthropic' | 'openai-responses')}
+                className="input-field"
+              >
+                <option value="auto">接口协议：自动识别（Claude Code 切 OpenAI/DeepSeek 自动跨协议翻译）</option>
+                <option value="openai-chat">强制 OpenAI Chat 协议（Anthropic 请求自动转译）</option>
+                <option value="anthropic">强制 Anthropic Messages 协议（OpenAI 请求自动转译）</option>
+                <option value="openai-responses">OpenAI Responses 协议</option>
               </select>
               <input value={byokUrl} onChange={(e) => setByokUrl(e.target.value)} placeholder="Base URL（如 https://api.openai.com）" className="input-field font-mono" />
               <input type="password" value={byokKey} onChange={(e) => setByokKey(e.target.value)} placeholder="API Key（安全存入 OS Keychain）" className="input-field font-mono" />

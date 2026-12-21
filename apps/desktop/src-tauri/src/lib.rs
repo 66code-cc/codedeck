@@ -1,8 +1,10 @@
 pub mod account_vault;
 pub mod agent_registry;
 pub mod asset_manager;
+pub mod backup_updater;
 pub mod db;
 pub mod local_proxy;
+pub mod protocol_bridge;
 pub mod security;
 pub mod session_vault;
 pub mod workspace_pty;
@@ -11,10 +13,12 @@ use account_vault::{AccountVault, AuthStateView};
 use agent_registry::{
     AgentAdapterManifest, ApplyConfigResult, DetectedAgentStatus, EnvDoctorReport, ProbeResult,
 };
-use asset_manager::{InstallAssetOutcome, InstallAssetRequest};
+use asset_manager::{InstallAssetOutcome, InstallAssetRequest, McpTestResult};
+use backup_updater::{AppUpdateInfo, ConfigBundleResult, ImportBundleSummary};
 use db::{
     AgentProfileRow, ArchivedMessageRow, ArchivedSessionRow, ConfigSnapshotRow, Database,
-    InstalledAssetRow, ProviderRow, ProxyLogRow, RoutingRuleRow, WorkspaceProjectRow,
+    InstalledAssetRow, McpServerRow, ProviderRow, ProxyAnalytics, ProxyLogRow, RoutingRuleRow,
+    WorkspaceProjectRow,
 };
 use local_proxy::{LocalProxyState, ProxyBudgetConfig, ProxyStatusView};
 use security::SecurityScanReport;
@@ -345,21 +349,29 @@ fn list_providers(state: State<'_, AppState>) -> Result<Vec<ProviderRow>, String
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn save_provider(
     state: State<'_, AppState>,
     id: String,
     name: String,
     kind: String,
+    api_format: Option<String>,
     base_url: String,
     api_key: Option<String>,
     priority: i32,
 ) -> Result<ProviderRow, String> {
     let is_builtin = id == "66code-official";
-    state.vault.save_byok_provider(
+    let fmt = api_format.unwrap_or_else(|| match kind.as_str() {
+        "anthropic" => "anthropic".into(),
+        "openai" | "deepseek" => "openai-chat".into(),
+        _ => "auto".into(),
+    });
+    state.vault.save_byok_provider_with_format(
         &state.db,
         id,
         name,
         kind,
+        fmt,
         base_url,
         api_key,
         priority,
@@ -408,6 +420,11 @@ async fn install_agent_official(
     use_china_mirror: bool,
 ) -> Result<String, String> {
     agent_registry::install_agent_official(app, &agent_id, use_china_mirror).await
+}
+
+#[tauri::command]
+async fn install_prerequisite_cmd(app: tauri::AppHandle, runtime: String) -> Result<String, String> {
+    agent_registry::install_prerequisite(app, &runtime).await
 }
 
 #[tauri::command]
@@ -543,6 +560,11 @@ fn list_proxy_logs(state: State<'_, AppState>, limit: i64) -> Result<Vec<ProxyLo
     state.db.list_recent_proxy_logs(limit.clamp(1, 200))
 }
 
+#[tauri::command]
+fn get_proxy_analytics(state: State<'_, AppState>, days: Option<i64>) -> Result<ProxyAnalytics, String> {
+    state.db.get_proxy_analytics(days.unwrap_or(14))
+}
+
 // ==================== Workspace PTY + Worktree + Diff Commands ====================
 
 #[tauri::command]
@@ -590,6 +612,15 @@ fn remove_worktree_cmd(
 #[tauri::command]
 fn get_worktree_diff_cmd(worktree_path: String) -> Result<Vec<GitDiffFile>, String> {
     workspace_pty::get_worktree_diff(&worktree_path)
+}
+
+#[tauri::command]
+fn git_commit_worktree_cmd(
+    worktree_path: String,
+    message: String,
+    stage_all: bool,
+) -> Result<String, String> {
+    workspace_pty::git_stage_and_commit(&worktree_path, &message, stage_all)
 }
 
 #[tauri::command]
@@ -723,6 +754,100 @@ fn build_handoff_package(
     session_vault::build_handoff_package(&state.db, &session_uuid)
 }
 
+#[tauri::command]
+fn get_session_resume_cmd(
+    state: State<'_, AppState>,
+    session_uuid: String,
+) -> Result<Value, String> {
+    let (agent_id, project_path, command) =
+        session_vault::build_resume_command(&state.db, &session_uuid)?;
+    Ok(json!({
+        "agentId": agent_id,
+        "projectPath": project_path,
+        "command": command
+    }))
+}
+
+// ==================== Visual MCP Multi-Format Commands ====================
+
+#[tauri::command]
+fn list_mcp_servers_cmd(state: State<'_, AppState>) -> Result<Vec<McpServerRow>, String> {
+    state.db.list_mcp_servers()
+}
+
+#[tauri::command]
+fn save_mcp_server_cmd(
+    state: State<'_, AppState>,
+    server: McpServerRow,
+) -> Result<Vec<String>, String> {
+    asset_manager::save_and_sync_mcp_server(&state.db, server)
+}
+
+#[tauri::command]
+fn toggle_mcp_server_cmd(
+    state: State<'_, AppState>,
+    slug: String,
+    enabled: bool,
+) -> Result<Vec<String>, String> {
+    asset_manager::toggle_mcp_server(&state.db, &slug, enabled)
+}
+
+#[tauri::command]
+fn delete_mcp_server_cmd(state: State<'_, AppState>, slug: String) -> Result<(), String> {
+    asset_manager::delete_mcp_server_and_unsync(&state.db, &slug)
+}
+
+#[tauri::command]
+async fn test_mcp_server_cmd(server: McpServerRow) -> McpTestResult {
+    asset_manager::test_mcp_server(&server).await
+}
+
+// ==================== Bundle Migration & Auto-Updater Commands ====================
+
+#[tauri::command]
+fn export_config_bundle_cmd(
+    state: State<'_, AppState>,
+    include_secrets: bool,
+    passphrase: Option<String>,
+) -> Result<ConfigBundleResult, String> {
+    backup_updater::export_config_bundle(
+        &state.db,
+        &state.vault,
+        include_secrets,
+        passphrase.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn import_config_bundle_cmd(
+    state: State<'_, AppState>,
+    bundle_json: String,
+    passphrase: Option<String>,
+) -> Result<ImportBundleSummary, String> {
+    backup_updater::import_config_bundle(
+        &state.db,
+        &state.vault,
+        &bundle_json,
+        passphrase.as_deref(),
+    )
+}
+
+#[tauri::command]
+async fn check_app_update_cmd(state: State<'_, AppState>) -> Result<AppUpdateInfo, String> {
+    backup_updater::check_app_update(&state.vault.http).await
+}
+
+#[tauri::command]
+async fn download_install_update_cmd(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    asset_url: String,
+    asset_name: String,
+) -> Result<String, String> {
+    backup_updater::download_and_install_update(&app, &state.vault.http, &asset_url, &asset_name)
+        .await
+}
+
 // ==================== Asset Manager & Security Gate Commands ====================
 
 #[tauri::command]
@@ -787,6 +912,7 @@ pub fn run() {
 
     let proxy_for_boot = Arc::clone(&proxy);
     let proxy_for_exit = Arc::clone(&proxy);
+    let db_for_archiver = Arc::clone(&db);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -803,6 +929,19 @@ pub fn run() {
             // Start dual-track 127.0.0.1 local proxy on background Tokio runtime
             tauri::async_runtime::spawn(async move {
                 let _ = local_proxy::start_local_proxy(proxy_for_boot).await;
+            });
+
+            // Background incremental session archiver (every 5 min) so 30-day Claude Code pruning never loses history
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+                loop {
+                    let db_bg = Arc::clone(&db_for_archiver);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = session_vault::scan_and_archive_local_sessions(&db_bg);
+                    })
+                    .await;
+                    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                }
             });
 
             // System Tray setup for lightweight always-on control tower
@@ -872,6 +1011,7 @@ pub fn run() {
             detect_agents,
             get_env_doctor,
             install_agent_official,
+            install_prerequisite_cmd,
             apply_agent_config_cmd,
             list_config_snapshots,
             restore_config_snapshot_cmd,
@@ -886,6 +1026,7 @@ pub fn run() {
             update_proxy_budget,
             resume_proxy_budget,
             list_proxy_logs,
+            get_proxy_analytics,
             list_workspaces,
             add_workspace,
             remove_workspace,
@@ -893,6 +1034,7 @@ pub fn run() {
             create_worktree_cmd,
             remove_worktree_cmd,
             get_worktree_diff_cmd,
+            git_commit_worktree_cmd,
             open_external_tool_cmd,
             list_pty_sessions,
             spawn_pty_session,
@@ -904,11 +1046,21 @@ pub fn run() {
             get_archived_session_messages,
             export_archived_session,
             build_handoff_package,
+            get_session_resume_cmd,
             scan_asset_security,
             list_installed_assets,
             install_asset_cmd,
             delete_installed_asset_cmd,
             fetch_github_asset_cmd,
+            list_mcp_servers_cmd,
+            save_mcp_server_cmd,
+            toggle_mcp_server_cmd,
+            delete_mcp_server_cmd,
+            test_mcp_server_cmd,
+            export_config_bundle_cmd,
+            import_config_bundle_cmd,
+            check_app_update_cmd,
+            download_install_update_cmd,
             get_app_setting,
             set_app_setting,
             get_plaza_auth_token

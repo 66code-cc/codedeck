@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react'
-import { Search, Terminal, Bot, Route, Store, Archive, Wallet, Sun, Moon } from 'lucide-react'
+import { Search, Sparkles, Terminal, Bot, Route, Store, Archive, Wallet, Sun, Moon } from 'lucide-react'
 import type { NavTab } from './Sidebar'
 
 interface CommandPaletteProps {
@@ -21,10 +21,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const items = useMemo(
     () => [
-      { id: 'ws', label: '打开多终端 Worktree 工作台', icon: Terminal, action: () => onNavigate('workspace') },
-      { id: 'ag', label: '打开 Agent 中心（一键下载官方版 / 写配置）', icon: Bot, action: () => onNavigate('agents') },
-      { id: 'rt', label: '打开本地代理与省钱路由（127.0.0.1）', icon: Route, action: () => onNavigate('router') },
-      { id: 'pl', label: '打开动态技能广场与本地资产同步', icon: Store, action: () => onNavigate('plaza') },
+      { id: 'qs', label: '打开新手 3 步快速开始向导', icon: Sparkles, action: () => onNavigate('quickstart') },
+      { id: 'ws', label: '打开多终端 Worktree 工作台（支持双栏分屏与 Diff 批注）', icon: Terminal, action: () => onNavigate('workspace') },
+      { id: 'ag', label: '打开工具与下载中心（官方一键安装 / 防踩坑配置）', icon: Bot, action: () => onNavigate('agents') },
+      { id: 'rt', label: '打开本地路由、跨协议桥接、真实 Token 账单与整包迁移', icon: Route, action: () => onNavigate('router') },
+      { id: 'pl', label: '打开动态广场与可视化 MCP 管理（JSON + Codex TOML）', icon: Store, action: () => onNavigate('plaza') },
       { id: 'ss', label: '检索跨 Agent 本地对话档案（SQLite FTS5）', icon: Archive, action: () => onNavigate('sessions') },
       { id: 'ac', label: '66code 账户、余额充值、Key 管理与 8 题降智自测', icon: Wallet, action: () => onNavigate('account') },
       {

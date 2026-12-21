@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
+use tauri_plugin_notification::NotificationExt;
 use uuid::Uuid;
 
 #[cfg(target_os = "windows")]
@@ -188,9 +189,13 @@ impl WorkspacePtyManager {
 
         if let Some(ref home_dir) = isolated_home {
             if !home_dir.trim().is_empty() {
-                let _ = std::fs::create_dir_all(home_dir);
-                cmd.env("XDG_CONFIG_HOME", home_dir);
-                cmd.env("CODEDECK_PROFILE_HOME", home_dir);
+                let expanded = crate::agent_registry::expand_path(home_dir);
+                let _ = std::fs::create_dir_all(&expanded);
+                let exp_str = expanded.to_string_lossy().to_string();
+                cmd.env("XDG_CONFIG_HOME", &exp_str);
+                cmd.env("CLAUDE_CONFIG_DIR", expanded.join(".claude").to_string_lossy().to_string());
+                cmd.env("CODEX_HOME", expanded.join(".codex").to_string_lossy().to_string());
+                cmd.env("CODEDECK_PROFILE_HOME", &exp_str);
             }
         }
 
@@ -240,6 +245,7 @@ impl WorkspacePtyManager {
         }
 
         let sid_clone = session_id.clone();
+        let title_for_notify = info.title.clone();
         let app_clone = app.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
@@ -254,7 +260,7 @@ impl WorkspacePtyManager {
                             json!({ "sessionId": sid_clone, "data": chunk }),
                         );
 
-                        // Detect interactive approval prompts to alert the user
+                        // Detect interactive approval prompts and trigger native OS notification + UI badge
                         let low = chunk.to_ascii_lowercase();
                         let now = Utc::now().timestamp();
                         if now - last_notify_ts > 15
@@ -268,6 +274,12 @@ impl WorkspacePtyManager {
                                 "pty:status",
                                 json!({ "sessionId": sid_clone, "status": "needs-approval" }),
                             );
+                            let _ = app_clone
+                                .notification()
+                                .builder()
+                                .title("CodeDeck · Agent 等待确认")
+                                .body(format!("「{title_for_notify}」正在等待你批准命令执行"))
+                                .show();
                         }
                     }
                     Err(_) => break,
@@ -444,10 +456,34 @@ pub fn create_worktree(
         run_git(repo_path, &["worktree", "add", &wt_str, &clean_branch])?;
     }
 
+    // Orca-style worktree setup hook: auto-copy gitignored local .env files from main repo root
+    for env_file in [".env", ".env.local", ".env.development.local"] {
+        let src = repo_p.join(env_file);
+        let dst = wt_root.join(env_file);
+        if src.is_file() && !dst.exists() {
+            let _ = std::fs::copy(&src, &dst);
+        }
+    }
+
     let list = list_worktrees(repo_path)?;
     list.into_iter()
         .find(|w| Path::new(&w.path) == wt_root || w.branch == clean_branch)
         .ok_or_else(|| "Worktree 创建后未在列表中找到".into())
+}
+
+pub fn git_stage_and_commit(
+    worktree_path: &str,
+    message: &str,
+    stage_all: bool,
+) -> Result<String, String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("提交说明不能为空".into());
+    }
+    if stage_all {
+        run_git(worktree_path, &["add", "-A"])?;
+    }
+    run_git(worktree_path, &["commit", "-m", trimmed])
 }
 
 pub fn remove_worktree(repo_path: &str, worktree_path: &str, force: bool) -> Result<(), String> {

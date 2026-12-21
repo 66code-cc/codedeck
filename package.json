@@ -1,6 +1,6 @@
 {
   "name": "codedeck-monorepo",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "CodeDeck by 66code — Open-source lightweight Tauri 2 AI Coding Agent Control Tower, Multi-Worktree Terminal, Smart Local Router, Unified Asset Plaza & Local Session Vault",
   "license": "MIT",

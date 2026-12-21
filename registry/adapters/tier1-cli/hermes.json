@@ -10,10 +10,13 @@
   "binary": "hermes",
   "versionArgs": ["--version"],
   "install": {
-    "kind": "github-release",
+    "kind": "script-sh",
     "repo": "NousResearch/hermes-agent",
+    "windowsCommand": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"iex (irm https://hermes-agent.nousresearch.com/install.ps1)\"",
+    "macosCommand": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+    "linuxCommand": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
     "url": "https://github.com/NousResearch/hermes-agent",
-    "requires": ["python"]
+    "requires": []
   },
   "config": {
     "format": "env-only",

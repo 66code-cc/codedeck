@@ -1,5 +1,6 @@
 import React from 'react'
 import {
+  Sparkles,
   Terminal,
   Bot,
   Route,
@@ -17,9 +18,9 @@ import {
 import { BrandMark } from './BrandMark'
 import { t, type Locale } from '@/lib/i18n'
 import type { AuthState } from '@/lib/ipc'
-import type { ProxyStatus } from '@codedeck/shared/types'
+import type { AppUpdateInfo, ProxyStatus } from '@codedeck/shared/types'
 
-export type NavTab = 'workspace' | 'agents' | 'router' | 'plaza' | 'sessions' | 'account'
+export type NavTab = 'quickstart' | 'workspace' | 'agents' | 'router' | 'plaza' | 'sessions' | 'account'
 
 interface SidebarProps {
   activeTab: NavTab
@@ -32,12 +33,14 @@ interface SidebarProps {
   onToggleLocale: () => void
   auth: AuthState | null
   proxy: ProxyStatus | null
+  updateInfo?: AppUpdateInfo | null
   onOpenCommand: () => void
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; icon: React.FC<{ size?: number }>; labelKey: Parameters<typeof t>[1] }> = [
-  { id: 'workspace', icon: Terminal, labelKey: 'navWorkspace' },
+  { id: 'quickstart', icon: Sparkles, labelKey: 'navQuickStart' },
   { id: 'agents', icon: Bot, labelKey: 'navAgents' },
+  { id: 'workspace', icon: Terminal, labelKey: 'navWorkspace' },
   { id: 'router', icon: Route, labelKey: 'navRouter' },
   { id: 'plaza', icon: Store, labelKey: 'navPlaza' },
   { id: 'sessions', icon: Archive, labelKey: 'navSessions' },
@@ -55,6 +58,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleLocale,
   auth,
   proxy,
+  updateInfo,
   onOpenCommand,
 }) => {
   return (
@@ -76,7 +80,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <BrandMark size={26} />
           {!collapsed && (
             <div className="flex flex-col leading-tight truncate">
-              <span className="text-[14px] font-semibold tracking-tight text-fg">CodeDeck</span>
+              <span className="text-[14px] font-semibold tracking-tight text-fg flex items-center gap-1.5">
+                CodeDeck
+                <span className="font-mono text-[10.5px] font-normal text-fg-tertiary">v0.1.0</span>
+              </span>
               <span className="text-[11px] text-fg-tertiary">by 66code</span>
             </div>
           )}
@@ -134,6 +141,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <Icon size={16} />
               {!collapsed && <span className="truncate">{t(locale, item.labelKey)}</span>}
+              {!collapsed && item.id === 'quickstart' && updateInfo?.hasUpdate && (
+                <span
+                  className="ml-auto text-[10.5px] font-mono px-1.5 py-0.5 rounded-full"
+                  style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
+                >
+                  NEW
+                </span>
+              )}
               {!collapsed && item.id === 'router' && proxy?.running && (
                 <span
                   className="ml-auto w-1.5 h-1.5 rounded-full"

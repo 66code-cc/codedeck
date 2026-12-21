@@ -45,6 +45,8 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   const [showCustomImport, setShowCustomImport] = useState(false)
   const [customJson, setCustomJson] = useState('')
   const [installLogs, setInstallLogs] = useState<{ agentId: string; lines: string[]; done: boolean } | null>(null)
+  const [dlProgress, setDlProgress] = useState<Record<string, { percent: number; downloaded: number; total: number }>>({})
+  const [installingRt, setInstallingRt] = useState<string | null>(null)
   const [probeMap, setProbeMap] = useState<Record<string, ProbeResult>>({})
 
   useEffect(() => {
@@ -55,6 +57,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
 
   useEffect(() => {
     let unlisten: (() => void) | null = null
+    let unlistenProg: (() => void) | null = null
     void ipc
       .listenEvent<{ agentId: string; line: string; done?: boolean }>('agent:install-log', (ev) => {
         setInstallLogs((prev) => ({
@@ -66,8 +69,22 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
       .then((fn) => {
         unlisten = fn
       })
+    void ipc
+      .listenEvent<{ agentId: string; percent: number; downloaded: number; total: number }>(
+        'agent:install-progress',
+        (ev) => {
+          setDlProgress((prev) => ({
+            ...prev,
+            [ev.agentId]: { percent: ev.percent, downloaded: ev.downloaded, total: ev.total },
+          }))
+        },
+      )
+      .then((fn) => {
+        unlistenProg = fn
+      })
     return () => {
       if (unlisten) unlisten()
+      if (unlistenProg) unlistenProg()
     }
   }, [])
 
@@ -121,6 +138,8 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
         await ipc.openExternal(url)
         onToast(`已打开 ${status.adapter.name} 官方下载页面`, 'info')
         setInstallLogs(null)
+      } else if (res.startsWith('DOWNLOADED:')) {
+        onToast(`${status.adapter.name} 官方安装包已下载并自动拉起安装向导`, 'success')
       } else {
         onToast(`${status.adapter.name} 官方版安装完成`, 'success')
         await onRefreshAgents()
@@ -231,19 +250,46 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
               本机环境体检
             </span>
             {[
-              { label: 'Node', val: doctor?.nodeVersion },
-              { label: 'Git', val: doctor?.gitVersion?.replace('git version ', '') },
-              { label: 'Python', val: doctor?.pythonVersion?.replace('Python ', '') },
+              { id: 'node' as const, label: 'Node', val: doctor?.nodeVersion },
+              { id: 'git' as const, label: 'Git', val: doctor?.gitVersion?.replace('git version ', '') },
+              { id: 'python' as const, label: 'Python', val: doctor?.pythonVersion?.replace('Python ', '') },
             ].map((item) => (
               <span
                 key={item.label}
-                className="badge-pill font-mono num"
+                className="badge-pill font-mono num gap-1.5"
                 style={{
                   background: item.val ? 'var(--success-soft)' : 'var(--warning-soft)',
                   color: item.val ? 'var(--success-text)' : 'var(--warning-text)',
                 }}
               >
-                {item.label}: {item.val || '未检测'}
+                <span>
+                  {item.label}: {item.val || '未装'}
+                </span>
+                {!item.val && (
+                  <button
+                    onClick={async () => {
+                      setInstallingRt(item.id)
+                      try {
+                        const r = await ipc.installPrerequisite(item.id)
+                        if (r.startsWith('OPEN_URL:')) {
+                          await ipc.openExternal(r.replace('OPEN_URL:', ''))
+                          onToast(`已打开 ${item.label} 官方安装页`, 'info')
+                        } else {
+                          onToast(`${item.label} 安装完成`, 'success')
+                          setDoctor(await ipc.getEnvDoctor())
+                        }
+                      } catch (err) {
+                        onToast(String(err), 'error')
+                      } finally {
+                        setInstallingRt(null)
+                      }
+                    }}
+                    disabled={installingRt === item.id}
+                    className="underline font-sans font-semibold cursor-pointer bg-transparent border-0 p-0 text-inherit"
+                  >
+                    {installingRt === item.id ? '装中...' : '一键安装'}
+                  </button>
+                )}
               </span>
             ))}
           </div>
@@ -271,17 +317,34 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
           </div>
         </div>
 
-        {/* Live Install Stream Console */}
+        {/* Live Install Stream Console + Direct Binary Download Progress Bar */}
         {installLogs && (
           <div className="surface-card overflow-hidden">
             <div className="px-4 py-2.5 flex items-center justify-between bg-surface-3">
               <span className="text-[12px] font-medium text-fg">
-                正在安装官方版：{installLogs.agentId}
+                正在下载 / 安装官方版：{installLogs.agentId}
+                {dlProgress[installLogs.agentId] && (
+                  <span className="ml-2 font-mono num" style={{ color: 'var(--brand)' }}>
+                    {dlProgress[installLogs.agentId].percent}% (
+                    {(dlProgress[installLogs.agentId].downloaded / 1048576).toFixed(1)} MB)
+                  </span>
+                )}
               </span>
               <button onClick={() => setInstallLogs(null)} className="btn-ghost !h-6 !px-2 text-[11px]">
                 关闭日志
               </button>
             </div>
+            {dlProgress[installLogs.agentId] && (
+              <div className="h-1 w-full" style={{ background: 'var(--bg-2)' }}>
+                <div
+                  className="h-full transition-all"
+                  style={{
+                    width: `${dlProgress[installLogs.agentId].percent}%`,
+                    background: 'var(--brand)',
+                  }}
+                />
+              </div>
+            )}
             <pre
               className="p-3.5 m-0 max-h-44 overflow-y-auto font-mono text-[12px] leading-5"
               style={{ background: 'var(--code-bg)', color: 'var(--code-text)' }}

@@ -10,10 +10,13 @@
   "binary": "kimi",
   "versionArgs": ["--version"],
   "install": {
-    "kind": "github-release",
+    "kind": "script-sh",
     "repo": "MoonshotAI/kimi-code",
     "command": "npm install -g @moonshot-ai/kimi-code",
     "mirrorCommand": "npm install -g @moonshot-ai/kimi-code --registry=https://registry.npmmirror.com",
+    "windowsCommand": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm https://code.kimi.com/kimi-code/install.ps1 | iex\"",
+    "macosCommand": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+    "linuxCommand": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
     "url": "https://github.com/MoonshotAI/kimi-code/releases",
     "requires": ["git"]
   },

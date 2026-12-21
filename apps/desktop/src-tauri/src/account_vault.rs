@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-pub const CODEDECK_UA: &str = "CodeDeck/1.0.0 (Desktop; MIT; +https://github.com/66code-cc/codedeck)";
+pub const CODEDECK_UA: &str = "CodeDeck/0.1.0 (Desktop; MIT; +https://github.com/66code-cc/codedeck)";
 pub const DEFAULT_66CODE_API: &str = "https://api.66code.cc";
 pub const DEFAULT_66CODE_WEB: &str = "https://www.66code.cc";
 const KEYRING_SERVICE: &str = "cc.66code.codedeck";
@@ -360,6 +360,38 @@ impl AccountVault {
         priority: i32,
         is_builtin_66code: bool,
     ) -> Result<ProviderRow, String> {
+        let default_fmt = match kind.as_str() {
+            "anthropic" => "anthropic",
+            "openai" | "deepseek" => "openai-chat",
+            _ => "auto",
+        }
+        .to_string();
+        self.save_byok_provider_with_format(
+            db,
+            id,
+            name,
+            kind,
+            default_fmt,
+            base_url,
+            api_key,
+            priority,
+            is_builtin_66code,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_byok_provider_with_format(
+        &self,
+        db: &Database,
+        id: String,
+        name: String,
+        kind: String,
+        api_format: String,
+        base_url: String,
+        api_key: Option<String>,
+        priority: i32,
+        is_builtin_66code: bool,
+    ) -> Result<ProviderRow, String> {
         let keychain_ref = format!("provider:{id}");
         let masked = if let Some(raw) = api_key {
             let trimmed = raw.trim();
@@ -385,6 +417,11 @@ impl AccountVault {
             id,
             name,
             kind,
+            api_format: if api_format.trim().is_empty() {
+                "auto".into()
+            } else {
+                api_format
+            },
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key_masked: masked,
             keychain_ref,

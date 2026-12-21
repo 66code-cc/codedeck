@@ -6,6 +6,12 @@ export interface AgentInstallMethod {
   kind: 'npm' | 'pip' | 'uv' | 'script-sh' | 'script-ps1' | 'github-release' | 'official-url'
   command?: string
   mirrorCommand?: string
+  windowsCommand?: string
+  macosCommand?: string
+  linuxCommand?: string
+  directDownloadWindows?: string
+  directDownloadMacos?: string
+  directDownloadLinux?: string
   packageName?: string
   repo?: string
   url?: string
@@ -88,10 +94,13 @@ export interface DetectedAgentStatus {
   doctorIssues: string[]
 }
 
+export type ProviderApiFormat = 'auto' | 'openai-chat' | 'anthropic' | 'openai-responses'
+
 export interface ProviderConfig {
   id: string
   name: string
   kind: '66code' | 'anthropic' | 'openai' | 'gemini' | 'deepseek' | 'custom'
+  apiFormat?: ProviderApiFormat
   baseUrl: string
   apiKeyMasked: string
   keychainRef: string
@@ -196,9 +205,88 @@ export interface ProxyRequestLog {
   durationMs: number
   inputTokens: number
   outputTokens: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  translatedProtocol?: string | null
   estimatedCostYuan: number
   routeReason: string
   errorHint?: string
+}
+
+export interface ProxyAnalytics {
+  totalRequests: number
+  totalInputTokens: number
+  totalOutputTokens: number
+  totalCacheReadTokens: number
+  totalCostYuan: number
+  daily: Array<{
+    day: string
+    requests: number
+    inputTokens: number
+    outputTokens: number
+    costYuan: number
+  }>
+  byModel: Array<{
+    model: string
+    requests: number
+    inputTokens: number
+    outputTokens: number
+    costYuan: number
+  }>
+  byAgent: Array<{
+    agentId: string
+    requests: number
+    inputTokens: number
+    outputTokens: number
+    costYuan: number
+  }>
+}
+
+export interface McpServerConfig {
+  id: string
+  slug: string
+  name: string
+  transport: 'stdio' | 'http' | 'sse'
+  command: string | null
+  args: string[]
+  env: Record<string, string>
+  url: string | null
+  headers: Record<string, string>
+  enabled: boolean
+  syncedAgents: string[]
+  updatedAt: number
+}
+
+export interface McpTestResult {
+  ok: boolean
+  latencyMs: number
+  transport: string
+  tools: string[]
+  message: string
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string
+  latestVersion: string
+  hasUpdate: boolean
+  isPrerelease: boolean
+  releaseUrl: string
+  notes: string
+  assetName: string | null
+  assetUrl: string | null
+  assetSizeBytes: number
+  publishedAt: string | null
+}
+
+export interface ConfigBundleResult {
+  exportedAt: string
+  encryptedSecrets: boolean
+  providersCount: number
+  routingRulesCount: number
+  mcpServersCount: number
+  assetsCount: number
+  workspacesCount: number
+  bundleJson: string
 }
 
 export interface ProxyStatus {

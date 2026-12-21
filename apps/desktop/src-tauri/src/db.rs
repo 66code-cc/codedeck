@@ -31,12 +31,18 @@ impl SyncProvider for LocalOnlySyncStub {
     }
 }
 
+fn default_api_format() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderRow {
     pub id: String,
     pub name: String,
     pub kind: String,
+    #[serde(default = "default_api_format")]
+    pub api_format: String,
     pub base_url: String,
     pub api_key_masked: String,
     pub keychain_ref: String,
@@ -100,9 +106,75 @@ pub struct ProxyLogRow {
     pub duration_ms: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    #[serde(default)]
+    pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub cache_write_tokens: i64,
+    #[serde(default)]
+    pub translated_protocol: Option<String>,
     pub estimated_cost_yuan: f64,
     pub route_reason: String,
     pub error_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyAnalyticsDaily {
+    pub day: String,
+    pub requests: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cost_yuan: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyAnalyticsModel {
+    pub model: String,
+    pub requests: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cost_yuan: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyAnalyticsAgent {
+    pub agent_id: String,
+    pub requests: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cost_yuan: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyAnalytics {
+    pub total_requests: i64,
+    pub total_input_tokens: i64,
+    pub total_output_tokens: i64,
+    pub total_cache_read_tokens: i64,
+    pub total_cost_yuan: f64,
+    pub daily: Vec<ProxyAnalyticsDaily>,
+    pub by_model: Vec<ProxyAnalyticsModel>,
+    pub by_agent: Vec<ProxyAnalyticsAgent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerRow {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub transport: String,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: std::collections::HashMap<String, String>,
+    pub url: Option<String>,
+    pub headers: std::collections::HashMap<String, String>,
+    pub enabled: bool,
+    pub synced_agents: Vec<String>,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,7 +396,7 @@ impl Database {
                 slug TEXT UNIQUE NOT NULL,
                 name TEXT NOT NULL,
                 description TEXT NOT NULL DEFAULT '',
-                version TEXT NOT NULL DEFAULT '1.0.0',
+                version TEXT NOT NULL DEFAULT '0.1.0',
                 source_type TEXT NOT NULL,
                 source_url TEXT,
                 local_path TEXT NOT NULL,
@@ -336,9 +408,30 @@ impl Database {
                 deleted_at INTEGER,
                 sync_state TEXT NOT NULL DEFAULT 'pending'
             );
+
+            CREATE TABLE IF NOT EXISTS mcp_servers (
+                id TEXT PRIMARY KEY,
+                slug TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                transport TEXT NOT NULL DEFAULT 'stdio',
+                command TEXT,
+                args_json TEXT NOT NULL DEFAULT '[]',
+                env_json TEXT NOT NULL DEFAULT '{}',
+                url TEXT,
+                headers_json TEXT NOT NULL DEFAULT '{}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                synced_agents_json TEXT NOT NULL DEFAULT '[]',
+                updated_at INTEGER NOT NULL
+            );
             ",
         )
         .map_err(|e| format!("init schema: {e}"))?;
+
+        // Idempotent forward-compatible column migrations for existing vault.db files
+        let _ = conn.execute("ALTER TABLE providers ADD COLUMN api_format TEXT NOT NULL DEFAULT 'auto'", []);
+        let _ = conn.execute("ALTER TABLE proxy_usage_logs ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE proxy_usage_logs ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE proxy_usage_logs ADD COLUMN translated_protocol TEXT", []);
 
         let now = Utc::now().timestamp();
         let existing_device: Option<String> = conn
@@ -464,7 +557,7 @@ impl Database {
     pub fn list_providers(&self) -> Result<Vec<ProviderRow>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let mut stmt = conn
-            .prepare("SELECT id, name, kind, base_url, api_key_masked, keychain_ref, enabled, priority, is_builtin_66code, updated_at FROM providers ORDER BY priority ASC, updated_at DESC")
+            .prepare("SELECT id, name, kind, api_format, base_url, api_key_masked, keychain_ref, enabled, priority, is_builtin_66code, updated_at FROM providers ORDER BY priority ASC, updated_at DESC")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
@@ -472,13 +565,14 @@ impl Database {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     kind: r.get(2)?,
-                    base_url: r.get(3)?,
-                    api_key_masked: r.get(4)?,
-                    keychain_ref: r.get(5)?,
-                    enabled: r.get::<_, i32>(6)? != 0,
-                    priority: r.get(7)?,
-                    is_builtin_66code: r.get::<_, i32>(8)? != 0,
-                    updated_at: r.get(9)?,
+                    api_format: r.get::<_, Option<String>>(3)?.unwrap_or_else(|| "auto".into()),
+                    base_url: r.get(4)?,
+                    api_key_masked: r.get(5)?,
+                    keychain_ref: r.get(6)?,
+                    enabled: r.get::<_, i32>(7)? != 0,
+                    priority: r.get(8)?,
+                    is_builtin_66code: r.get::<_, i32>(9)? != 0,
+                    updated_at: r.get(10)?,
                 })
             })
             .map_err(|e| e.to_string())?
@@ -489,12 +583,18 @@ impl Database {
 
     pub fn upsert_provider(&self, row: &ProviderRow) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let api_fmt = if row.api_format.trim().is_empty() {
+            "auto"
+        } else {
+            row.api_format.as_str()
+        };
         conn.execute(
-            "INSERT INTO providers(id, name, kind, base_url, api_key_masked, keychain_ref, enabled, priority, is_builtin_66code, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            "INSERT INTO providers(id, name, kind, api_format, base_url, api_key_masked, keychain_ref, enabled, priority, is_builtin_66code, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 kind = excluded.kind,
+                api_format = excluded.api_format,
                 base_url = excluded.base_url,
                 api_key_masked = excluded.api_key_masked,
                 enabled = excluded.enabled,
@@ -504,6 +604,7 @@ impl Database {
                 row.id,
                 row.name,
                 row.kind,
+                api_fmt,
                 row.base_url,
                 row.api_key_masked,
                 row.keychain_ref,
@@ -689,8 +790,8 @@ impl Database {
     pub fn insert_proxy_log(&self, log: &ProxyLogRow) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         conn.execute(
-            "INSERT INTO proxy_usage_logs(id, ts, session_token, agent_id, requested_model, routed_model, provider_id, status_code, ttft_ms, duration_ms, input_tokens, output_tokens, estimated_cost_yuan, route_reason, error_hint)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "INSERT INTO proxy_usage_logs(id, ts, session_token, agent_id, requested_model, routed_model, provider_id, status_code, ttft_ms, duration_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, translated_protocol, estimated_cost_yuan, route_reason, error_hint)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 log.id,
                 log.ts,
@@ -704,6 +805,9 @@ impl Database {
                 log.duration_ms,
                 log.input_tokens,
                 log.output_tokens,
+                log.cache_read_tokens,
+                log.cache_write_tokens,
+                log.translated_protocol,
                 log.estimated_cost_yuan,
                 log.route_reason,
                 log.error_hint
@@ -713,10 +817,40 @@ impl Database {
         Ok(())
     }
 
+    pub fn update_proxy_log_usage(
+        &self,
+        id: &str,
+        input_tokens: i64,
+        output_tokens: i64,
+        cache_read_tokens: i64,
+        cache_write_tokens: i64,
+        cost_yuan: f64,
+        duration_ms: i64,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        conn.execute(
+            "UPDATE proxy_usage_logs
+             SET input_tokens = ?2, output_tokens = ?3, cache_read_tokens = ?4, cache_write_tokens = ?5,
+                 estimated_cost_yuan = ?6, duration_ms = ?7
+             WHERE id = ?1",
+            params![
+                id,
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+                cost_yuan,
+                duration_ms
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn list_recent_proxy_logs(&self, limit: i64) -> Result<Vec<ProxyLogRow>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let mut stmt = conn
-            .prepare("SELECT id, ts, session_token, agent_id, requested_model, routed_model, provider_id, status_code, ttft_ms, duration_ms, input_tokens, output_tokens, estimated_cost_yuan, route_reason, error_hint FROM proxy_usage_logs ORDER BY ts DESC LIMIT ?1")
+            .prepare("SELECT id, ts, session_token, agent_id, requested_model, routed_model, provider_id, status_code, ttft_ms, duration_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, translated_protocol, estimated_cost_yuan, route_reason, error_hint FROM proxy_usage_logs ORDER BY ts DESC LIMIT ?1")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![limit], |r| {
@@ -733,15 +867,184 @@ impl Database {
                     duration_ms: r.get(9)?,
                     input_tokens: r.get(10)?,
                     output_tokens: r.get(11)?,
-                    estimated_cost_yuan: r.get(12)?,
-                    route_reason: r.get(13)?,
-                    error_hint: r.get(14)?,
+                    cache_read_tokens: r.get::<_, Option<i64>>(12)?.unwrap_or(0),
+                    cache_write_tokens: r.get::<_, Option<i64>>(13)?.unwrap_or(0),
+                    translated_protocol: r.get(14)?,
+                    estimated_cost_yuan: r.get(15)?,
+                    route_reason: r.get(16)?,
+                    error_hint: r.get(17)?,
                 })
             })
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         Ok(rows)
+    }
+
+    pub fn get_proxy_analytics(&self, days: i64) -> Result<ProxyAnalytics, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let since = Utc::now().timestamp() - days.clamp(1, 90) * 86400;
+
+        let (total_requests, total_input_tokens, total_output_tokens, total_cache_read_tokens, total_cost_yuan): (i64, i64, i64, i64, f64) =
+            conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(estimated_cost_yuan),0.0)
+                 FROM proxy_usage_logs WHERE ts >= ?1",
+                params![since],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .map_err(|e| e.to_string())?;
+
+        let mut daily_stmt = conn
+            .prepare(
+                "SELECT strftime('%Y-%m-%d', ts, 'unixepoch', 'localtime') AS d, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(estimated_cost_yuan),0.0)
+                 FROM proxy_usage_logs WHERE ts >= ?1
+                 GROUP BY d ORDER BY d ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let daily = daily_stmt
+            .query_map(params![since], |r| {
+                Ok(ProxyAnalyticsDaily {
+                    day: r.get(0)?,
+                    requests: r.get(1)?,
+                    input_tokens: r.get(2)?,
+                    output_tokens: r.get(3)?,
+                    cost_yuan: r.get(4)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut model_stmt = conn
+            .prepare(
+                "SELECT routed_model, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(estimated_cost_yuan),0.0)
+                 FROM proxy_usage_logs WHERE ts >= ?1 AND routed_model != ''
+                 GROUP BY routed_model ORDER BY SUM(estimated_cost_yuan) DESC LIMIT 12",
+            )
+            .map_err(|e| e.to_string())?;
+        let by_model = model_stmt
+            .query_map(params![since], |r| {
+                Ok(ProxyAnalyticsModel {
+                    model: r.get(0)?,
+                    requests: r.get(1)?,
+                    input_tokens: r.get(2)?,
+                    output_tokens: r.get(3)?,
+                    cost_yuan: r.get(4)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut agent_stmt = conn
+            .prepare(
+                "SELECT agent_id, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(estimated_cost_yuan),0.0)
+                 FROM proxy_usage_logs WHERE ts >= ?1
+                 GROUP BY agent_id ORDER BY COUNT(*) DESC LIMIT 12",
+            )
+            .map_err(|e| e.to_string())?;
+        let by_agent = agent_stmt
+            .query_map(params![since], |r| {
+                Ok(ProxyAnalyticsAgent {
+                    agent_id: r.get(0)?,
+                    requests: r.get(1)?,
+                    input_tokens: r.get(2)?,
+                    output_tokens: r.get(3)?,
+                    cost_yuan: r.get(4)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        Ok(ProxyAnalytics {
+            total_requests,
+            total_input_tokens,
+            total_output_tokens,
+            total_cache_read_tokens,
+            total_cost_yuan,
+            daily,
+            by_model,
+            by_agent,
+        })
+    }
+
+    pub fn list_mcp_servers(&self) -> Result<Vec<McpServerRow>, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, slug, name, transport, command, args_json, env_json, url, headers_json, enabled, synced_agents_json, updated_at FROM mcp_servers ORDER BY updated_at DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let args_s: String = r.get(5)?;
+                let env_s: String = r.get(6)?;
+                let hdr_s: String = r.get(8)?;
+                let syn_s: String = r.get(10)?;
+                Ok(McpServerRow {
+                    id: r.get(0)?,
+                    slug: r.get(1)?,
+                    name: r.get(2)?,
+                    transport: r.get(3)?,
+                    command: r.get(4)?,
+                    args: serde_json::from_str(&args_s).unwrap_or_default(),
+                    env: serde_json::from_str(&env_s).unwrap_or_default(),
+                    url: r.get(7)?,
+                    headers: serde_json::from_str(&hdr_s).unwrap_or_default(),
+                    enabled: r.get::<_, i32>(9)? != 0,
+                    synced_agents: serde_json::from_str(&syn_s).unwrap_or_default(),
+                    updated_at: r.get(11)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
+    pub fn upsert_mcp_server(&self, row: &McpServerRow) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let args_json = serde_json::to_string(&row.args).unwrap_or_else(|_| "[]".into());
+        let env_json = serde_json::to_string(&row.env).unwrap_or_else(|_| "{}".into());
+        let headers_json = serde_json::to_string(&row.headers).unwrap_or_else(|_| "{}".into());
+        let synced_json = serde_json::to_string(&row.synced_agents).unwrap_or_else(|_| "[]".into());
+        conn.execute(
+            "INSERT INTO mcp_servers(id, slug, name, transport, command, args_json, env_json, url, headers_json, enabled, synced_agents_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(slug) DO UPDATE SET
+                name = excluded.name,
+                transport = excluded.transport,
+                command = excluded.command,
+                args_json = excluded.args_json,
+                env_json = excluded.env_json,
+                url = excluded.url,
+                headers_json = excluded.headers_json,
+                enabled = excluded.enabled,
+                synced_agents_json = excluded.synced_agents_json,
+                updated_at = excluded.updated_at",
+            params![
+                row.id,
+                row.slug,
+                row.name,
+                row.transport,
+                row.command,
+                args_json,
+                env_json,
+                row.url,
+                headers_json,
+                if row.enabled { 1 } else { 0 },
+                synced_json,
+                row.updated_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_mcp_server(&self, slug: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        conn.execute("DELETE FROM mcp_servers WHERE slug = ?1", params![slug])
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn today_proxy_totals(&self) -> Result<(f64, i64), String> {

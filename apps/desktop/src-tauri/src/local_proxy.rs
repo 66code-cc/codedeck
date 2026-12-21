@@ -1,6 +1,11 @@
 use crate::account_vault::{AccountVault, CODEDECK_UA};
 use crate::agent_registry::{apply_agent_config, restore_config_snapshot, translate_http_error};
 use crate::db::{Database, ProxyLogRow, RoutingRuleRow};
+use crate::protocol_bridge::{
+    anthropic_sse_to_openai_sse_stream, anthropic_to_openai_request, anthropic_to_openai_response,
+    extract_usage_from_json, openai_sse_to_anthropic_sse_stream, openai_to_anthropic_request,
+    openai_to_anthropic_response, parse_sse_lines_for_usage, TokenUsage,
+};
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
@@ -8,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use axum::{Json, Router};
 use chrono::Utc;
-use futures_util::TryStreamExt;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -81,6 +86,8 @@ pub struct LocalProxyState {
     pub budget: Mutex<ProxyBudgetConfig>,
     pub budget_paused: Mutex<bool>,
     pub today_saved_yuan: Mutex<f64>,
+    /// Live per-1M token prices in CNY: model_lowercase -> (input_yuan_per_1m, output_yuan_per_1m)
+    pub pricing_cache: Mutex<HashMap<String, (f64, f64)>>,
     circuits: Mutex<HashMap<String, ProviderCircuit>>,
 }
 
@@ -104,8 +111,76 @@ impl LocalProxyState {
             budget: Mutex::new(saved_budget),
             budget_paused: Mutex::new(false),
             today_saved_yuan: Mutex::new(0.0),
+            pricing_cache: Mutex::new(HashMap::new()),
             circuits: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Warm up local model pricing table from live 66code public pricing API for accurate ¥ cost tracking.
+    pub async fn refresh_pricing_cache(&self) {
+        let Ok(val) = self
+            .vault
+            .api_request(&self.db, reqwest::Method::GET, "/pricing/models", None, false)
+            .await
+        else {
+            return;
+        };
+        let Some(models) = val.get("models").and_then(|v| v.as_array()) else {
+            return;
+        };
+        let mut next = HashMap::new();
+        for m in models {
+            let Some(name) = m.get("model").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let inp = m.get("input_price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let outp = m.get("output_price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if inp > 0.0 || outp > 0.0 {
+                next.insert(name.to_ascii_lowercase(), (inp, outp));
+            }
+        }
+        if !next.is_empty() {
+            if let Ok(mut guard) = self.pricing_cache.lock() {
+                *guard = next;
+            }
+        }
+    }
+
+    pub fn calculate_cost_yuan(
+        &self,
+        model: &str,
+        input_tokens: i64,
+        output_tokens: i64,
+        cache_read_tokens: i64,
+    ) -> f64 {
+        let key = model.to_ascii_lowercase();
+        let cached_price = self
+            .pricing_cache
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&key).copied());
+
+        let (in_per_m, out_per_m) = cached_price.unwrap_or_else(|| {
+            if key.contains("轻享") {
+                (0.8, 4.0)
+            } else if key.contains("opus") {
+                (7.2, 36.0)
+            } else if key.contains("sonnet") {
+                (3.6, 18.0)
+            } else if key.contains("deepseek") || key.contains("terra") || key.contains("flash") {
+                (0.3, 1.5)
+            } else if key.contains("gpt") || key.contains("codex") {
+                (2.5, 10.0)
+            } else {
+                (1.2, 4.8)
+            }
+        });
+
+        let billable_in = (input_tokens - cache_read_tokens).max(0) as f64;
+        let cached_in = cache_read_tokens.max(0) as f64;
+        (billable_in / 1_000_000.0) * in_per_m
+            + (cached_in / 1_000_000.0) * (in_per_m * 0.1)
+            + (output_tokens.max(0) as f64 / 1_000_000.0) * out_per_m
     }
 
     pub fn register_session(&self, mut binding: SessionRouteBinding) -> SessionRouteBinding {
@@ -157,7 +232,6 @@ impl LocalProxyState {
         *self.budget_paused.lock().unwrap() = false;
     }
 
-    /// Toggles global proxy takeover for core CLI agents while saving snapshots for guaranteed restore on exit.
     pub fn set_global_takeover(
         &self,
         enabled: bool,
@@ -191,7 +265,6 @@ impl LocalProxyState {
         Ok(self.status())
     }
 
-    /// Restores direct configs safely on exit or recovery so users NEVER lose CLI connectivity.
     pub fn restore_direct_on_exit(&self) {
         let mut ids = self
             .global_restore_snapshots
@@ -244,7 +317,6 @@ impl LocalProxyState {
 }
 
 pub async fn start_local_proxy(state: Arc<LocalProxyState>) -> Result<u16, String> {
-    // Recover any stale global takeover snapshots from an unclean previous exit
     state.restore_direct_on_exit();
 
     let preferred_port = *state.port.lock().unwrap();
@@ -261,6 +333,12 @@ pub async fn start_local_proxy(state: Arc<LocalProxyState>) -> Result<u16, Strin
     let router = build_proxy_router(Arc::clone(&state));
     tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
+    });
+
+    // Warm up live pricing table asynchronously
+    let state_for_pricing = Arc::clone(&state);
+    tokio::spawn(async move {
+        state_for_pricing.refresh_pricing_cache().await;
     });
 
     Ok(actual_port)
@@ -301,6 +379,30 @@ async fn handle_global_proxy(
     body: axum::body::Bytes,
 ) -> Response {
     proxy_forward(state, None, None, &rest, method, headers, body).await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BridgeMode {
+    PassThrough,
+    AnthropicToOpenAi,
+    OpenAiToAnthropic,
+}
+
+fn decide_bridge_mode(rest_path: &str, provider_kind: &str, provider_api_format: &str) -> BridgeMode {
+    let clean = rest_path.trim_start_matches('/');
+    let is_anth_in = clean == "v1/messages" || clean == "messages";
+    let is_oa_in = clean == "v1/chat/completions" || clean == "chat/completions";
+
+    if is_anth_in {
+        if provider_api_format == "openai-chat"
+            || (provider_api_format == "auto" && matches!(provider_kind, "openai" | "deepseek"))
+        {
+            return BridgeMode::AnthropicToOpenAi;
+        }
+    } else if is_oa_in && provider_api_format == "anthropic" {
+        return BridgeMode::OpenAiToAnthropic;
+    }
+    BridgeMode::PassThrough
 }
 
 async fn proxy_forward(
@@ -349,27 +451,13 @@ async fn proxy_forward(
         }
     }
 
-    // Resolve upstream provider (with health-aware failover)
-    let (provider_id, upstream_base, upstream_key) = resolve_upstream(&state, binding.as_ref());
-    if upstream_key.is_empty() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "error": {
-                    "type": "missing_api_key",
-                    "message": "CodeDeck 本地代理尚未绑定可用 API Key，请先在 66code 账户页登录选 Key 或配置 BYOK 供应商。"
-                }
-            })),
-        )
-            .into_response();
-    }
-
-    // Parse & optionally rewrite model via smart tier-saving router
+    // Parse & optionally rewrite model via smart tier-saving router BEFORE resolving upstream provider
     let mut requested_model = String::new();
     let mut routed_model = String::new();
     let mut route_reason = "direct".to_string();
     let mut est_savings_pct = 0.0f64;
-    let mut forward_body = body_bytes.to_vec();
+    let mut rule_target_provider: Option<String> = None;
+    let mut req_json_opt: Option<Value> = None;
 
     if !body_bytes.is_empty() {
         if let Ok(mut json_val) = serde_json::from_slice::<Value>(&body_bytes) {
@@ -389,42 +477,103 @@ async fn proxy_forward(
                         routed_model = rule.target_model.clone();
                         route_reason = format!("rule:{}", rule.match_intent);
                         est_savings_pct = rule.estimated_savings_pct;
+                        if !rule.target_provider_id.trim().is_empty() {
+                            rule_target_provider = Some(rule.target_provider_id.clone());
+                        }
                     }
                 }
 
                 if routed_model != requested_model {
                     json_val["model"] = Value::String(routed_model.clone());
-                    if let Ok(rewritten) = serde_json::to_vec(&json_val) {
-                        forward_body = rewritten;
-                    }
                 }
             }
+            req_json_opt = Some(json_val);
         }
     }
 
-    // Build target upstream URL (cleanly avoid /v1/v1)
-    let clean_base = upstream_base.trim_end_matches('/').trim_end_matches("/v1");
+    // Resolve upstream provider (respecting rule target provider override + circuit-breaker failover)
+    let (provider_id, provider_kind, provider_api_format, upstream_base, upstream_key) =
+        resolve_upstream(&state, binding.as_ref(), rule_target_provider.as_deref());
+    if upstream_key.is_empty() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": {
+                    "type": "missing_api_key",
+                    "message": "CodeDeck 本地代理尚未绑定可用 API Key，请先在 66code 账户页登录选 Key 或配置 BYOK 供应商。"
+                }
+            })),
+        )
+            .into_response();
+    }
+
     let clean_rest = rest_path.trim_start_matches('/');
-    let target_url = format!("{clean_base}/{clean_rest}");
+    let bridge_mode = decide_bridge_mode(clean_rest, &provider_kind, &provider_api_format);
+    let translated_label: Option<String> = match bridge_mode {
+        BridgeMode::PassThrough => None,
+        BridgeMode::AnthropicToOpenAi => Some("anthropic->openai".into()),
+        BridgeMode::OpenAiToAnthropic => Some("openai->anthropic".into()),
+    };
+
+    // Prepare upstream path & body (applying cross-protocol conversion + OpenAI stream_options.include_usage)
+    let mut is_stream_req = false;
+    let (upstream_rest, forward_body): (String, Vec<u8>) = if let Some(mut jv) = req_json_opt {
+        is_stream_req = jv.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
+        match bridge_mode {
+            BridgeMode::AnthropicToOpenAi => {
+                let converted = anthropic_to_openai_request(&jv);
+                (
+                    "v1/chat/completions".to_string(),
+                    serde_json::to_vec(&converted).unwrap_or_else(|_| body_bytes.to_vec()),
+                )
+            }
+            BridgeMode::OpenAiToAnthropic => {
+                let converted = openai_to_anthropic_request(&jv);
+                (
+                    "v1/messages".to_string(),
+                    serde_json::to_vec(&converted).unwrap_or_else(|_| body_bytes.to_vec()),
+                )
+            }
+            BridgeMode::PassThrough => {
+                // Inject include_usage for OpenAI streaming so we capture real token counts!
+                if is_stream_req
+                    && (clean_rest.contains("chat/completions"))
+                    && jv.get("stream_options").is_none()
+                {
+                    jv["stream_options"] = json!({ "include_usage": true });
+                }
+                (
+                    clean_rest.to_string(),
+                    serde_json::to_vec(&jv).unwrap_or_else(|_| body_bytes.to_vec()),
+                )
+            }
+        }
+    } else {
+        (clean_rest.to_string(), body_bytes.to_vec())
+    };
+
+    let clean_base = upstream_base.trim_end_matches('/').trim_end_matches("/v1");
+    let target_url = format!("{clean_base}/{upstream_rest}");
 
     let mut req_builder = state.vault.http.request(method.clone(), &target_url);
     req_builder = req_builder.header("User-Agent", CODEDECK_UA);
 
-    // Forward safe client headers except host / content-length / auth
     for (name, value) in &incoming_headers {
         let lower = name.as_str().to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "host" | "content-length" | "authorization" | "x-api-key" | "user-agent" | "connection"
+            "host" | "content-length" | "authorization" | "x-api-key" | "user-agent" | "connection" | "accept-encoding"
         ) {
             continue;
         }
         req_builder = req_builder.header(name, value);
     }
 
-    // Attach both Anthropic & Bearer auth headers so both protocols succeed seamlessly
     req_builder = req_builder.header("Authorization", format!("Bearer {upstream_key}"));
     req_builder = req_builder.header("x-api-key", &upstream_key);
+    if bridge_mode == BridgeMode::OpenAiToAnthropic && !incoming_headers.contains_key("anthropic-version") {
+        req_builder = req_builder.header("anthropic-version", "2023-06-01");
+    }
 
     if !forward_body.is_empty() {
         req_builder = req_builder.body(forward_body.clone());
@@ -447,6 +596,9 @@ async fn proxy_forward(
                 duration_ms: started.elapsed().as_millis() as i64,
                 input_tokens: 0,
                 output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                translated_protocol: translated_label,
                 estimated_cost_yuan: 0.0,
                 route_reason,
                 error_hint: Some(format!("上游网络错误: {e}")),
@@ -478,6 +630,9 @@ async fn proxy_forward(
             duration_ms: ttft_ms,
             input_tokens: est_tokens,
             output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            translated_protocol: None,
             estimated_cost_yuan: 0.0,
             route_reason: "local-count-tokens-fallback".into(),
             error_hint: None,
@@ -491,25 +646,8 @@ async fn proxy_forward(
         state.record_success(&provider_id);
     }
 
-    // Estimate rough token cost for real-time dashboard & circuit breaker
-    let est_in = estimate_tokens_rough(&forward_body);
-    let est_cost = estimate_request_cost_yuan(&routed_model, est_in, 200);
-    if est_savings_pct > 0.0 {
-        let saved = est_cost * (est_savings_pct / (100.0 - est_savings_pct).max(10.0));
-        if let Ok(mut s) = state.today_saved_yuan.lock() {
-            *s += saved;
-        }
-    }
-    if let Some(ref tok) = session_token {
-        if let Ok(mut map) = state.sessions.lock() {
-            if let Some(b) = map.get_mut(tok) {
-                b.session_spend_yuan += est_cost;
-            }
-        }
-    }
-
-    let is_error = status_u16 >= 400;
     let resp_headers = upstream_resp.headers().clone();
+    let is_error = status_u16 >= 400;
 
     if is_error {
         let err_text = upstream_resp.text().await.unwrap_or_default();
@@ -525,8 +663,11 @@ async fn proxy_forward(
             status_code: status_u16 as i32,
             ttft_ms,
             duration_ms: started.elapsed().as_millis() as i64,
-            input_tokens: est_in,
+            input_tokens: estimate_tokens_rough(&forward_body),
             output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            translated_protocol: translated_label,
             estimated_cost_yuan: 0.0,
             route_reason,
             error_hint: Some(hint.clone()),
@@ -544,10 +685,88 @@ async fn proxy_forward(
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
+    let content_type = resp_headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_sse = is_stream_req || content_type.contains("text/event-stream");
+    let log_id = Uuid::new_v4().to_string();
+    let fallback_in = estimate_tokens_rough(&forward_body);
+
+    // Non-streaming JSON response: parse real usage & apply cross-protocol response translation!
+    if !is_sse {
+        let raw_bytes = upstream_resp.bytes().await.unwrap_or_default();
+        let parsed = serde_json::from_slice::<Value>(&raw_bytes).ok();
+        let mut usage = parsed
+            .as_ref()
+            .map(extract_usage_from_json)
+            .unwrap_or_default();
+        if usage.input_tokens == 0 {
+            usage.input_tokens = fallback_in;
+        }
+        let real_cost = state.calculate_cost_yuan(
+            &routed_model,
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens,
+        );
+        record_savings_and_session(&state, session_token.as_deref(), real_cost, est_savings_pct);
+
+        let _ = state.db.insert_proxy_log(&ProxyLogRow {
+            id: log_id,
+            ts: Utc::now().timestamp(),
+            session_token,
+            agent_id,
+            requested_model,
+            routed_model: routed_model.clone(),
+            provider_id,
+            status_code: status_u16 as i32,
+            ttft_ms,
+            duration_ms: started.elapsed().as_millis() as i64,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            translated_protocol: translated_label.clone(),
+            estimated_cost_yuan: real_cost,
+            route_reason,
+            error_hint: None,
+        });
+
+        let out_body = match (bridge_mode, parsed) {
+            (BridgeMode::AnthropicToOpenAi, Some(v)) => {
+                serde_json::to_vec(&openai_to_anthropic_response(&v, &routed_model))
+                    .unwrap_or_else(|_| raw_bytes.to_vec())
+            }
+            (BridgeMode::OpenAiToAnthropic, Some(v)) => {
+                serde_json::to_vec(&anthropic_to_openai_response(&v, &routed_model))
+                    .unwrap_or_else(|_| raw_bytes.to_vec())
+            }
+            _ => raw_bytes.to_vec(),
+        };
+
+        let mut builder = Response::builder()
+            .status(StatusCode::from_u16(status_u16).unwrap_or(StatusCode::OK))
+            .header("content-type", "application/json; charset=utf-8");
+        if let Ok(hv) = HeaderValue::from_str(&routed_model) {
+            builder = builder.header(HeaderName::from_static("x-codedeck-routed-model"), hv);
+        }
+        if let Some(ref tl) = translated_label {
+            if let Ok(hv) = HeaderValue::from_str(tl) {
+                builder = builder.header(HeaderName::from_static("x-codedeck-protocol-bridge"), hv);
+            }
+        }
+        return builder
+            .body(Body::from(out_body))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    // Streaming SSE response: insert initial log row, then update with exact parsed SSE usage on stream end!
     let _ = state.db.insert_proxy_log(&ProxyLogRow {
-        id: Uuid::new_v4().to_string(),
+        id: log_id.clone(),
         ts: Utc::now().timestamp(),
-        session_token,
+        session_token: session_token.clone(),
         agent_id,
         requested_model,
         routed_model: routed_model.clone(),
@@ -555,61 +774,195 @@ async fn proxy_forward(
         status_code: status_u16 as i32,
         ttft_ms,
         duration_ms: ttft_ms,
-        input_tokens: est_in,
+        input_tokens: fallback_in,
         output_tokens: 0,
-        estimated_cost_yuan: est_cost,
-        route_reason: route_reason.clone(),
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        translated_protocol: translated_label.clone(),
+        estimated_cost_yuan: 0.0,
+        route_reason,
         error_hint: None,
     });
 
-    // Zero-buffer streaming passthrough for SSE / chunked responses
-    let stream = upstream_resp
-        .bytes_stream()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e));
-    let mut builder = Response::builder()
-        .status(StatusCode::from_u16(status_u16).unwrap_or(StatusCode::OK));
-    for (k, v) in &resp_headers {
-        let lower = k.as_str().to_ascii_lowercase();
-        if matches!(lower.as_str(), "transfer-encoding" | "connection" | "content-length") {
-            continue;
+    let usage_acc = Arc::new(Mutex::new(TokenUsage::default()));
+    let st_for_cb = Arc::clone(&state);
+    let log_id_cb = log_id.clone();
+    let model_cb = routed_model.clone();
+    let sess_cb = session_token.clone();
+
+    let finalize_usage = move |mut u: TokenUsage| {
+        if u.input_tokens == 0 {
+            u.input_tokens = fallback_in;
         }
-        builder = builder.header(k, v);
-    }
+        let real_cost = st_for_cb.calculate_cost_yuan(
+            &model_cb,
+            u.input_tokens,
+            u.output_tokens,
+            u.cache_read_tokens,
+        );
+        record_savings_and_session(&st_for_cb, sess_cb.as_deref(), real_cost, est_savings_pct);
+        let _ = st_for_cb.db.update_proxy_log_usage(
+            &log_id_cb,
+            u.input_tokens,
+            u.output_tokens,
+            u.cache_read_tokens,
+            u.cache_write_tokens,
+            real_cost,
+            started.elapsed().as_millis() as i64,
+        );
+    };
+
+    let body = match bridge_mode {
+        BridgeMode::AnthropicToOpenAi => Body::from_stream(openai_sse_to_anthropic_sse_stream(
+            upstream_resp.bytes_stream(),
+            routed_model.clone(),
+            Arc::clone(&usage_acc),
+            finalize_usage,
+        )),
+        BridgeMode::OpenAiToAnthropic => Body::from_stream(anthropic_sse_to_openai_sse_stream(
+            upstream_resp.bytes_stream(),
+            routed_model.clone(),
+            Arc::clone(&usage_acc),
+            finalize_usage,
+        )),
+        BridgeMode::PassThrough => {
+            // Zero-buffer SSE pass-through tap for real token usage extraction
+            let usage_tap = Arc::clone(&usage_acc);
+            let done_cell = Arc::new(Mutex::new(Some(finalize_usage)));
+            let mut raw_stream = upstream_resp.bytes_stream();
+            let tapped = async_stream::stream! {
+                let mut line_buf = String::new();
+                while let Some(item) = raw_stream.next().await {
+                    match item {
+                        Ok(chunk) => {
+                            let s = String::from_utf8_lossy(&chunk);
+                            line_buf.push_str(&s);
+                            if let Some(last_nl) = line_buf.rfind('\n') {
+                                let complete = line_buf[..=last_nl].to_string();
+                                line_buf.drain(..=last_nl);
+                                if let Ok(mut u) = usage_tap.lock() {
+                                    parse_sse_lines_for_usage(&complete, &mut u);
+                                }
+                            }
+                            yield Ok::<bytes::Bytes, std::io::Error>(chunk);
+                        }
+                        Err(e) => {
+                            yield Err(std::io::Error::new(std::io::ErrorKind::Other, e));
+                        }
+                    }
+                }
+                if !line_buf.is_empty() {
+                    if let Ok(mut u) = usage_tap.lock() {
+                        parse_sse_lines_for_usage(&line_buf, &mut u);
+                    }
+                }
+                if let Some(cb) = done_cell.lock().unwrap().take() {
+                    let final_u = usage_tap.lock().unwrap().clone();
+                    cb(final_u);
+                }
+            };
+            Body::from_stream(tapped)
+        }
+    };
+
+    let mut builder = Response::builder()
+        .status(StatusCode::from_u16(status_u16).unwrap_or(StatusCode::OK))
+        .header("content-type", "text/event-stream; charset=utf-8")
+        .header("cache-control", "no-cache");
     if let Ok(hv) = HeaderValue::from_str(&routed_model) {
         builder = builder.header(HeaderName::from_static("x-codedeck-routed-model"), hv);
     }
+    if let Some(ref tl) = translated_label {
+        if let Ok(hv) = HeaderValue::from_str(tl) {
+            builder = builder.header(HeaderName::from_static("x-codedeck-protocol-bridge"), hv);
+        }
+    }
     builder
-        .body(Body::from_stream(stream))
+        .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn record_savings_and_session(
+    state: &LocalProxyState,
+    session_token: Option<&str>,
+    real_cost: f64,
+    est_savings_pct: f64,
+) {
+    if est_savings_pct > 0.0 && real_cost > 0.0 {
+        let saved = real_cost * (est_savings_pct / (100.0 - est_savings_pct).max(10.0));
+        if let Ok(mut s) = state.today_saved_yuan.lock() {
+            *s += saved;
+        }
+    }
+    if let Some(tok) = session_token {
+        if let Ok(mut map) = state.sessions.lock() {
+            if let Some(b) = map.get_mut(tok) {
+                b.session_spend_yuan += real_cost;
+            }
+        }
+    }
 }
 
 fn resolve_upstream(
     state: &LocalProxyState,
     binding: Option<&SessionRouteBinding>,
-) -> (String, String, String) {
-    if let Some(b) = binding {
-        if !state.is_circuit_open(&b.provider_id) && !b.api_key.is_empty() {
-            return (b.provider_id.clone(), b.base_url.clone(), b.api_key.clone());
+    rule_provider_id: Option<&str>,
+) -> (String, String, String, String, String) {
+    let providers = state.db.list_providers().unwrap_or_default();
+
+    // 1. Explicit target provider from matching routing rule
+    if let Some(pid) = rule_provider_id {
+        if !state.is_circuit_open(pid) {
+            if let Some(p) = providers.iter().find(|p| p.id == pid && p.enabled) {
+                if let Some(k) = state.vault.resolve_provider_key(&state.db, &p.id) {
+                    if !k.is_empty() {
+                        return (p.id.clone(), p.kind.clone(), p.api_format.clone(), p.base_url.clone(), k);
+                    }
+                }
+            }
         }
     }
 
-    let providers = state.db.list_providers().unwrap_or_default();
-    for p in providers.into_iter().filter(|p| p.enabled) {
+    // 2. Session-bound provider
+    if let Some(b) = binding {
+        if !state.is_circuit_open(&b.provider_id) && !b.api_key.is_empty() {
+            let (kind, fmt) = providers
+                .iter()
+                .find(|p| p.id == b.provider_id)
+                .map(|p| (p.kind.clone(), p.api_format.clone()))
+                .unwrap_or_else(|| ("66code".into(), "auto".into()));
+            return (b.provider_id.clone(), kind, fmt, b.base_url.clone(), b.api_key.clone());
+        }
+    }
+
+    // 3. Priority-ordered failover providers
+    for p in providers.iter().filter(|p| p.enabled) {
         if state.is_circuit_open(&p.id) {
             continue;
         }
         if let Some(key) = state.vault.resolve_provider_key(&state.db, &p.id) {
             if !key.is_empty() {
-                return (p.id, p.base_url, key);
+                return (p.id.clone(), p.kind.clone(), p.api_format.clone(), p.base_url.clone(), key);
             }
         }
     }
 
-    // Last resort: use binding even if circuit was cooling down
     if let Some(b) = binding {
-        return (b.provider_id.clone(), b.base_url.clone(), b.api_key.clone());
+        return (
+            b.provider_id.clone(),
+            "custom".into(),
+            "auto".into(),
+            b.base_url.clone(),
+            b.api_key.clone(),
+        );
     }
-    ("66code-official".into(), "https://api.66code.cc".into(), String::new())
+    (
+        "66code-official".into(),
+        "66code".into(),
+        "auto".into(),
+        "https://api.66code.cc".into(),
+        String::new(),
+    )
 }
 
 pub fn classify_request_intent(body: &Value, model: &str) -> String {
@@ -661,30 +1014,14 @@ fn estimate_tokens_rough(body: &[u8]) -> i64 {
     ((body.len() as f64) / 3.6).ceil().max(1.0) as i64
 }
 
-fn estimate_request_cost_yuan(model: &str, input_tokens: i64, output_tokens: i64) -> f64 {
-    let m = model.to_ascii_lowercase();
-    let (in_per_m, out_per_m) = if m.contains("轻享") {
-        (0.8, 4.0)
-    } else if m.contains("opus") {
-        (7.2, 36.0)
-    } else if m.contains("sonnet") {
-        (3.6, 18.0)
-    } else if m.contains("deepseek") || m.contains("terra") {
-        (0.3, 1.5)
-    } else {
-        (1.0, 4.0)
-    };
-    (input_tokens as f64 / 1_000_000.0) * in_per_m + (output_tokens as f64 / 1_000_000.0) * out_per_m
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
 
     #[tokio::test]
-    async fn local_proxy_rewrites_models_and_handles_count_tokens_404() {
-        // Spin up a mock upstream server
+    async fn local_proxy_rewrites_models_bridges_protocols_and_logs_real_usage() {
+        // Spin up a mock upstream server supporting both Anthropic & OpenAI Chat endpoints
         let mock_app = Router::new()
             .route(
                 "/v1/messages",
@@ -695,7 +1032,31 @@ mod tests {
                         .unwrap_or("");
                     assert!(ua.contains("CodeDeck/"));
                     let v: Value = serde_json::from_slice(&body).unwrap();
-                    Json(json!({ "echo_model": v["model"], "ok": true }))
+                    Json(json!({
+                        "id": "msg_mock",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": v["model"],
+                        "echo_model": v["model"],
+                        "content": [{ "type": "text", "text": "ok" }],
+                        "usage": { "input_tokens": 321, "output_tokens": 77 }
+                    }))
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(|body: axum::body::Bytes| async move {
+                    let v: Value = serde_json::from_slice(&body).unwrap();
+                    Json(json!({
+                        "id": "chatcmpl-bridge",
+                        "model": v["model"],
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": "bridged-ok" },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 222, "completion_tokens": 88 }
+                    }))
                 }),
             )
             .route(
@@ -712,7 +1073,18 @@ mod tests {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open_at(&dir.path().join("proxy.db")).unwrap());
         let vault = Arc::new(AccountVault::new().unwrap());
-        let state = Arc::new(LocalProxyState::new(db, vault));
+        let _ = vault.save_byok_provider_with_format(
+            &db,
+            "oa-bridge".into(),
+            "OpenAI Mock".into(),
+            "openai".into(),
+            "openai-chat".into(),
+            format!("http://127.0.0.1:{mock_port}"),
+            Some("sk-oa-mock".into()),
+            5,
+            false,
+        );
+        let state = Arc::new(LocalProxyState::new(Arc::clone(&db), Arc::clone(&vault)));
 
         let binding = state.register_session(SessionRouteBinding {
             token: "testsession".into(),
@@ -725,6 +1097,17 @@ mod tests {
             session_spend_yuan: 0.0,
         });
 
+        let bridge_binding = state.register_session(SessionRouteBinding {
+            token: "bridgesess".into(),
+            agent_id: "claude-code".into(),
+            provider_id: "oa-bridge".into(),
+            base_url: format!("http://127.0.0.1:{mock_port}"),
+            api_key: "sk-oa-mock".into(),
+            default_model: Some("deepseek-chat".into()),
+            routing_enabled: false,
+            session_spend_yuan: 0.0,
+        });
+
         let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy_port = proxy_listener.local_addr().unwrap().port();
         let router = build_proxy_router(Arc::clone(&state));
@@ -734,7 +1117,7 @@ mod tests {
 
         let client = reqwest::Client::new();
 
-        // 1. Test subagent auto-route to -轻享
+        // 1. Subagent auto-route to -轻享 + real usage logging
         let resp: Value = client
             .post(format!("http://127.0.0.1:{proxy_port}/s/{}/v1/messages", binding.token))
             .json(&json!({
@@ -750,7 +1133,31 @@ mod tests {
             .unwrap();
         assert_eq!(resp["echo_model"], "claude-sonnet-5-轻享");
 
-        // 2. Test count_tokens 404 local fallback
+        // 2. Cross-protocol bridge: Anthropic /v1/messages -> OpenAI /v1/chat/completions
+        let bridged: Value = client
+            .post(format!("http://127.0.0.1:{proxy_port}/s/{}/v1/messages", bridge_binding.token))
+            .json(&json!({
+                "model": "deepseek-chat",
+                "max_tokens": 100,
+                "messages": [{"role": "user", "content": "hi"}]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bridged["type"], "message");
+        assert_eq!(bridged["content"][0]["text"], "bridged-ok");
+        assert_eq!(bridged["usage"]["input_tokens"], 222);
+        assert_eq!(bridged["usage"]["output_tokens"], 88);
+
+        // 3. Verify SQLite analytics recorded REAL tokens (321 + 222 = 543 input, 77 + 88 = 165 output)
+        let analytics = db.get_proxy_analytics(7).unwrap();
+        assert_eq!(analytics.total_input_tokens, 543);
+        assert_eq!(analytics.total_output_tokens, 165);
+
+        // 4. count_tokens 404 local fallback
         let ct: Value = client
             .post(format!("http://127.0.0.1:{proxy_port}/s/{}/v1/messages/count_tokens", binding.token))
             .json(&json!({ "model": "claude-sonnet-5-5", "messages": [{"role":"user","content":"hello world"}] }))

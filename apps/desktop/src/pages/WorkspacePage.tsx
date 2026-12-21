@@ -12,6 +12,9 @@ import {
   Terminal,
   Copy,
   Bell,
+  Columns2,
+  Send,
+  GitCommitHorizontal,
 } from 'lucide-react'
 import { ipc } from '@/lib/ipc'
 import { TerminalPane } from '@/components/TerminalPane'
@@ -27,7 +30,7 @@ import type {
 interface WorkspacePageProps {
   agents: DetectedAgentStatus[]
   providers: ProviderConfig[]
-  pendingHandoff: { agentId: string; projectPath: string; prompt: string } | null
+  pendingHandoff: { agentId: string; projectPath: string; prompt: string; initialCommand?: string } | null
   onConsumeHandoff: () => void
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
@@ -45,9 +48,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [selectedWorktree, setSelectedWorktree] = useState<WorktreeInfo | null>(null)
   const [sessions, setSessions] = useState<PtySessionInfo[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [secondarySessionId, setSecondarySessionId] = useState<string | null>(null)
+  const [splitMode, setSplitMode] = useState(false)
   const [diffOpen, setDiffOpen] = useState(true)
   const [diffFiles, setDiffFiles] = useState<GitDiffFile[]>([])
   const [selectedDiffFile, setSelectedDiffFile] = useState<GitDiffFile | null>(null)
+  const [reviewComment, setReviewComment] = useState('')
+  const [commitMsg, setCommitMsg] = useState('')
+  const [committing, setCommitting] = useState(false)
 
   // New session / worktree modal state
   const [newModalOpen, setNewModalOpen] = useState(false)
@@ -137,26 +145,33 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     const run = async () => {
       try {
         const info = await ipc.spawnPtySession({
-          title: `接力 · ${pendingHandoff.agentId}`,
+          title: pendingHandoff.initialCommand
+            ? `续聊 · ${pendingHandoff.agentId}`
+            : `接力 · ${pendingHandoff.agentId}`,
           agentId: pendingHandoff.agentId,
           projectPath: pendingHandoff.projectPath,
           worktreePath: pendingHandoff.projectPath,
-          branch: 'handoff',
+          branch: pendingHandoff.initialCommand ? 'resume' : 'handoff',
           providerId: providers[0]?.id || '66code-official',
           model: undefined,
           useLocalProxy: true,
           routingEnabled: true,
+          initialCommand: pendingHandoff.initialCommand,
           cols: 110,
           rows: 30,
         })
         setSessions((prev) => [info, ...prev])
         setActiveSessionId(info.id)
-        try {
-          await navigator.clipboard.writeText(pendingHandoff.prompt)
-        } catch {
-          // ignore
+        if (!pendingHandoff.initialCommand && pendingHandoff.prompt) {
+          try {
+            await navigator.clipboard.writeText(pendingHandoff.prompt)
+          } catch {
+            // ignore
+          }
+          onToast(`已在 ${pendingHandoff.agentId} 拉起新终端，交接上下文已复制到剪贴板`, 'success')
+        } else {
+          onToast(`已在 ${pendingHandoff.agentId} 恢复原会话`, 'success')
         }
-        onToast(`已在 ${pendingHandoff.agentId} 拉起新终端，交接上下文已复制到剪贴板`, 'success')
       } catch (err) {
         onToast(String(err), 'error')
       } finally {
@@ -206,6 +221,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         setSelectedWorktree(wt)
       }
 
+      // Honor active AgentProfile isolatedHomeDir if configured in AgentsPage
+      const profiles = await ipc.listAgentProfiles(launchAgentId)
+      const activeProf = profiles.find((p) => p.active)
+
       const info = await ipc.spawnPtySession({
         title: `${launchAgentId} · ${branch}`,
         agentId: launchAgentId,
@@ -216,11 +235,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         model: launchModel.trim() || undefined,
         useLocalProxy: useProxy,
         routingEnabled: routingOn,
+        isolatedHome: activeProf?.isolatedHomeDir || undefined,
         cols: 112,
         rows: 32,
       })
 
-      setSessions((prev) => [info, ...prev])
+      setSessions((prev) => {
+        const next = [info, ...prev]
+        if (next.length >= 2 && !secondarySessionId) {
+          setSecondarySessionId(next[1].id)
+        }
+        return next
+      })
       setActiveSessionId(info.id)
       setNewModalOpen(false)
       setNewBranch('')
@@ -422,6 +448,24 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 </button>
               </>
             )}
+            {sessions.length >= 2 && (
+              <button
+                onClick={() => {
+                  const nextSplit = !splitMode
+                  setSplitMode(nextSplit)
+                  if (nextSplit && !secondarySessionId) {
+                    const other = sessions.find((s) => s.id !== activeSessionId)
+                    if (other) setSecondarySessionId(other.id)
+                  }
+                }}
+                className="btn-secondary !h-8 text-[12px]"
+                style={splitMode ? { borderColor: 'var(--accent-border)', color: 'var(--accent-text)' } : undefined}
+                title="左右双终端分屏并行观察"
+              >
+                <Columns2 size={13} />
+                <span>{splitMode ? '取消分屏' : '双栏分屏'}</span>
+              </button>
+            )}
             <button
               onClick={() => setDiffOpen((v) => !v)}
               className="btn-secondary !h-8 text-[12px]"
@@ -433,8 +477,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           </div>
         </div>
 
-        {/* Embedded PTY Terminal Viewport */}
-        <div className="flex-1 min-h-0 relative" style={{ background: 'var(--code-bg)' }}>
+        {/* Embedded PTY Terminal Viewport (Single or Split 2-Pane) */}
+        <div
+          className={splitMode && sessions.length >= 2 ? 'flex-1 min-h-0 grid grid-cols-2 divide-x' : 'flex-1 min-h-0 relative'}
+          style={{ background: 'var(--code-bg)', borderColor: 'var(--border-subtle)' }}
+        >
           {sessions.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center p-8 text-center">
               <div
@@ -445,7 +492,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               </div>
               <h2 className="text-[16px] font-semibold text-fg mb-1.5">多 Agent 并行 Worktree 终端</h2>
               <p className="text-[13px] text-fg-secondary max-w-md mb-5">
-                每个终端按进程隔离注入 66code / BYOK Key 与本地 127.0.0.1 智能省钱代理，支持自动创建独立 Git Worktree，绝不污染全局环境。
+                每个终端按进程隔离注入 66code / BYOK Key 与本地 127.0.0.1 智能省钱代理，支持自动创建独立 Git Worktree（自动拷贝 .env）与双栏分屏，绝不污染全局环境。
               </p>
               <div className="flex items-center gap-2.5">
                 <button onClick={() => setNewModalOpen(true)} className="btn-primary">
@@ -458,6 +505,35 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 </button>
               </div>
             </div>
+          ) : splitMode && sessions.length >= 2 ? (
+            <>
+              <div className="relative h-full min-w-0">
+                {sessions.map((s) => (
+                  <TerminalPane
+                    key={`left-${s.id}`}
+                    sessionId={s.id}
+                    agentId={s.agentId}
+                    worktreePath={s.worktreePath}
+                    branch={s.branch}
+                    model={s.model}
+                    active={s.id === activeSessionId}
+                  />
+                ))}
+              </div>
+              <div className="relative h-full min-w-0">
+                {sessions.map((s) => (
+                  <TerminalPane
+                    key={`right-${s.id}`}
+                    sessionId={s.id}
+                    agentId={s.agentId}
+                    worktreePath={s.worktreePath}
+                    branch={s.branch}
+                    model={s.model}
+                    active={s.id === (secondarySessionId || sessions.find((x) => x.id !== activeSessionId)?.id)}
+                  />
+                ))}
+              </div>
+            </>
           ) : (
             sessions.map((s) => (
               <TerminalPane
@@ -565,6 +641,77 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     )
                   })}
                 </pre>
+                {/* Orca-style Review Comment -> Send directly into Active Agent Terminal */}
+                <div className="p-2.5 flex flex-col gap-2" style={{ background: 'var(--bg-2)', borderTop: '1px solid var(--border-subtle)' }}>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={reviewComment}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && activeSession && reviewComment.trim()) {
+                          void ipc.writePtyInput(
+                            activeSession.id,
+                            `关于文件 ${selectedDiffFile.path} 的审查意见：${reviewComment.trim()}\r`,
+                          )
+                          setReviewComment('')
+                          onToast('已将 Diff 审查批注回传至当前 Agent 终端', 'success')
+                        }
+                      }}
+                      placeholder="写审查批注，回车直发当前 Agent..."
+                      className="input-field !h-7 text-[11.5px] flex-1"
+                    />
+                    <button
+                      disabled={!activeSession || !reviewComment.trim()}
+                      onClick={() => {
+                        if (!activeSession || !reviewComment.trim()) return
+                        void ipc.writePtyInput(
+                          activeSession.id,
+                          `关于文件 ${selectedDiffFile.path} 的审查意见：${reviewComment.trim()}\r`,
+                        )
+                        setReviewComment('')
+                        onToast('已将 Diff 审查批注回传至当前 Agent 终端', 'success')
+                      }}
+                      className="btn-primary !h-7 !px-2 text-[11.5px]"
+                      title="回传批注至当前终端 Agent"
+                    >
+                      <Send size={11} />
+                    </button>
+                  </div>
+                  {/* Quick Stage & Commit */}
+                  {diffFiles.length > 0 && (
+                    <div className="flex gap-1.5">
+                      <input
+                        value={commitMsg}
+                        onChange={(e) => setCommitMsg(e.target.value)}
+                        placeholder="输入 commit message 一键提交..."
+                        className="input-field !h-7 text-[11.5px] flex-1"
+                      />
+                      <button
+                        disabled={committing || !commitMsg.trim()}
+                        onClick={async () => {
+                          const target = activeSession?.worktreePath || selectedWorktree?.path
+                          if (!target || !commitMsg.trim()) return
+                          setCommitting(true)
+                          try {
+                            await ipc.gitCommitWorktree(target, commitMsg.trim(), true)
+                            setCommitMsg('')
+                            await handleRefreshDiff()
+                            onToast('已完成 git add -A && git commit', 'success')
+                          } catch (err) {
+                            onToast(String(err), 'error')
+                          } finally {
+                            setCommitting(false)
+                          }
+                        }}
+                        className="btn-secondary !h-7 !px-2 text-[11.5px]"
+                        title="一键 Stage 并提交当前 Worktree 变更"
+                      >
+                        <GitCommitHorizontal size={12} />
+                        <span>提交</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </>
             ) : (
               <div className="flex-1 flex items-center justify-center text-[12px] text-fg-tertiary p-4 text-center">

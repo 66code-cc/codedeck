@@ -10,12 +10,12 @@
   "binary": "mcode",
   "versionArgs": ["--version"],
   "install": {
-    "kind": "npm",
-    "packageName": "@minimax-ai/mcode",
-    "command": "npm install -g @minimax-ai/mcode",
-    "mirrorCommand": "npm install -g @minimax-ai/mcode --registry=https://registry.npmmirror.com",
+    "kind": "script-sh",
+    "windowsCommand": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm https://filecdn.minimax.chat/public/install.ps1 | iex\"",
+    "macosCommand": "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash",
+    "linuxCommand": "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash",
     "url": "https://agent.minimax.io",
-    "requires": ["node"]
+    "requires": []
   },
   "config": {
     "format": "json",

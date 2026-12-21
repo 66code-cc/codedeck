@@ -10,8 +10,10 @@
   "binary": "cursor-agent",
   "versionArgs": ["--version"],
   "install": {
-    "kind": "official-url",
-    "command": "curl https://cursor.com/install -fsS | bash",
+    "kind": "script-sh",
+    "windowsCommand": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm 'https://cursor.com/install?win32=true' | iex\"",
+    "macosCommand": "curl https://cursor.com/install -fsS | bash",
+    "linuxCommand": "curl https://cursor.com/install -fsS | bash",
     "url": "https://cursor.com/cli",
     "requires": ["git"]
   },

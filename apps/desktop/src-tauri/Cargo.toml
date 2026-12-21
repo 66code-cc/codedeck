@@ -1,6 +1,6 @@
 [package]
 name = "codedeck"
-version = "1.0.0"
+version = "0.1.0"
 description = "CodeDeck by 66code — Lightweight AI Coding Agent Control Tower"
 authors = ["66code Contributors"]
 license = "MIT"
@@ -27,6 +27,7 @@ tokio = { version = "1", features = ["full"] }
 axum = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
+async-stream = "0.3"
 bytes = "1"
 
 rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
@@ -36,6 +37,11 @@ keyring = { version = "3", features = ["windows-native", "apple-native", "sync-s
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
+hmac = "0.12"
+pbkdf2 = "0.12"
+aes-gcm = "0.10"
+base64 = "0.22"
+rand = "0.8"
 hex = "0.4"
 regex = "1"
 dirs = "5"

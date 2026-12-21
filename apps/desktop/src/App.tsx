@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Sidebar, type NavTab } from '@/components/Sidebar'
 import { CommandPalette } from '@/components/CommandPalette'
+import { QuickStartPage } from '@/pages/QuickStartPage'
 import { WorkspacePage } from '@/pages/WorkspacePage'
 import { AgentsPage } from '@/pages/AgentsPage'
 import { RouterPage } from '@/pages/RouterPage'
@@ -9,7 +10,7 @@ import { SessionsPage } from '@/pages/SessionsPage'
 import { AccountPage } from '@/pages/AccountPage'
 import { ipc, type AuthState } from '@/lib/ipc'
 import type { Locale } from '@/lib/i18n'
-import type { DetectedAgentStatus, ProviderConfig, ProxyStatus } from '@codedeck/shared/types'
+import type { AppUpdateInfo, DetectedAgentStatus, ProviderConfig, ProxyStatus } from '@codedeck/shared/types'
 
 interface ToastItem {
   id: number
@@ -20,9 +21,9 @@ interface ToastItem {
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     const hash = window.location.hash.replace('#', '') as NavTab
-    return ['workspace', 'agents', 'router', 'plaza', 'sessions', 'account'].includes(hash)
+    return ['quickstart', 'workspace', 'agents', 'router', 'plaza', 'sessions', 'account'].includes(hash)
       ? hash
-      : 'agents'
+      : 'quickstart'
   })
   const [collapsed, setCollapsed] = useState(false)
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
@@ -35,11 +36,13 @@ export const App: React.FC = () => {
   const [proxy, setProxy] = useState<ProxyStatus | null>(null)
   const [agents, setAgents] = useState<DetectedAgentStatus[]>([])
   const [providers, setProviders] = useState<ProviderConfig[]>([])
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [pendingHandoff, setPendingHandoff] = useState<{
     agentId: string
     projectPath: string
     prompt: string
+    initialCommand?: string
   } | null>(null)
 
   const pushToast = useCallback((msg: string, tone: 'info' | 'success' | 'error' = 'info') => {
@@ -76,6 +79,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void Promise.all([refreshAuth(), refreshProxy(), refreshAgents(), refreshProviders()])
+    void ipc.checkAppUpdate().then(setUpdateInfo).catch(() => {})
   }, [refreshAuth, refreshProxy, refreshAgents, refreshProviders])
 
   useEffect(() => {
@@ -118,10 +122,24 @@ export const App: React.FC = () => {
         onToggleLocale={() => setLocale((l) => (l === 'zh' ? 'en' : 'zh'))}
         auth={auth}
         proxy={proxy}
+        updateInfo={updateInfo}
         onOpenCommand={() => setCmdOpen(true)}
       />
 
       <main className="flex-1 min-w-0 h-full overflow-hidden">
+        {activeTab === 'quickstart' && (
+          <QuickStartPage
+            auth={auth}
+            agents={agents}
+            providers={providers}
+            updateInfo={updateInfo}
+            onNavigate={setActiveTab}
+            onRefreshAll={async () => {
+              await Promise.all([refreshAuth(), refreshProxy(), refreshAgents(), refreshProviders()])
+            }}
+            onToast={pushToast}
+          />
+        )}
         {activeTab === 'workspace' && (
           <WorkspacePage
             agents={agents}
@@ -140,7 +158,12 @@ export const App: React.FC = () => {
           />
         )}
         {activeTab === 'router' && (
-          <RouterPage proxy={proxy} onRefreshProxy={refreshProxy} onToast={pushToast} />
+          <RouterPage
+            proxy={proxy}
+            providers={providers}
+            onRefreshProxy={refreshProxy}
+            onToast={pushToast}
+          />
         )}
         {activeTab === 'plaza' && <PlazaPage agents={agents} onToast={pushToast} />}
         {activeTab === 'sessions' && (

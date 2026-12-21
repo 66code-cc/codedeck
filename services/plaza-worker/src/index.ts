@@ -114,7 +114,7 @@ export async function verify66codeUser(
   const resp = await fetcher(`${base}/api/v1/auth/me`, {
     headers: {
       Authorization: `Bearer ${token}`,
-      'User-Agent': 'CodeDeck-Plaza-Worker/1.0.0',
+      'User-Agent': 'CodeDeck-Plaza-Worker/0.1.0',
       Accept: 'application/json',
     },
   })

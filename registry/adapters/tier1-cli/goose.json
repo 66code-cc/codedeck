@@ -6,13 +6,15 @@
   "category": "coding-cli",
   "description": "Block 开源的可扩展本地开发代理，原生支持 MCP 扩展与自定义 OpenAI/Anthropic 网关。",
   "descriptionEn": "Block open-source extensible local developer agent with native MCP and custom provider support.",
-  "homepage": "https://block.github.io/goose/",
+  "homepage": "https://github.com/aaif-goose/goose",
   "binary": "goose",
   "versionArgs": ["--version"],
   "install": {
     "kind": "github-release",
-    "repo": "block/goose",
-    "url": "https://github.com/block/goose/releases",
+    "repo": "aaif-goose/goose",
+    "macosCommand": "CONFIGURE=false curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+    "linuxCommand": "CONFIGURE=false curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+    "url": "https://github.com/aaif-goose/goose/releases",
     "requires": ["git"]
   },
   "config": {

@@ -480,6 +480,36 @@ pub fn build_handoff_package(db: &Database, session_uuid: &str) -> Result<Handof
     })
 }
 
+pub fn build_resume_command(db: &Database, session_uuid: &str) -> Result<(String, String, String), String> {
+    let sessions = db.search_sessions(None, None, 500)?;
+    let sess = sessions
+        .into_iter()
+        .find(|s| s.uuid == session_uuid)
+        .ok_or_else(|| "会话不存在".to_string())?;
+    let adapters = crate::agent_registry::load_all_adapters();
+    let tpl = adapters
+        .iter()
+        .find(|a| a.id == sess.agent_id)
+        .and_then(|a| a.session.resume_command.clone())
+        .unwrap_or_else(|| match sess.agent_id.as_str() {
+            "claude-code" => "claude --resume {sessionId}".into(),
+            "codex" => "codex resume {sessionId}".into(),
+            "opencode" => "opencode -s {sessionId}".into(),
+            "kimi-code" => "kimi --resume {sessionId}".into(),
+            _ => String::new(),
+        });
+    let cmd = if tpl.is_empty() {
+        adapters
+            .iter()
+            .find(|a| a.id == sess.agent_id)
+            .and_then(|a| a.binary.clone())
+            .unwrap_or_default()
+    } else {
+        tpl.replace("{sessionId}", &sess.external_session_id)
+    };
+    Ok((sess.agent_id, sess.project_path, cmd))
+}
+
 fn html_escape(input: &str) -> String {
     input
         .replace('&', "&amp;")

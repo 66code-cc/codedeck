@@ -6,7 +6,7 @@
   "category": "office-agent",
   "description": "全场景桌面办公与文档协作智能体（表格、汇报、PPT、本地文件自动化），支持一键下载官方版与外部拉起。",
   "descriptionEn": "All-scenario desktop office & local document automation agent with official installer launch.",
-  "homepage": "https://workbuddy.ai",
+  "homepage": "https://www.workbuddy.ai/",
   "detectPaths": {
     "windows": [
       "%LOCALAPPDATA%\\Programs\\WorkBuddy\\WorkBuddy.exe",
@@ -17,10 +17,10 @@
   },
   "install": {
     "kind": "official-url",
-    "url": "https://workbuddy.ai",
-    "windowsUrl": "https://workbuddy.ai",
-    "macosUrl": "https://workbuddy.ai",
-    "notes": "Official desktop client. Opens official download page or triggers verified release installer."
+    "url": "https://www.workbuddy.ai/",
+    "windowsUrl": "https://www.workbuddy.ai/",
+    "macosUrl": "https://www.workbuddy.ai/",
+    "notes": "Official WorkBuddy desktop client (Windows & macOS)."
   },
   "config": {
     "format": "none",

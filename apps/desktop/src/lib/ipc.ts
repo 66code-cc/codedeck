@@ -6,17 +6,22 @@ import { readText } from '@tauri-apps/plugin-clipboard-manager'
 import type {
   AgentAdapterManifest,
   AgentProfile,
+  AppUpdateInfo,
   ArchivedMessage,
   ArchivedSessionSummary,
   ChannelProbeItem,
+  ConfigBundleResult,
   ConfigSnapshot,
   DetectedAgentStatus,
   GitDiffFile,
   InstalledAsset,
+  McpServerConfig,
+  McpTestResult,
   PlazaItem,
   PlazaReview,
   PricingModel,
   ProviderConfig,
+  ProxyAnalytics,
   ProxyBudgetConfig,
   ProxyRequestLog,
   ProxyRoutingRule,
@@ -843,6 +848,7 @@ export const ipc = {
     id: string
     name: string
     kind: string
+    apiFormat?: string
     baseUrl: string
     apiKey?: string
     priority: number
@@ -852,6 +858,7 @@ export const ipc = {
       id: params.id,
       name: params.name,
       kind: params.kind as ProviderConfig['kind'],
+      apiFormat: (params.apiFormat as ProviderConfig['apiFormat']) || 'auto',
       baseUrl: params.baseUrl,
       apiKeyMasked: params.apiKey ? `${params.apiKey.slice(0, 6)}••••` : '••••••••',
       keychainRef: `provider:${params.id}`,
@@ -925,6 +932,11 @@ export const ipc = {
   async installAgentOfficial(agentId: string, useChinaMirror: boolean): Promise<string> {
     if (isTauriRuntime()) return invoke('install_agent_official', { agentId, useChinaMirror })
     return `OPEN_URL:https://github.com/66code-cc/codedeck`
+  },
+
+  async installPrerequisite(runtime: 'node' | 'git' | 'python' | 'uv'): Promise<string> {
+    if (isTauriRuntime()) return invoke('install_prerequisite_cmd', { runtime })
+    return 'INSTALLED'
   },
 
   async applyAgentConfig(params: {
@@ -1376,5 +1388,191 @@ export const ipc = {
     } catch {
       return { ok: true, message: '已本地记录（广场 Worker 部署后自动上云）' }
     }
+  },
+
+  // ---- Real Local Token Analytics ----
+  async getProxyAnalytics(days = 14): Promise<ProxyAnalytics> {
+    if (isTauriRuntime()) return invoke('get_proxy_analytics', { days })
+    return {
+      totalRequests: 142,
+      totalInputTokens: 648200,
+      totalOutputTokens: 112400,
+      totalCacheReadTokens: 218000,
+      totalCostYuan: 4.86,
+      daily: [
+        { day: '12-16', requests: 18, inputTokens: 82000, outputTokens: 14200, costYuan: 0.62 },
+        { day: '12-17', requests: 26, inputTokens: 114000, outputTokens: 19800, costYuan: 0.88 },
+        { day: '12-18', requests: 22, inputTokens: 96000, outputTokens: 16400, costYuan: 0.71 },
+        { day: '12-19', requests: 31, inputTokens: 148000, outputTokens: 26200, costYuan: 1.12 },
+        { day: '12-20', requests: 27, inputTokens: 121200, outputTokens: 21100, costYuan: 0.91 },
+        { day: '12-21', requests: 18, inputTokens: 87000, outputTokens: 14700, costYuan: 0.62 },
+      ],
+      byModel: [
+        { model: 'claude-sonnet-5-5', requests: 54, inputTokens: 290000, outputTokens: 52000, costYuan: 2.38 },
+        { model: 'claude-sonnet-5-轻享', requests: 52, inputTokens: 212000, outputTokens: 34400, costYuan: 0.84 },
+        { model: 'gpt-6.1-sol', requests: 26, inputTokens: 112200, outputTokens: 19200, costYuan: 1.38 },
+        { model: 'DeepSeek-V4.1-Flash', requests: 10, inputTokens: 34000, outputTokens: 6800, costYuan: 0.26 },
+      ],
+      byAgent: [
+        { agentId: 'claude-code', requests: 89, inputTokens: 432000, outputTokens: 74000, costYuan: 3.12 },
+        { agentId: 'codex', requests: 38, inputTokens: 158200, outputTokens: 28200, costYuan: 1.42 },
+        { agentId: 'opencode', requests: 15, inputTokens: 58000, outputTokens: 10200, costYuan: 0.32 },
+      ],
+    }
+  },
+
+  async get66codeUsageDashboard(): Promise<Record<string, unknown> | null> {
+    if (isTauriRuntime()) {
+      try {
+        return await invoke<Record<string, unknown>>('get_66code_usage_dashboard')
+      } catch {
+        return null
+      }
+    }
+    return {
+      today_cost: 1.42,
+      today_requests: 38,
+      today_tokens: 184200,
+      month_cost: 28.64,
+      month_requests: 742,
+    }
+  },
+
+  // ---- Visual MCP Multi-Format (JSON + TOML) ----
+  async listMcpServers(): Promise<McpServerConfig[]> {
+    if (isTauriRuntime()) return invoke('list_mcp_servers_cmd')
+    return [
+      {
+        id: 'mcp-preview-1',
+        slug: 'mcp-openai-image',
+        name: '66code 生图 MCP（5 厘轻享）',
+        transport: 'stdio',
+        command: 'npx',
+        args: ['-y', 'mcp-openai-image'],
+        env: { OPENAI_BASE_URL: 'https://api.66code.cc/v1' },
+        url: null,
+        headers: {},
+        enabled: true,
+        syncedAgents: ['claude-code', 'codex', 'cursor-ide'],
+        updatedAt: Math.floor(Date.now() / 1000),
+      },
+      {
+        id: 'mcp-preview-2',
+        slug: 'context7-docs',
+        name: 'Context7 实时官方文档 MCP',
+        transport: 'stdio',
+        command: 'npx',
+        args: ['-y', '@upstash/context7-mcp@latest'],
+        env: {},
+        url: null,
+        headers: {},
+        enabled: true,
+        syncedAgents: ['claude-code', 'codex', 'opencode'],
+        updatedAt: Math.floor(Date.now() / 1000),
+      },
+    ]
+  },
+
+  async saveMcpServer(server: McpServerConfig): Promise<string[]> {
+    if (isTauriRuntime()) return invoke('save_mcp_server_cmd', { server })
+    return server.syncedAgents.map((a) => (a === 'codex' ? '~/.codex/config.toml' : `~/.${a}/mcp.json`))
+  },
+
+  async toggleMcpServer(slug: string, enabled: boolean): Promise<string[]> {
+    if (isTauriRuntime()) return invoke('toggle_mcp_server_cmd', { slug, enabled })
+    return []
+  },
+
+  async deleteMcpServer(slug: string): Promise<void> {
+    if (isTauriRuntime()) return invoke('delete_mcp_server_cmd', { slug })
+  },
+
+  async testMcpServer(server: McpServerConfig): Promise<McpTestResult> {
+    if (isTauriRuntime()) return invoke('test_mcp_server_cmd', { server })
+    return {
+      ok: true,
+      latencyMs: 386,
+      transport: server.transport,
+      tools: ['generate_image', 'edit_image', 'list_models'],
+      message: 'stdio 握手成功，发现 3 个工具 (386 ms)',
+    }
+  },
+
+  // ---- Orca Worktree Commit & True Session Resume ----
+  async gitCommitWorktree(worktreePath: string, message: string, stageAll = true): Promise<string> {
+    if (isTauriRuntime()) return invoke('git_commit_worktree_cmd', { worktreePath, message, stageAll })
+    return `[main 9c41f2a] ${message}`
+  },
+
+  async getSessionResume(sessionUuid: string): Promise<{ agentId: string; projectPath: string; command: string }> {
+    if (isTauriRuntime()) return invoke('get_session_resume_cmd', { sessionUuid })
+    return {
+      agentId: 'claude-code',
+      projectPath: 'E:\\projects\\66code-v2',
+      command: `claude --resume ${sessionUuid}`,
+    }
+  },
+
+  // ---- Encrypted Full Config Bundle Migration ----
+  async exportConfigBundle(includeSecrets: boolean, passphrase?: string): Promise<ConfigBundleResult> {
+    if (isTauriRuntime()) {
+      return invoke('export_config_bundle_cmd', { includeSecrets, passphrase: passphrase || null })
+    }
+    return {
+      exportedAt: new Date().toISOString(),
+      encryptedSecrets: includeSecrets,
+      providersCount: previewState.providers.length,
+      routingRulesCount: previewState.routingRules.length,
+      mcpServersCount: 2,
+      assetsCount: previewState.installedAssets.length,
+      workspacesCount: previewState.workspaces.length,
+      bundleJson: JSON.stringify({ format: 'codedeck-bundle-v1', appVersion: '0.1.0', encryptedSecrets: includeSecrets ? { algorithm: 'AES-256-GCM' } : null }, null, 2),
+    }
+  },
+
+  async importConfigBundle(
+    bundleJson: string,
+    passphrase?: string,
+  ): Promise<{
+    providersImported: number
+    secretsRestored: number
+    routingRulesImported: number
+    mcpServersImported: number
+    assetsImported: number
+    workspacesImported: number
+  }> {
+    if (isTauriRuntime()) {
+      return invoke('import_config_bundle_cmd', { bundleJson, passphrase: passphrase || null })
+    }
+    return {
+      providersImported: 2,
+      secretsRestored: passphrase ? 2 : 0,
+      routingRulesImported: 4,
+      mcpServersImported: 2,
+      assetsImported: 3,
+      workspacesImported: 2,
+    }
+  },
+
+  // ---- Auto-Updater ----
+  async checkAppUpdate(): Promise<AppUpdateInfo> {
+    if (isTauriRuntime()) return invoke('check_app_update_cmd')
+    return {
+      currentVersion: '0.1.0',
+      latestVersion: '0.1.0',
+      hasUpdate: false,
+      isPrerelease: true,
+      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.0',
+      notes: 'CodeDeck v0.1.0 Early Preview',
+      assetName: 'CodeDeck_0.1.0_x64-setup.exe',
+      assetUrl: null,
+      assetSizeBytes: 0,
+      publishedAt: new Date().toISOString(),
+    }
+  },
+
+  async downloadInstallUpdate(assetUrl: string, assetName: string): Promise<string> {
+    if (isTauriRuntime()) return invoke('download_install_update_cmd', { assetUrl, assetName })
+    return `~/Downloads/CodeDeck-Updates/${assetName}`
   },
 }

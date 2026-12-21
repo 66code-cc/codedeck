@@ -8,7 +8,7 @@
   "descriptionEn": "Open-source autonomous VS Code agent extension; supports marketplace install, .clinerules & MCP sync.",
   "homepage": "https://cline.bot",
   "install": {
-    "kind": "official-url",
+    "kind": "script-sh",
     "command": "code --install-extension saoudrizwan.claude-dev",
     "url": "https://marketplace.visualstudio.com/items?itemName=saoudrizwan.claude-dev"
   },
