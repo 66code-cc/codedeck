@@ -111,13 +111,9 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
           // continue launching
         }
       }
-      if (item.adapter.tier === 'tier2-gui') {
-        await ipc.launchAgentApp(item.adapter.id)
-        onToast(`已启动 ${item.adapter.name}`, 'success')
-      } else {
-        onToast(`正在工作台启动 ${item.adapter.name}`, 'success')
-        onLaunchCliInWorkspace(item.adapter.id)
-      }
+      // Directly launch the real local desktop app or resolved native tool
+      await ipc.launchAgentApp(item.adapter.id)
+      onToast(`已启动 ${item.adapter.name}`, 'success')
     } catch (err) {
       onToast(String(err), 'error')
     } finally {
@@ -149,6 +145,10 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
       if (res.startsWith('OPEN_URL:')) {
         await ipc.openExternal(res.replace('OPEN_URL:', ''))
         onToast(`已打开 ${agent.adapter.name} 官方下载页`, 'info')
+      } else if (res === 'ALREADY_INSTALLED') {
+        await onRefreshAgents()
+        setDownloadTarget(null)
+        onToast(`检测到本机已安装 ${agent.adapter.name}（已是最新版）`, 'success')
       } else if (res.startsWith('DOWNLOADED:')) {
         onToast(`${agent.adapter.name} 官方安装包已下载并拉起`, 'success')
         setDownloadTarget(null)
@@ -325,9 +325,19 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                       <button
                         onClick={() => void handleApplyConfig(item)}
                         disabled={busyId === `cfg-${item.adapter.id}`}
-                        className="btn-ghost !h-8 !px-2.5 text-[12px]"
+                        className="btn-ghost !h-8 !px-2 text-[12px]"
                       >
                         {busyId === `cfg-${item.adapter.id}` ? '写入中...' : '同步配置'}
+                      </button>
+                    )}
+
+                    {item.installed && !isGui && (
+                      <button
+                        onClick={() => onLaunchCliInWorkspace(item.adapter.id)}
+                        className="btn-ghost !h-8 !px-2 text-[12px]"
+                        title="在内嵌工作台终端中打开"
+                      >
+                        工作台
                       </button>
                     )}
 

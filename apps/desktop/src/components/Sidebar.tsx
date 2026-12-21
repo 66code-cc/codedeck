@@ -82,7 +82,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="flex flex-col leading-tight truncate">
               <span className="text-[14px] font-semibold tracking-tight text-fg flex items-center gap-1.5">
                 CodeDeck
-                <span className="font-mono text-[11px] font-normal text-fg-tertiary">v0.1.2</span>
+                <span className="font-mono text-[11px] font-normal text-fg-tertiary">v0.1.3</span>
               </span>
               <span className="text-[11px] text-fg-tertiary">by 66code</span>
             </div>

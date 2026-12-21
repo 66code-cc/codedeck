@@ -38,7 +38,7 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   updateInfo,
   onNavigate,
   onOpenLogin,
-  onLaunchCliInWorkspace,
+  onLaunchCliInWorkspace: _onLaunchCliInWorkspace,
   onRefreshAll,
   onToast,
 }) => {
@@ -149,17 +149,11 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
         }
       }
 
-      if (item.adapter.tier === 'tier2-gui') {
-        await ipc.launchAgentApp(item.adapter.id)
-        setLaunchedToolName(item.adapter.name)
-        setStep(3)
-        onToast(`已启动 ${item.adapter.name}`, 'success')
-      } else {
-        setLaunchedToolName(item.adapter.name)
-        setStep(3)
-        onToast(`已配置并正在打开 ${item.adapter.name}`, 'success')
-        onLaunchCliInWorkspace(item.adapter.id)
-      }
+      // Always launch the REAL local app / resolved executable directly (never dump novice into an empty Workspace CLI modal!)
+      await ipc.launchAgentApp(item.adapter.id)
+      setLaunchedToolName(item.adapter.name)
+      setStep(3)
+      onToast(`已启动 ${item.adapter.name}`, 'success')
     } catch (err) {
       onToast(String(err), 'error')
     } finally {
@@ -174,6 +168,10 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
       if (res.startsWith('OPEN_URL:')) {
         await ipc.openExternal(res.replace('OPEN_URL:', ''))
         onToast(`已打开 ${agent.adapter.name} 官方下载页`, 'info')
+      } else if (res === 'ALREADY_INSTALLED') {
+        await onRefreshAll()
+        setDownloadTarget(null)
+        onToast(`检测到本机已安装 ${agent.adapter.name}（已是最新版）`, 'success')
       } else if (res.startsWith('DOWNLOADED:')) {
         onToast(`${agent.adapter.name} 官方安装包已下载并拉起安装向导`, 'success')
         setDownloadTarget(null)

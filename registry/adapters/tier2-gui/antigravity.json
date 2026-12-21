@@ -11,7 +11,8 @@
   "detectPaths": {
     "windows": [
       "%LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe",
-      "%PROGRAMFILES%\\Antigravity\\Antigravity.exe"
+      "%PROGRAMFILES%\\Antigravity\\Antigravity.exe",
+      "startapp:Antigravity"
     ],
     "macos": ["/Applications/Antigravity.app"],
     "linux": ["/usr/bin/antigravity", "/opt/Antigravity/antigravity"]

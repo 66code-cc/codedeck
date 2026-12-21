@@ -1,6 +1,6 @@
 [package]
 name = "codedeck"
-version = "0.1.2"
+version = "0.1.3"
 description = "CodeDeck by 66code — Lightweight AI Coding Agent Control Tower"
 authors = ["66code Contributors"]
 license = "MIT"

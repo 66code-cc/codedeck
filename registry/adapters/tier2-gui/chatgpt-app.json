@@ -10,6 +10,8 @@
   "detectPaths": {
     "windows": [
       "msix:OpenAI.ChatGPT",
+      "msix:OpenAI.Codex",
+      "startapp:ChatGPT",
       "%LOCALAPPDATA%\\Programs\\ChatGPT\\ChatGPT.exe"
     ],
     "macos": ["/Applications/ChatGPT.app"],

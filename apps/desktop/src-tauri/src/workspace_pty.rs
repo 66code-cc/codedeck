@@ -144,6 +144,8 @@ impl WorkspacePtyManager {
         let mut cmd = if cfg!(target_os = "windows") {
             let mut c = CommandBuilder::new("powershell.exe");
             c.arg("-NoLogo");
+            c.arg("-ExecutionPolicy");
+            c.arg("Bypass");
             c
         } else {
             let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
@@ -229,13 +231,23 @@ impl WorkspacePtyManager {
             exit_code: None,
         };
 
-        // Optionally kick off the agent binary or handoff command automatically
+        // Optionally kick off the agent using its exact resolved executable path (never bare name that hits missing PATH or .ps1!)
         let auto_cmd = initial_command.or_else(|| {
             if agent_id == "shell" {
-                None
-            } else {
-                adapter.and_then(|a| a.binary.clone())
+                return None;
             }
+            if let Some(resolved) = crate::agent_registry::resolve_agent_executable(&agent_id) {
+                if resolved.starts_with("msix:") || resolved.starts_with("startapp:") {
+                    return None;
+                }
+                if cfg!(target_os = "windows") {
+                    let escaped = resolved.replace('\'', "''");
+                    return Some(format!("& '{escaped}'"));
+                }
+                let escaped = resolved.replace('\'', "'\\''");
+                return Some(format!("'{escaped}'"));
+            }
+            adapter.and_then(|a| a.binary.clone())
         });
         if let Some(launch) = auto_cmd {
             if !launch.trim().is_empty() {

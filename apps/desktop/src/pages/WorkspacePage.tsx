@@ -204,16 +204,13 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   }
 
   const handleLaunchSession = async () => {
-    if (!selectedProject) {
-      onToast('请先添加一个本地项目目录', 'error')
-      return
-    }
     setLaunching(true)
     try {
-      let targetWt = selectedWorktree?.path || selectedProject.rootPath
-      let branch = selectedWorktree?.branch || selectedProject.defaultBranch || 'main'
+      const rootPath = selectedProject?.rootPath || ''
+      let targetWt = selectedWorktree?.path || rootPath
+      let branch = selectedWorktree?.branch || selectedProject?.defaultBranch || 'local'
 
-      if (createNewWt && newBranch.trim()) {
+      if (selectedProject && createNewWt && newBranch.trim()) {
         const wt = await ipc.createWorktree(selectedProject.rootPath, newBranch.trim())
         targetWt = wt.path
         branch = wt.branch
@@ -228,7 +225,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       const info = await ipc.spawnPtySession({
         title: `${launchAgentId} · ${branch}`,
         agentId: launchAgentId,
-        projectPath: selectedProject.rootPath,
+        projectPath: rootPath,
         worktreePath: targetWt,
         branch,
         providerId: launchProviderId,

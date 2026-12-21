@@ -698,7 +698,8 @@
     "detectPaths": {
       "windows": [
         "%LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe",
-        "%PROGRAMFILES%\\Antigravity\\Antigravity.exe"
+        "%PROGRAMFILES%\\Antigravity\\Antigravity.exe",
+        "startapp:Antigravity"
       ],
       "macos": [
         "/Applications/Antigravity.app"
@@ -747,6 +748,8 @@
     "detectPaths": {
       "windows": [
         "msix:OpenAI.ChatGPT",
+        "msix:OpenAI.Codex",
+        "startapp:ChatGPT",
         "%LOCALAPPDATA%\\Programs\\ChatGPT\\ChatGPT.exe"
       ],
       "macos": [
@@ -790,6 +793,7 @@
     "detectPaths": {
       "windows": [
         "msix:Claude_",
+        "startapp:Claude",
         "%LOCALAPPDATA%\\AnthropicClaude\\claude.exe",
         "%LOCALAPPDATA%\\Programs\\claude-desktop\\Claude.exe"
       ],
@@ -920,6 +924,7 @@
     "homepage": "https://gemini.google/desktop",
     "detectPaths": {
       "windows": [
+        "startapp:Gemini",
         "%LOCALAPPDATA%\\Programs\\Gemini\\Gemini.exe",
         "msix:Google.Gemini"
       ],

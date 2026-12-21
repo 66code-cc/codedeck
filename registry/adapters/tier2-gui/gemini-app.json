@@ -9,6 +9,7 @@
   "homepage": "https://gemini.google/desktop",
   "detectPaths": {
     "windows": [
+      "startapp:Gemini",
       "%LOCALAPPDATA%\\Programs\\Gemini\\Gemini.exe",
       "msix:Google.Gemini"
     ],

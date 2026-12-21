@@ -10,6 +10,7 @@
   "detectPaths": {
     "windows": [
       "msix:Claude_",
+      "startapp:Claude",
       "%LOCALAPPDATA%\\AnthropicClaude\\claude.exe",
       "%LOCALAPPDATA%\\Programs\\claude-desktop\\Claude.exe"
     ],

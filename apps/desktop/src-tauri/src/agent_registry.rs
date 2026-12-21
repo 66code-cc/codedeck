@@ -246,15 +246,75 @@ pub fn run_env_doctor() -> EnvDoctorReport {
     }
 }
 
+fn detect_start_apps() -> Vec<(String, String)> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut c = Command::new("powershell.exe");
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            "Get-StartApps | ForEach-Object { \"$($_.Name)|$($_.AppID)\" }",
+        ]);
+        c.creation_flags(CREATE_NO_WINDOW);
+        let Ok(out) = c.output() else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (name, app_id) = line.split_once('|')?;
+                let n = name.trim();
+                let a = app_id.trim();
+                if n.is_empty() || a.is_empty() {
+                    None
+                } else {
+                    Some((n.to_string(), a.to_string()))
+                }
+            })
+            .collect()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+}
+
+fn find_start_app_id(start_apps: &[(String, String)], query: &str) -> Option<String> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    // Exact name match first, then prefix/substring match
+    start_apps
+        .iter()
+        .find(|(name, _)| name.to_ascii_lowercase() == q)
+        .or_else(|| {
+            start_apps
+                .iter()
+                .find(|(name, app_id)| {
+                    name.to_ascii_lowercase().contains(&q)
+                        || app_id.to_ascii_lowercase().contains(&q)
+                })
+        })
+        .map(|(_, app_id)| format!("startapp:{app_id}"))
+}
+
 pub fn detect_all_agents(db: &Database) -> Vec<DetectedAgentStatus> {
     let adapters = load_all_adapters();
     let snapshots = db.list_config_snapshots(None).unwrap_or_default();
     let profiles = db.list_agent_profiles(None).unwrap_or_default();
+    let start_apps = detect_start_apps();
 
     adapters
         .into_iter()
         .map(|adapter| {
-            let (installed, executable_path, version) = detect_single_agent(&adapter);
+            let (installed, executable_path, version) = detect_single_agent(&adapter, &start_apps);
             let cfg_path = if adapter.config.path_template.is_empty() {
                 None
             } else {
@@ -340,7 +400,10 @@ fn detect_msix_package(prefix: &str) -> Option<String> {
     }
 }
 
-fn detect_single_agent(adapter: &AgentAdapterManifest) -> (bool, Option<String>, Option<String>) {
+fn detect_single_agent(
+    adapter: &AgentAdapterManifest,
+    start_apps: &[(String, String)],
+) -> (bool, Option<String>, Option<String>) {
     if let Some(ref bin) = adapter.binary {
         if let Some(exe) = find_in_path(bin) {
             let args: Vec<&str> = adapter
@@ -370,6 +433,12 @@ fn detect_single_agent(adapter: &AgentAdapterManifest) -> (bool, Option<String>,
             for raw in list {
                 if let Some(msix_prefix) = raw.strip_prefix("msix:") {
                     if let Some(found) = detect_msix_package(msix_prefix) {
+                        return (true, Some(found), None);
+                    }
+                    continue;
+                }
+                if let Some(app_name) = raw.strip_prefix("startapp:") {
+                    if let Some(found) = find_start_app_id(start_apps, app_name) {
                         return (true, Some(found), None);
                     }
                     continue;
@@ -584,6 +653,14 @@ fn probe_cmd_version(bin: &str, args: &[&str]) -> Option<String> {
     }
 }
 
+pub fn resolve_agent_executable(agent_id: &str) -> Option<String> {
+    let adapters = load_all_adapters();
+    let adapter = adapters.into_iter().find(|a| a.id == agent_id)?;
+    let start_apps = detect_start_apps();
+    let (installed, exec_path, _) = detect_single_agent(&adapter, &start_apps);
+    if installed { exec_path } else { None }
+}
+
 pub fn launch_agent_app(agent_id: &str, project_path: Option<&str>) -> Result<String, String> {
     let adapters = load_all_adapters();
     let adapter = adapters
@@ -591,7 +668,8 @@ pub fn launch_agent_app(agent_id: &str, project_path: Option<&str>) -> Result<St
         .find(|a| a.id == agent_id)
         .ok_or_else(|| format!("未找到工具适配器: {agent_id}"))?;
 
-    let (installed, exec_path, _) = detect_single_agent(&adapter);
+    let start_apps = detect_start_apps();
+    let (installed, exec_path, _) = detect_single_agent(&adapter, &start_apps);
     if !installed {
         return Err(format!("本机尚未检测到 {}，请先点击官方下载安装", adapter.name));
     }
@@ -599,35 +677,78 @@ pub fn launch_agent_app(agent_id: &str, project_path: Option<&str>) -> Result<St
 
     #[cfg(target_os = "windows")]
     {
+        // Direct AppUserModelId launch via explorer.exe shell:AppsFolder\<AppID> (works cleanly for Store/MSIX/PWA/Electron apps!)
+        if let Some(app_id) = exe.strip_prefix("startapp:") {
+            Command::new("explorer.exe")
+                .arg(format!("shell:AppsFolder\\{app_id}"))
+                .spawn()
+                .map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
+            return Ok(format!("已启动 {}", adapter.name));
+        }
+
         if let Some(pfm) = exe.strip_prefix("msix:") {
-            // Resolve exact AppUserModelId quietly via PowerShell StartApps, fallback to shell:AppsFolder
-            let ps_script = format!(
-                "$a = (Get-StartApps | Where-Object {{ $_.AppID -like '{pfm}*' }} | Select-Object -First 1).AppID; if ($a) {{ Start-Process ('shell:AppsFolder\\' + $a) }} else {{ Start-Process ('shell:AppsFolder\\{pfm}!App') }}"
-            );
+            let resolved_id = start_apps
+                .iter()
+                .find(|(_, aid)| aid.to_ascii_lowercase().starts_with(&pfm.to_ascii_lowercase()))
+                .map(|(_, aid)| aid.clone())
+                .unwrap_or_else(|| format!("{pfm}!App"));
+            Command::new("explorer.exe")
+                .arg(format!("shell:AppsFolder\\{resolved_id}"))
+                .spawn()
+                .map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
+            return Ok(format!("已启动 {}", adapter.name));
+        }
+
+        let lower = exe.to_ascii_lowercase();
+        let cwd_opt = project_path
+            .filter(|s| !s.trim().is_empty() && Path::new(s).exists())
+            .map(PathBuf::from)
+            .or_else(dirs::home_dir);
+
+        if lower.ends_with(".cmd") || lower.ends_with(".bat") || lower.ends_with(".ps1") {
+            // Open CLI tools in a visible native terminal window with ExecutionPolicy Bypass so .ps1 never errors!
+            let escaped = exe.replace('\'', "''");
+            let ps_cmd = if lower.ends_with(".ps1") {
+                format!("powershell.exe -NoExit -ExecutionPolicy Bypass -File '{escaped}'")
+            } else {
+                format!("& '{escaped}'")
+            };
             let mut c = Command::new("powershell.exe");
-            c.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script]);
-            c.creation_flags(CREATE_NO_WINDOW);
+            c.args(["-NoExit", "-ExecutionPolicy", "Bypass", "-Command", &ps_cmd]);
+            if let Some(ref dir) = cwd_opt {
+                c.current_dir(dir);
+            }
             c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
             return Ok(format!("已启动 {}", adapter.name));
         }
-        let lower = exe.to_ascii_lowercase();
-        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
-            let mut c = Command::new("cmd.exe");
-            c.args(["/D", "/C", "start", "", &exe]);
-            if let Some(dir) = project_path.filter(|s| !s.trim().is_empty()) {
-                c.arg(dir);
+
+        // For real desktop GUI executables (e.g. Antigravity.exe, Cursor.exe, Windsurf.exe),
+        // launch detached via explorer / Start-Process so Tauri never blocks or drops its window
+        let escaped_exe = exe.replace('\'', "''");
+        let ps_launch = if adapter.supports_worktree {
+            if let Some(dir) = project_path.filter(|s| !s.trim().is_empty() && Path::new(s).exists()) {
+                let escaped_dir = dir.replace('\'', "''");
+                format!("Start-Process -FilePath '{escaped_exe}' -ArgumentList '\"{escaped_dir}\"'")
+            } else {
+                format!("Start-Process -FilePath '{escaped_exe}'")
             }
-            c.creation_flags(CREATE_NO_WINDOW);
+        } else if adapter.tier == "tier1-cli" {
+            // Real CLI .exe (e.g., codex.exe): open inside a clean visible PowerShell window
+            let mut c = Command::new("powershell.exe");
+            c.args(["-NoExit", "-ExecutionPolicy", "Bypass", "-Command", &format!("& '{escaped_exe}'")]);
+            if let Some(ref dir) = cwd_opt {
+                c.current_dir(dir);
+            }
             c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
+            return Ok(format!("已启动 {}", adapter.name));
         } else {
-            let mut c = Command::new(&exe);
-            if adapter.supports_worktree {
-                if let Some(dir) = project_path.filter(|s| !s.trim().is_empty()) {
-                    c.arg(dir);
-                }
-            }
-            c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
-        }
+            format!("Start-Process -FilePath '{escaped_exe}'")
+        };
+
+        let mut c = Command::new("powershell.exe");
+        c.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_launch]);
+        c.creation_flags(CREATE_NO_WINDOW);
+        c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
         return Ok(format!("已启动 {}", adapter.name));
     }
 
@@ -1307,8 +1428,11 @@ async fn run_shell_installer(
 
     if ok {
         Ok("INSTALLED".into())
+    } else if status.code() == Some(-1978335189) {
+        // Winget 0x8A15002B = APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE (already installed / up to date)
+        Ok("ALREADY_INSTALLED".into())
     } else {
-        Err(format!("安装退出码 {:?}", status.code()))
+        Err(format!("安装未完成（退出码 {:?}），可改用「打开官方下载页」自行安装", status.code()))
     }
 }
 
