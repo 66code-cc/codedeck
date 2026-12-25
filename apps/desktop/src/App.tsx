@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Sidebar, type NavTab } from '@/components/Sidebar'
 import { CommandPalette } from '@/components/CommandPalette'
+import { FeedbackModal } from '@/components/FeedbackModal'
 import { LoginScreen } from '@/pages/LoginScreen'
 import { QuickStartPage } from '@/pages/QuickStartPage'
 import { WorkspacePage } from '@/pages/WorkspacePage'
@@ -32,6 +33,7 @@ export const App: React.FC = () => {
   )
   const [locale, setLocale] = useState<Locale>('zh')
   const [cmdOpen, setCmdOpen] = useState(false)
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
 
   const [bootChecked, setBootChecked] = useState(false)
   const [forceLoginScreen, setForceLoginScreen] = useState(
@@ -150,6 +152,7 @@ export const App: React.FC = () => {
         setCmdOpen((v) => !v)
       } else if (e.key === 'Escape') {
         setCmdOpen(false)
+        setFeedbackOpen(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -225,6 +228,7 @@ export const App: React.FC = () => {
         <LoginScreen
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onOpenFeedback={() => setFeedbackOpen(true)}
           onComplete={async () => {
             await Promise.all([refreshAuth(), refreshProviders(), refreshAgents()])
             setForceLoginScreen(false)
@@ -235,6 +239,13 @@ export const App: React.FC = () => {
             setForceLoginScreen(false)
             setSkippedLogin(true)
           }}
+          onToast={pushToast}
+        />
+        <FeedbackModal
+          open={feedbackOpen}
+          currentPage="login"
+          auth={auth}
+          onClose={() => setFeedbackOpen(false)}
           onToast={pushToast}
         />
         {toastPortal}
@@ -257,6 +268,7 @@ export const App: React.FC = () => {
         proxy={proxy}
         updateInfo={updateInfo}
         onOpenCommand={() => setCmdOpen(true)}
+        onOpenFeedback={() => setFeedbackOpen(true)}
       />
 
       <main className="flex-1 min-w-0 h-full overflow-hidden">
@@ -337,6 +349,14 @@ export const App: React.FC = () => {
         onNavigate={setActiveTab}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         theme={theme}
+      />
+
+      <FeedbackModal
+        open={feedbackOpen}
+        currentPage={activeTab}
+        auth={auth}
+        onClose={() => setFeedbackOpen(false)}
+        onToast={pushToast}
       />
 
       {toastPortal}

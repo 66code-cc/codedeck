@@ -1575,6 +1575,52 @@ export const ipc = {
     return this.submitPlazaAction('/api/v1/plaza/submissions', payload)
   },
 
+  async submitUserFeedback(payload: {
+    category: 'bug' | 'feature' | 'question'
+    description: string
+    contact?: string
+    appVersion?: string
+    osInfo?: string
+    currentPage?: string
+    diagnostics?: Record<string, unknown>
+  }): Promise<{ ok: boolean; ticketCode?: string; message: string }> {
+    const base = await this.getPlazaBase()
+    const token = isTauriRuntime() ? await invoke<string | null>('get_plaza_auth_token') : null
+    try {
+      const res = await fetch(`${base.replace(/\/$/, '')}/api/v1/plaza/feedback`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8000),
+      })
+      const data = (await res.json().catch(() => ({}))) as {
+        ticketCode?: string
+        message?: string
+        error?: string
+      }
+      if (res.ok) {
+        return {
+          ok: true,
+          ticketCode: data.ticketCode,
+          message: data.message || '反馈已提交给运营团队',
+        }
+      }
+      return { ok: false, message: data.error || data.message || `HTTP ${res.status}` }
+    } catch (err) {
+      if (!isTauriRuntime()) {
+        return {
+          ok: true,
+          ticketCode: 'FB-DEMO01',
+          message: '预览模式：已模拟提交反馈（FB-DEMO01）',
+        }
+      }
+      return { ok: false, message: `提交失败，请检查网络：${String(err)}` }
+    }
+  },
+
   async submitPlazaAction(
     path: string,
     body?: Record<string, unknown>,
@@ -1773,13 +1819,13 @@ export const ipc = {
   async checkAppUpdate(): Promise<AppUpdateInfo> {
     if (isTauriRuntime()) return invoke('check_app_update_cmd')
     return {
-      currentVersion: '0.1.4',
-      latestVersion: '0.1.4',
+      currentVersion: '0.1.5',
+      latestVersion: '0.1.5',
       hasUpdate: false,
       isPrerelease: true,
-      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.4',
-      notes: 'CodeDeck v0.1.4 Preview',
-      assetName: 'CodeDeck_0.1.4_x64-setup.exe',
+      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.5',
+      notes: 'CodeDeck v0.1.5 Preview',
+      assetName: 'CodeDeck_0.1.5_x64-setup.exe',
       assetUrl: null,
       assetSizeBytes: 0,
       publishedAt: new Date().toISOString(),

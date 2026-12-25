@@ -16,6 +16,7 @@ export interface Env {
   BUNDLES: R2Bucket
   AUTH_API_BASE: string
   CORS_ORIGIN?: string
+  FEEDBACK_WEBHOOK_URL?: string
 }
 
 interface VerifiedUser {
@@ -617,6 +618,131 @@ app.put('/api/v1/plaza/sync/manifest', async (c) => {
     .bind(user.id, String(body.deviceId || 'unknown'), serialized, hash, now)
     .run()
   return c.json({ ok: true, contentHash: hash, updatedAt: now })
+})
+
+function scrubAccidentalSecrets(raw: string): string {
+  return raw
+    .replace(/\bsk-[a-zA-Z0-9_-]{16,}\b/g, '[REDACTED_API_KEY]')
+    .replace(/\bBearer\s+[a-zA-Z0-9._-]{20,}\b/gi, 'Bearer [REDACTED_TOKEN]')
+}
+
+// Public + Authenticated User Bug Report & Feedback Endpoint
+app.post('/api/v1/plaza/feedback', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    category?: string
+    description?: string
+    contact?: string
+    appVersion?: string
+    osInfo?: string
+    currentPage?: string
+    diagnostics?: Record<string, unknown>
+  }
+
+  const category = ['bug', 'feature', 'question'].includes(String(body.category || ''))
+    ? String(body.category)
+    : 'bug'
+  const rawDesc = String(body.description || '').trim()
+  if (rawDesc.length < 4) {
+    return c.json({ error: '请至少填写 4 个字的问题描述，方便我们排查' }, 400)
+  }
+
+  const description = scrubAccidentalSecrets(rawDesc.slice(0, 4000))
+  const contact = scrubAccidentalSecrets(String(body.contact || '').trim().slice(0, 200))
+  const appVersion = String(body.appVersion || '').trim().slice(0, 40)
+  const osInfo = String(body.osInfo || '').trim().slice(0, 120)
+  const currentPage = String(body.currentPage || '').trim().slice(0, 64)
+  const diagJson = scrubAccidentalSecrets(JSON.stringify(body.diagnostics || {}).slice(0, 4000))
+
+  // Attach verified 66code account identity if logged in (never required so BYOK / login-blocked users can still submit!)
+  const user = await verify66codeUser(c.req.header('Authorization'), c.env).catch(() => null)
+
+  const id = crypto.randomUUID()
+  const ticketCode = `FB-${id.slice(0, 6).toUpperCase()}`
+  const now = new Date().toISOString()
+
+  await c.env.DB.prepare(
+    `INSERT INTO plaza_feedback (
+      id, ticket_code, category, description, contact, app_version, os_info, current_page,
+      user_id, username, user_email, diagnostics_json, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+  )
+    .bind(
+      id,
+      ticketCode,
+      category,
+      description,
+      contact,
+      appVersion,
+      osInfo,
+      currentPage,
+      user?.id ?? null,
+      user?.username ?? '',
+      user?.email ?? '',
+      diagJson,
+      now,
+    )
+    .run()
+
+  // Optional operator webhook alert (Feishu / DingTalk / Slack / custom webhook)
+  if (c.env.FEEDBACK_WEBHOOK_URL && c.env.FEEDBACK_WEBHOOK_URL.startsWith('https://')) {
+    const webhookUrl = c.env.FEEDBACK_WEBHOOK_URL
+    const text = `[CodeDeck ${ticketCode}] (${category}) v${appVersion || '?'} | ${osInfo || '?'} | ${currentPage || '?'}\n用户：${user?.username || user?.email || '匿名'} | 联系：${contact || '未填'}\n内容：${description.slice(0, 500)}`
+    void fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        msg_type: 'text',
+        content: { text },
+        text,
+        ticketCode,
+        category,
+        description,
+      }),
+    }).catch(() => {})
+  }
+
+  return c.json(
+    {
+      ok: true,
+      id,
+      ticketCode,
+      message: `反馈已提交（编号 ${ticketCode}），运营团队已收到并会尽快跟进`,
+    },
+    201,
+  )
+})
+
+// Admin Feedback Inbox (gated by 66code admin role)
+app.get('/api/v1/plaza/admin/feedback', async (c) => {
+  const user = await verify66codeUser(c.req.header('Authorization'), c.env)
+  if (!user || user.role !== 'admin') return c.json({ error: '需要管理员权限' }, 403)
+  const status = c.req.query('status')
+  const limit = Math.min(200, Math.max(10, Number(c.req.query('limit') || 50)))
+  const res = status
+    ? await c.env.DB.prepare(
+        'SELECT * FROM plaza_feedback WHERE status = ? ORDER BY created_at DESC LIMIT ?',
+      )
+        .bind(status, limit)
+        .all()
+    : await c.env.DB.prepare('SELECT * FROM plaza_feedback ORDER BY created_at DESC LIMIT ?')
+        .bind(limit)
+        .all()
+  return c.json({ items: res.results || [] })
+})
+
+app.post('/api/v1/plaza/admin/feedback/:id/status', async (c) => {
+  const user = await verify66codeUser(c.req.header('Authorization'), c.env)
+  if (!user || user.role !== 'admin') return c.json({ error: '需要管理员权限' }, 403)
+  const id = c.req.param('id')
+  const body = (await c.req.json().catch(() => ({}))) as { status?: string }
+  const nextStatus = String(body.status || '')
+  if (!['open', 'in_progress', 'resolved', 'closed'].includes(nextStatus)) {
+    return c.json({ error: '无效状态' }, 400)
+  }
+  await c.env.DB.prepare('UPDATE plaza_feedback SET status = ? WHERE id = ?')
+    .bind(nextStatus, id)
+    .run()
+  return c.json({ ok: true, id, status: nextStatus })
 })
 
 export default {

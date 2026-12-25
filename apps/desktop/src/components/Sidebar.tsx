@@ -14,6 +14,7 @@ import {
   Search,
   Languages,
   ShieldCheck,
+  MessageSquareWarning,
 } from 'lucide-react'
 import { BrandMark } from './BrandMark'
 import { t, type Locale } from '@/lib/i18n'
@@ -35,6 +36,7 @@ interface SidebarProps {
   proxy: ProxyStatus | null
   updateInfo?: AppUpdateInfo | null
   onOpenCommand: () => void
+  onOpenFeedback: () => void
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; icon: React.FC<{ size?: number }>; labelKey: Parameters<typeof t>[1] }> = [
@@ -60,6 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   proxy,
   updateInfo,
   onOpenCommand,
+  onOpenFeedback,
 }) => {
   return (
     <aside
@@ -82,7 +85,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="flex flex-col leading-tight truncate">
               <span className="text-[14px] font-semibold tracking-tight text-fg flex items-center gap-1.5">
                 CodeDeck
-                <span className="font-mono text-[11px] font-normal text-fg-tertiary">v0.1.4</span>
+                <span className="font-mono text-[11px] font-normal text-fg-tertiary">v0.1.5</span>
               </span>
               <span className="text-[11px] text-fg-tertiary">by 66code</span>
             </div>
@@ -216,6 +219,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Wallet size={15} style={{ color: 'var(--brand)' }} />
           </button>
         )}
+
+        <button
+          onClick={onOpenFeedback}
+          className="w-full flex items-center gap-2 h-8 px-2.5 rounded-[8px] text-[12px] font-medium cursor-pointer transition-colors"
+          style={{
+            background: 'var(--bg-2)',
+            border: '1px solid var(--border-subtle)',
+            color: 'var(--text-secondary)',
+            justifyContent: collapsed ? 'center' : 'flex-start',
+          }}
+          title={locale === 'zh' ? '反馈 Bug 或建议给运营团队' : 'Report a Bug / Feedback'}
+        >
+          <MessageSquareWarning size={14} style={{ color: 'var(--brand)' }} />
+          {!collapsed && <span>{locale === 'zh' ? '问题反馈' : 'Report Issue'}</span>}
+        </button>
 
         <div className={`flex items-center ${collapsed ? 'flex-col gap-1' : 'justify-between'}`}>
           <button

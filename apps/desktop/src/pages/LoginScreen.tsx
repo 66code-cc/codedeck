@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react'
-import { KeyRound, ArrowRight, Sun, Moon, Github, Globe, ShieldCheck, ArrowLeft, Loader2 } from 'lucide-react'
+import { KeyRound, ArrowRight, Sun, Moon, Github, Globe, ShieldCheck, ArrowLeft, Loader2, MessageSquareWarning } from 'lucide-react'
 import { BrandMark } from '@/components/BrandMark'
 import { ipc } from '@/lib/ipc'
 
 interface LoginScreenProps {
   theme: 'dark' | 'light'
   onToggleTheme: () => void
+  onOpenFeedback: () => void
   onComplete: () => Promise<void>
   onSkip: () => void
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
@@ -14,6 +15,7 @@ interface LoginScreenProps {
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   theme,
   onToggleTheme,
+  onOpenFeedback,
   onComplete,
   onSkip,
   onToast,
@@ -186,10 +188,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <span className="text-[14px] font-semibold tracking-tight text-fg">CodeDeck</span>
           <span className="text-[11.5px] text-fg-tertiary">by 66code</span>
         </div>
-        <button onClick={onToggleTheme} className="btn-ghost !h-8 text-[12px]">
-          {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-          <span>{theme === 'dark' ? '浅色' : '深色'}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button onClick={onOpenFeedback} className="btn-ghost !h-8 text-[12px]">
+            <MessageSquareWarning size={14} style={{ color: 'var(--brand)' }} />
+            <span>问题反馈</span>
+          </button>
+          <button onClick={onToggleTheme} className="btn-ghost !h-8 text-[12px]">
+            {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            <span>{theme === 'dark' ? '浅色' : '深色'}</span>
+          </button>
+        </div>
       </header>
 
       {/* Spacious centered login stage */}

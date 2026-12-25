@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-pub const CODEDECK_UA: &str = "CodeDeck/0.1.4 (Desktop; MIT; +https://github.com/66code-cc/codedeck)";
+pub const CODEDECK_UA: &str = "CodeDeck/0.1.5 (Desktop; MIT; +https://github.com/66code-cc/codedeck)";
 pub const DEFAULT_66CODE_API: &str = "https://api.66code.cc";
 pub const DEFAULT_66CODE_WEB: &str = "https://www.66code.cc";
 const KEYRING_SERVICE: &str = "cc.66code.codedeck";

@@ -115,6 +115,7 @@ const env = {
   BUNDLES: r2Adapter,
   AUTH_API_BASE,
   CORS_ORIGIN: process.env.CORS_ORIGIN || '*',
+  FEEDBACK_WEBHOOK_URL: process.env.FEEDBACK_WEBHOOK_URL || '',
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
