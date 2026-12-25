@@ -162,9 +162,18 @@ app.get('/api/v1/plaza/items', async (c) => {
     : 'skill'
   const subcat = (c.req.query('subcat') || 'all').trim().toLowerCase()
   const q = (c.req.query('q') || '').trim()
+  const slugsRaw = (c.req.query('slugs') || '').trim()
+  const slugFilterSet = slugsRaw
+    ? new Set(
+        slugsRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      )
+    : null
   const sort = c.req.query('sort') || 'featured'
   const page = Math.max(1, Number(c.req.query('page') || 1))
-  const limit = Math.min(60, Math.max(6, Number(c.req.query('limit') || 24)))
+  const limit = Math.min(100, Math.max(6, Number(c.req.query('limit') || 24)))
   const includeOnline = c.req.query('online') !== '0'
 
   // 1. Load local curated/official/community DB rows
@@ -229,7 +238,8 @@ app.get('/api/v1/plaza/items', async (c) => {
 
   const pushIfMatch = (item: AggregatedPlazaItem, checkQuery: boolean) => {
     if (seenSlugs.has(item.slug)) return
-    if (subcat !== 'all') {
+    if (slugFilterSet && !slugFilterSet.has(item.slug)) return
+    if (!slugFilterSet && subcat !== 'all') {
       if (subcat === 'official') {
         if (item.sourceType !== 'official' && !item.featured) return
       } else if (subcat === 'github') {

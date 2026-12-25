@@ -834,21 +834,45 @@ struct SnapshotFileEntry {
     path: String,
     existed: bool,
     content: Option<String>,
+    #[serde(default)]
+    raw_bytes_b64: Option<String>,
 }
 
-fn capture_file_entry(path: &Path) -> SnapshotFileEntry {
-    if path.exists() {
-        SnapshotFileEntry {
-            path: path.to_string_lossy().to_string(),
-            existed: true,
-            content: std::fs::read_to_string(path).ok(),
+/// P0-2: Only treat `NotFound` as a missing/new file. Any non-UTF-8 encoding (e.g. UTF-16 LE BOM)
+/// or permission error aborts BEFORE modifying any file on disk!
+fn read_optional_utf8_file(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {
+            format!(
+                "原配置文件 {} 不是 UTF-8 编码（如 UTF-16），为防破坏原内容已中止自动修改",
+                path.display()
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("无法读取原配置文件 {} ({e})，已中止写入", path.display())),
+    }
+}
+
+/// P0-2: Capture exact original bytes lossless into the snapshot so rollback NEVER writes empty bytes.
+fn capture_file_entry(path: &Path) -> Result<SnapshotFileEntry, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let content = String::from_utf8(bytes.clone()).ok();
+            Ok(SnapshotFileEntry {
+                path: path.to_string_lossy().to_string(),
+                existed: true,
+                content,
+                raw_bytes_b64: Some(STANDARD.encode(&bytes)),
+            })
         }
-    } else {
-        SnapshotFileEntry {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SnapshotFileEntry {
             path: path.to_string_lossy().to_string(),
             existed: false,
             content: None,
-        }
+            raw_bytes_b64: None,
+        }),
+        Err(e) => Err(format!("快照备份原文件 {} 失败 ({e})", path.display())),
     }
 }
 
@@ -857,10 +881,36 @@ fn encode_multi_snapshot(entries: &[SnapshotFileEntry]) -> Result<String, String
     Ok(format!("{MULTI_SNAPSHOT_HEADER}{json_body}"))
 }
 
+fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
+    }
+    let tmp = path.with_extension("codedeck.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("写入临时配置失败: {e}"))?;
+    std::fs::rename(&tmp, path)
+        .or_else(|_| {
+            std::fs::copy(&tmp, path)?;
+            let _ = std::fs::remove_file(&tmp);
+            Ok::<(), std::io::Error>(())
+        })
+        .map_err(|e| format!("原子替换配置失败: {e}"))?;
+    Ok(())
+}
+
 fn restore_file_entry(entry: &SnapshotFileEntry) -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
     let p = PathBuf::from(&entry.path);
     if entry.existed {
-        atomic_write(&p, entry.content.as_deref().unwrap_or(""))
+        if let Some(ref b64) = entry.raw_bytes_b64 {
+            let bytes = STANDARD
+                .decode(b64)
+                .map_err(|e| format!("解码快照原始字节失败 ({}): {e}", entry.path))?;
+            return atomic_write_bytes(&p, &bytes);
+        }
+        if let Some(ref text) = entry.content {
+            return atomic_write(&p, text);
+        }
+        return Err(format!("快照缺少原文件 {} 的内容，已中止回滚以防覆写为空文件", entry.path));
     } else if p.exists() {
         std::fs::remove_file(&p).map_err(|e| format!("移除新建配置文件 {} 失败: {e}", entry.path))
     } else {
@@ -894,18 +944,22 @@ pub fn apply_agent_config(
         .map(str::to_string)
         .or_else(|| adapter.config.default_model.clone());
 
-    let previous = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+    // P0-2: Strictly validate readability & UTF-8 BEFORE creating snapshot or writing anything!
+    let previous = read_optional_utf8_file(&cfg_path)?.unwrap_or_default();
 
-    // P0-4: Multi-file atomic snapshot capturing existence + exact contents of primary AND companion files (e.g. Gemini .env)
-    let mut snapshot_entries = vec![capture_file_entry(&cfg_path)];
+    let mut snapshot_entries = vec![capture_file_entry(&cfg_path)?];
     let gemini_env_path = if adapter.id == "gemini-cli" {
         cfg_path.parent().map(|p| p.join(".env"))
     } else {
         None
     };
-    if let Some(ref env_p) = gemini_env_path {
-        snapshot_entries.push(capture_file_entry(env_p));
-    }
+    let existing_gemini_env = if let Some(ref env_p) = gemini_env_path {
+        let env_txt = read_optional_utf8_file(env_p)?.unwrap_or_default();
+        snapshot_entries.push(capture_file_entry(env_p)?);
+        Some(env_txt)
+    } else {
+        None
+    };
     let snapshot_payload = encode_multi_snapshot(&snapshot_entries)?;
 
     let (next_content, companion_write) = match adapter.id.as_str() {
@@ -919,7 +973,7 @@ pub fn apply_agent_config(
         ),
         "gemini-cli" => {
             let env_p = gemini_env_path.clone().ok_or_else(|| "无法定位 Gemini .env 目录".to_string())?;
-            let existing_env = std::fs::read_to_string(&env_p).unwrap_or_default();
+            let existing_env = existing_gemini_env.unwrap_or_default();
             let (settings_out, env_out) = build_gemini_cli_config_bundle(
                 &previous,
                 &existing_env,
@@ -1827,7 +1881,10 @@ mod tests {
         std::fs::write(&settings_p, orig_settings).unwrap();
         std::fs::write(&env_p, orig_env).unwrap();
 
-        let entries = vec![capture_file_entry(&settings_p), capture_file_entry(&env_p)];
+        let entries = vec![
+            capture_file_entry(&settings_p).unwrap(),
+            capture_file_entry(&env_p).unwrap(),
+        ];
         let snap_payload = encode_multi_snapshot(&entries).unwrap();
         let snap = db
             .save_config_snapshot("gemini-cli", &settings_p.to_string_lossy(), &snap_payload, "proxy-takeover")
@@ -1867,5 +1924,33 @@ mod tests {
         // Malformed JSON must fail rather than wipe user file
         let err = build_generic_json_config("{ broken json", oc, "https://api.66code.cc/v1", "sk-66", None);
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn p0_2_non_utf8_file_aborts_before_write_and_raw_bytes_snapshot_is_lossless() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_at(&dir.path().join("p02_enc.sqlite")).unwrap();
+        let env_p = dir.path().join(".env");
+        // UTF-16 LE BOM + "UNIT=C\r\n" (18 bytes)
+        let mut utf16_bytes: Vec<u8> = vec![0xFF, 0xFE];
+        for ch in "UNIT=C\r\n".encode_utf16() {
+            utf16_bytes.extend_from_slice(&ch.to_le_bytes());
+        }
+        assert_eq!(utf16_bytes.len(), 18);
+        std::fs::write(&env_p, &utf16_bytes).unwrap();
+
+        // read_optional_utf8_file MUST reject UTF-16 LE instead of silently returning empty string!
+        assert!(read_optional_utf8_file(&env_p).is_err());
+        assert_eq!(std::fs::read(&env_p).unwrap(), utf16_bytes);
+
+        // And capture_file_entry + restore_config_snapshot MUST preserve exact 18 bytes losslessly!
+        let entry = capture_file_entry(&env_p).unwrap();
+        let payload = encode_multi_snapshot(&[entry]).unwrap();
+        let snap = db
+            .save_config_snapshot("gemini-cli", &env_p.to_string_lossy(), &payload, "test-raw-bytes")
+            .unwrap();
+        std::fs::write(&env_p, b"CORRUPTED").unwrap();
+        restore_config_snapshot(&db, &snap.id).unwrap();
+        assert_eq!(std::fs::read(&env_p).unwrap(), utf16_bytes);
     }
 }

@@ -10,7 +10,7 @@ interface FeedbackModalProps {
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
-const APP_VERSION = '0.1.5'
+const APP_VERSION = '0.1.6'
 
 export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   open,
@@ -63,11 +63,12 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             }
           : {},
       })
-      if (!res.ok) {
-        onToast(res.message || '提交失败，请稍后重试', 'error')
+      // P2-2: Require a real verified ticketCode before confirming submission or clearing user draft!
+      if (!res.ok || !res.ticketCode) {
+        onToast(res.message || '未能确认反馈已送达，请保留草稿稍后重试', 'error')
         return
       }
-      setSubmittedTicket(res.ticketCode || 'FB-OK')
+      setSubmittedTicket(res.ticketCode)
       setDescription('')
       onToast(res.message || '问题反馈已提交给运营团队', 'success')
     } catch (err) {

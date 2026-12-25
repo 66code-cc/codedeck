@@ -85,11 +85,18 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
     onToast(`已导出 ${fmt.toUpperCase()} 会话档案`, 'success')
   }
 
+  // P1-7: Only allow handing off to INSTALLED CLI agents that support embedded PTY!
+  const cliAgents = agents.filter((a) => a.installed && a.adapter.supportsEmbeddedPty)
+
   const handlePrepareHandoff = async () => {
     if (!selected) return
     const pkg = await ipc.buildHandoffPackage(selected.uuid)
     setHandoffPkg(pkg)
-    setHandoffTargetAgent(selected.agentId === 'claude-code' ? 'codex' : 'claude-code')
+    const preferred =
+      cliAgents.find((a) => a.adapter.id !== selected.agentId)?.adapter.id ||
+      cliAgents[0]?.adapter.id ||
+      ''
+    setHandoffTargetAgent(preferred)
   }
 
   const handleResumeNative = async () => {
@@ -106,8 +113,6 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
       onToast(String(err), 'error')
     }
   }
-
-  const cliAgents = agents.filter((a) => a.adapter.supportsEmbeddedPty)
 
   return (
     <div className="h-full flex overflow-hidden">
@@ -316,18 +321,27 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
             </div>
 
             <div className="mb-3">
-              <label className="block text-[12px] text-fg-secondary mb-1.5">交给哪位 Agent 继续？</label>
-              <select
-                value={handoffTargetAgent}
-                onChange={(e) => setHandoffTargetAgent(e.target.value)}
-                className="input-field"
-              >
-                {cliAgents.map((a) => (
-                  <option key={a.adapter.id} value={a.adapter.id}>
-                    {a.adapter.name} ({a.adapter.vendor})
-                  </option>
-                ))}
-              </select>
+              <label className="block text-[12px] text-fg-secondary mb-1.5">交给哪位已安装的终端 Agent 继续？</label>
+              {cliAgents.length > 0 ? (
+                <select
+                  value={handoffTargetAgent}
+                  onChange={(e) => setHandoffTargetAgent(e.target.value)}
+                  className="input-field"
+                >
+                  {cliAgents.map((a) => (
+                    <option key={a.adapter.id} value={a.adapter.id}>
+                      {a.adapter.name} ({a.adapter.vendor}) · 已安装
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div
+                  className="p-2.5 rounded-[8px] text-[12px]"
+                  style={{ background: 'var(--warning-soft)', color: 'var(--warning-text)' }}
+                >
+                  本机暂未检测到已安装的终端 CLI Agent（如 Claude Code / Codex CLI），可先复制下方摘要手动粘贴。
+                </div>
+              )}
             </div>
 
             <textarea
@@ -343,7 +357,22 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
                 取消
               </button>
               <button
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(handoffPkg.handoffPrompt)
+                    onToast('交接摘要已复制到剪贴板', 'success')
+                  } catch {
+                    onToast('复制失败，请手动全选文本框内容复制', 'error')
+                  }
+                }}
+                className="btn-secondary"
+              >
+                仅复制摘要
+              </button>
+              <button
+                disabled={!handoffTargetAgent || cliAgents.length === 0}
                 onClick={() => {
+                  if (!handoffTargetAgent) return
                   onLaunchHandoff({
                     agentId: handoffTargetAgent,
                     projectPath: handoffPkg.projectPath,
@@ -354,7 +383,7 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
                 className="btn-primary"
               >
                 <ArrowRightLeft size={14} />
-                <span>在工作台拉起 {handoffTargetAgent}</span>
+                <span>{handoffTargetAgent ? `在工作台拉起 ${handoffTargetAgent}` : '暂无可用目标'}</span>
               </button>
             </div>
           </div>

@@ -69,9 +69,10 @@ export const RouterPage: React.FC<RouterPageProps> = ({
   const [importJson, setImportJson] = useState('')
   const [importPass, setImportPass] = useState('')
 
-  // Auto-update
+  // Auto-update & Global Takeover lock
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [togglingGlobal, setTogglingGlobal] = useState(false)
 
   const loadAll = async () => {
     const [r, b, l, an, h] = await Promise.all([
@@ -80,6 +81,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
       ipc.listProxyLogs(40),
       ipc.getProxyAnalytics(14),
       ipc.get66codeChannelStatus(),
+      onRefreshProxy(),
     ])
     setRules(r)
     setBudget(b)
@@ -93,14 +95,25 @@ export const RouterPage: React.FC<RouterPageProps> = ({
   }, [])
 
   const handleToggleGlobal = async () => {
+    if (togglingGlobal) return
+    setTogglingGlobal(true)
     const next = !proxy?.globalTakeoverEnabled
     try {
-      await ipc.toggleGlobalProxy(next, ['claude-code', 'codex', 'gemini-cli', 'opencode'])
+      const updated = await ipc.toggleGlobalProxy(next, ['claude-code', 'codex', 'gemini-cli', 'opencode'])
       await onRefreshProxy()
-      onToast(next ? '已开启全局智能路由（退出客户端自动还原）' : '已切换回直连模式', 'success')
+      if (next && updated?.takeoverWarnings && updated.takeoverWarnings.length > 0) {
+        onToast(
+          `部分工具已开启接管；以下工具跳过或失败：${updated.takeoverWarnings.join('；')}`,
+          'info',
+        )
+      } else {
+        onToast(next ? '已开启全局智能路由（退出客户端自动还原）' : '已切换回直连模式', 'success')
+      }
     } catch (err) {
       await onRefreshProxy()
       onToast(String(err), 'error')
+    } finally {
+      setTogglingGlobal(false)
     }
   }
 
@@ -246,10 +259,9 @@ export const RouterPage: React.FC<RouterPageProps> = ({
               <button
                 onClick={async () => {
                   try {
-                    const updated = await ipc.resumeProxyBudget(20)
-                    if (updated) setBudget(updated)
+                    await ipc.resumeProxyBudget(20)
                     await onRefreshProxy()
-                    onToast('已解除预算暂停并临时放宽 ¥20 额度', 'success')
+                    onToast('已为今日临时加额 +¥20（长期日限额不变，明日自动恢复）', 'success')
                   } catch (err) {
                     onToast(String(err), 'error')
                   }
@@ -258,7 +270,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                 style={{ background: 'var(--warning)' }}
               >
                 <Play size={13} />
-                <span>解除暂停 (+¥20)</span>
+                <span>今日临时加额 (+¥20)</span>
               </button>
             )}
             <button
@@ -276,6 +288,46 @@ export const RouterPage: React.FC<RouterPageProps> = ({
           </div>
         </div>
 
+        {/* P1-5: Per-Session Budget Circuit Breaker Resume Banner */}
+        {proxy?.pausedSessions && proxy.pausedSessions.length > 0 && (
+          <div
+            className="surface-card p-3.5 flex flex-col gap-2"
+            style={{ background: 'var(--warning-soft)', borderColor: 'var(--warning)' }}
+          >
+            <div className="text-[12.5px] font-semibold" style={{ color: 'var(--warning-text)' }}>
+              以下终端会话已触发单会话预算上限（其它会话不受影响）：
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {proxy.pausedSessions.map((ps) => (
+                <div
+                  key={ps.token}
+                  className="flex items-center gap-2.5 px-3 py-1.5 rounded-[8px] text-[12px]"
+                  style={{ background: 'var(--bg-2)', border: '1px solid var(--border-subtle)' }}
+                >
+                  <span className="font-mono font-medium text-fg">{ps.agentId}</span>
+                  <span className="font-mono num text-fg-secondary">
+                    已用 ¥{ps.spendYuan.toFixed(2)} / 上限 ¥{ps.effectiveLimitYuan.toFixed(2)}
+                  </span>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await ipc.resumeProxyBudget(15, ps.token)
+                        await onRefreshProxy()
+                        onToast(`已放行 ${ps.agentId} 会话（临时追加 +¥15）`, 'success')
+                      } catch (err) {
+                        onToast(String(err), 'error')
+                      }
+                    }}
+                    className="btn-primary !h-6 !px-2 text-[11px]"
+                  >
+                    放行 (+¥15)
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* ================= PRIMARY FOCUS: Spend Overview + 14-Day Trend ================= */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
           <div className="surface-card p-4">
@@ -284,7 +336,10 @@ export const RouterPage: React.FC<RouterPageProps> = ({
               ¥{(proxy?.todaySpendYuan ?? 0).toFixed(2)}
             </div>
             <div className="text-[12px] text-fg-tertiary mt-1 num">
-              单日上限 ¥{budget.dailyHardLimitYuan}
+              长期日上限 ¥{budget.dailyHardLimitYuan}
+              {proxy?.todayBonusYuan && proxy.todayBonusYuan > 0
+                ? `（今日临时 +¥${proxy.todayBonusYuan.toFixed(0)}）`
+                : ''}
             </div>
           </div>
 
@@ -505,9 +560,14 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                 </div>
                 <button
                   onClick={handleToggleGlobal}
+                  disabled={togglingGlobal}
                   className={proxy?.globalTakeoverEnabled ? 'btn-primary w-full' : 'btn-secondary w-full'}
                 >
-                  {proxy?.globalTakeoverEnabled ? '已开启（点击还原直连）' : '开启全局接管'}
+                  {togglingGlobal
+                    ? '处理中...'
+                    : proxy?.globalTakeoverEnabled
+                      ? '已开启（点击还原直连）'
+                      : '开启全局接管'}
                 </button>
               </div>
 
@@ -534,7 +594,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                     客户端版本更新
                   </div>
                   <p className="text-[12px] text-fg-secondary mt-1">
-                    当前版本 v0.1.5，支持检测 GitHub 最新版并应用内直下更新。
+                    当前版本 v0.1.6，支持检测 GitHub 最新版并应用内直下更新。
                   </p>
                 </div>
                 {updateInfo?.hasUpdate ? (

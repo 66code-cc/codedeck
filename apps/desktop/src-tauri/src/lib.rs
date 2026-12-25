@@ -659,8 +659,14 @@ fn update_proxy_budget(
 }
 
 #[tauri::command]
-fn resume_proxy_budget(state: State<'_, AppState>, extra_yuan: Option<f64>) -> Result<ProxyBudgetConfig, String> {
-    state.proxy.resume_budget_pause(extra_yuan)
+fn resume_proxy_budget(
+    state: State<'_, AppState>,
+    extra_yuan: Option<f64>,
+    session_token: Option<String>,
+) -> Result<ProxyBudgetConfig, String> {
+    state
+        .proxy
+        .resume_budget_pause(extra_yuan, session_token.as_deref())
 }
 
 #[tauri::command]
@@ -1204,7 +1210,8 @@ mod regression_v014_tests {
     fn p0_1_logout_clears_66code_binding_and_never_hijacks_byok() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open_at(&dir.path().join("p01.db")).unwrap());
-        let vault = Arc::new(AccountVault::new().unwrap());
+        // P1-8: Always use isolated test vault — NEVER touch real OS Keychain or ~/.codedeck/!
+        let vault = Arc::new(AccountVault::new_isolated(dir.path()).unwrap());
         let proxy = LocalProxyState::new(Arc::clone(&db), Arc::clone(&vault));
 
         // Simulate selecting a 66code key
@@ -1256,6 +1263,7 @@ mod regression_v014_tests {
             default_model: None,
             routing_enabled: true,
             session_spend_yuan: 0.0,
+            session_bonus_yuan: 0.0,
         };
         let (resolved_pid, _, _, _, resolved_key) =
             local_proxy::resolve_upstream(&proxy, Some(&binding), Some("66code-official"));
@@ -1267,7 +1275,7 @@ mod regression_v014_tests {
     fn p0_2_bundle_export_never_leaks_mcp_secrets_and_roundtrips_encrypted() {
         let dir = tempdir().unwrap();
         let db = Database::open_at(&dir.path().join("p02_src.db")).unwrap();
-        let vault = AccountVault::new().unwrap();
+        let vault = AccountVault::new_isolated(dir.path()).unwrap();
 
         let mut env = HashMap::new();
         env.insert("API_KEY".into(), "SECRET_MCP_ENV_MARKER_9981".into());
@@ -1308,6 +1316,21 @@ mod regression_v014_tests {
             &vault,
             &enc_bundle.bundle_json,
             Some("wrong-pass")
+        )
+        .is_err());
+        // P1-3: Blank passphrase on encrypted bundle MUST also fail without modifying target DB!
+        assert!(backup_updater::import_config_bundle(
+            &dst_db,
+            &vault,
+            &enc_bundle.bundle_json,
+            None
+        )
+        .is_err());
+        assert!(backup_updater::import_config_bundle(
+            &dst_db,
+            &vault,
+            &enc_bundle.bundle_json,
+            Some("   ")
         )
         .is_err());
         assert!(dst_db.list_mcp_servers().unwrap().is_empty());
@@ -1445,7 +1468,7 @@ mod regression_v014_tests {
     fn p1_6_and_p1_7_takeover_failure_and_budget_resume_work() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open_at(&dir.path().join("p16.db")).unwrap());
-        let vault = Arc::new(AccountVault::new().unwrap());
+        let vault = Arc::new(AccountVault::new_isolated(dir.path()).unwrap());
         let proxy = LocalProxyState::new(Arc::clone(&db), Arc::clone(&vault));
 
         // Failing takeover must NOT falsely set global_takeover_enabled = true
@@ -1453,7 +1476,7 @@ mod regression_v014_tests {
         assert!(bad.is_err());
         assert!(!proxy.status().global_takeover_enabled);
 
-        // Tripped session spend resets cleanly on resume_budget_pause
+        // P1-4 & P1-5: Tripped session shows up in paused_sessions, and resuming grants bonus WITHOUT erasing spend
         let tok = "sess-trip".to_string();
         proxy.register_session(local_proxy::SessionRouteBinding {
             token: tok.clone(),
@@ -1464,9 +1487,103 @@ mod regression_v014_tests {
             default_model: None,
             routing_enabled: false,
             session_spend_yuan: 18.5,
+            session_bonus_yuan: 0.0,
         });
-        let _ = proxy.resume_budget_pause(Some(20.0)).unwrap();
-        let sess_after = proxy.sessions.lock().unwrap().get(&tok).unwrap().session_spend_yuan;
-        assert_eq!(sess_after, 0.0);
+        let st_before = proxy.status();
+        assert_eq!(st_before.paused_sessions.len(), 1);
+        assert_eq!(st_before.paused_sessions[0].token, tok);
+
+        let perm_cfg = proxy.resume_budget_pause(Some(20.0), Some(&tok)).unwrap();
+        assert_eq!(perm_cfg.daily_hard_limit_yuan, 50.0); // permanent daily limit UNCHANGED!
+        let st_after = proxy.status();
+        assert!(st_after.paused_sessions.is_empty());
+        let sess_after = proxy.sessions.lock().unwrap().get(&tok).unwrap().clone();
+        assert_eq!(sess_after.session_spend_yuan, 18.5); // real spend preserved!
+        assert!(sess_after.session_bonus_yuan >= 20.0);
+    }
+
+    #[test]
+    fn p1_2_plaza_mcp_asset_plus_manager_encrypted_roundtrip_preserves_manager_state() {
+        let dir = tempdir().unwrap();
+        let src_db = Database::open_at(&dir.path().join("p12_src.db")).unwrap();
+        let dst_db = Database::open_at(&dir.path().join("p12_dst.db")).unwrap();
+        let vault = AccountVault::new_isolated(dir.path()).unwrap();
+
+        // 1. Install a Plaza MCP asset (which auto-registers an enabled MCP server with empty env)
+        let req = InstallAssetRequest {
+            kind: "mcp".into(),
+            slug: "plaza-demo-mcp".into(),
+            name: "Plaza Demo MCP".into(),
+            description: "demo".into(),
+            version: "1.0.0".into(),
+            source_type: "plaza".into(),
+            source_url: None,
+            content: r#"{"command":"npx","args":["-y","demo-mcp"],"env":{"API_KEY":""}}"#.into(),
+            target_agents: vec![],
+            project_path: None,
+            allow_caution_override: false,
+        };
+        asset_manager::install_and_sync_asset(&src_db, req).unwrap();
+
+        // 2. Customize in MCP manager: set secret env + disable it
+        let mut servers = src_db.list_mcp_servers().unwrap();
+        assert_eq!(servers.len(), 1);
+        servers[0].env.insert("API_KEY".into(), "SECRET_PLAZA_MCP_42".into());
+        servers[0].enabled = false;
+        src_db.upsert_mcp_server(&servers[0]).unwrap();
+
+        // 3. Export with passphrase & import into clean dst_db
+        let bundle = backup_updater::export_config_bundle(&src_db, &vault, true, Some("pass123")).unwrap();
+        assert!(!bundle.bundle_json.contains("SECRET_PLAZA_MCP_42"));
+        let sum = backup_updater::import_config_bundle(&dst_db, &vault, &bundle.bundle_json, Some("pass123")).unwrap();
+        assert_eq!(sum.assets_imported, 1);
+        assert_eq!(sum.mcp_servers_imported, 1);
+
+        // 4. Authoritative manager settings (disabled + decrypted secret) MUST survive!
+        let restored = dst_db.list_mcp_servers().unwrap();
+        assert_eq!(restored.len(), 1);
+        assert!(!restored[0].enabled);
+        assert_eq!(restored[0].env.get("API_KEY").map(String::as_str), Some("SECRET_PLAZA_MCP_42"));
+    }
+
+    #[test]
+    fn p0_3_repeated_global_takeover_preserves_original_snapshot_on_restore() {
+        let dir = tempdir().unwrap();
+        let db = Arc::new(Database::open_at(&dir.path().join("p03.db")).unwrap());
+        let vault = Arc::new(AccountVault::new_isolated(dir.path()).unwrap());
+        let proxy = LocalProxyState::new(Arc::clone(&db), Arc::clone(&vault));
+
+        // Seed an original snapshot for a fake agent key in restore map and verify second enable does NOT overwrite it
+        let cfg_p = dir.path().join("fake-agent.json");
+        std::fs::write(&cfg_p, r#"{"baseUrl":"https://original.example.com"}"#).unwrap();
+        let snap1 = db
+            .save_config_snapshot(
+                "fake-agent",
+                &cfg_p.to_string_lossy(),
+                r#"{"baseUrl":"https://original.example.com"}"#,
+                "global-proxy-takeover",
+            )
+            .unwrap();
+        proxy
+            .global_restore_snapshots
+            .lock()
+            .unwrap()
+            .insert("fake-agent".into(), snap1.id.clone());
+        std::fs::write(&cfg_p, r#"{"baseUrl":"http://127.0.0.1:16660"}"#).unwrap();
+
+        // Second takeover call with same agent_id must keep snap1 (not create a 127.0.0.1 snapshot!)
+        let st = proxy.set_global_takeover(true, &["fake-agent".into()]).unwrap();
+        assert!(st.global_takeover_enabled);
+        assert_eq!(
+            proxy.global_restore_snapshots.lock().unwrap().get("fake-agent").map(String::as_str),
+            Some(snap1.id.as_str())
+        );
+
+        // Single disable restores the REAL original URL!
+        let st_off = proxy.set_global_takeover(false, &[]).unwrap();
+        assert!(!st_off.global_takeover_enabled);
+        let restored_body = std::fs::read_to_string(&cfg_p).unwrap();
+        assert!(restored_body.contains("https://original.example.com"));
+        assert!(!restored_body.contains("127.0.0.1"));
     }
 }

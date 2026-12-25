@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   FolderPlus,
   GitBranch,
@@ -51,9 +51,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [secondarySessionId, setSecondarySessionId] = useState<string | null>(null)
   const [splitMode, setSplitMode] = useState(false)
   const [diffOpen, setDiffOpen] = useState(true)
-  // P0-3: Single source of truth for Diff viewing, comments, AND Git commit!
+  // P0-1: Atomic request-ordered diff state (eliminates stale A-response overwriting B!)
+  const diffReqIdRef = useRef(0)
   const [diffTargetPath, setDiffTargetPath] = useState<string>('')
   const [diffTargetBranch, setDiffTargetBranch] = useState<string>('')
+  const [diffReady, setDiffReady] = useState<boolean>(false)
   const [diffFiles, setDiffFiles] = useState<GitDiffFile[]>([])
   const [selectedDiffFile, setSelectedDiffFile] = useState<GitDiffFile | null>(null)
   const [reviewComment, setReviewComment] = useState('')
@@ -64,6 +66,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     agentId: string
     prompt: string
     copiedToClipboard: boolean
+    sentToTerminal?: boolean
   } | null>(null)
 
   // New session / worktree modal state
@@ -87,20 +90,44 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   }
 
+  const loadDiffForWorktree = async (wtPath: string, wtBranch: string) => {
+    const reqId = ++diffReqIdRef.current
+    setDiffTargetPath(wtPath)
+    setDiffTargetBranch(wtBranch)
+    setDiffReady(false)
+    setDiffFiles([])
+    setSelectedDiffFile(null)
+    if (!wtPath) return
+    try {
+      const diffs = await ipc.getWorktreeDiff(wtPath)
+      // Drop out-of-order stale response if user switched worktree while awaiting!
+      if (reqId !== diffReqIdRef.current) return
+      setDiffFiles(diffs)
+      setSelectedDiffFile(diffs[0] || null)
+      setDiffReady(true)
+    } catch {
+      if (reqId !== diffReqIdRef.current) return
+      setDiffFiles([])
+      setSelectedDiffFile(null)
+      setDiffReady(true)
+    }
+  }
+
   const loadWorktreesAndDiff = async (proj: WorkspaceProject) => {
     try {
       const wts = await ipc.listWorktrees(proj.rootPath)
       setWorktrees(wts)
       const active = wts[0] || null
       setSelectedWorktree(active)
-      setDiffTargetPath(active?.path || '')
-      setDiffTargetBranch(active?.branch || '')
-      setDiffFiles([])
-      setSelectedDiffFile(null)
       if (active) {
-        const diffs = await ipc.getWorktreeDiff(active.path)
-        setDiffFiles(diffs)
-        setSelectedDiffFile(diffs[0] || null)
+        await loadDiffForWorktree(active.path, active.branch)
+      } else {
+        ++diffReqIdRef.current
+        setDiffTargetPath('')
+        setDiffTargetBranch('')
+        setDiffReady(false)
+        setDiffFiles([])
+        setSelectedDiffFile(null)
       }
     } catch {
       const fallback: WorktreeInfo = {
@@ -112,8 +139,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       }
       setWorktrees([fallback])
       setSelectedWorktree(fallback)
+      ++diffReqIdRef.current
       setDiffTargetPath(fallback.path)
       setDiffTargetBranch(fallback.branch)
+      setDiffReady(true)
       setDiffFiles([])
       setSelectedDiffFile(null)
     }
@@ -219,17 +248,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     onToast(`已添加工作区 ${name}`, 'success')
   }
 
-  const handleRefreshDiff = async (explicitPath?: string) => {
+  const handleRefreshDiff = async (explicitPath?: string, explicitBranch?: string) => {
     const target = explicitPath || diffTargetPath || selectedWorktree?.path
+    const branch = explicitBranch || diffTargetBranch || selectedWorktree?.branch || ''
     if (!target) return
-    try {
-      const diffs = await ipc.getWorktreeDiff(target)
-      setDiffFiles(diffs)
-      setSelectedDiffFile(diffs[0] || null)
-    } catch {
-      setDiffFiles([])
-      setSelectedDiffFile(null)
-    }
+    await loadDiffForWorktree(target, branch)
   }
 
   const handleLaunchSession = async () => {
@@ -354,14 +377,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                           key={wt.path}
                           onClick={() => {
                             setSelectedWorktree(wt)
-                            setDiffTargetPath(wt.path)
-                            setDiffTargetBranch(wt.branch)
-                            setDiffFiles([])
-                            setSelectedDiffFile(null)
-                            void ipc.getWorktreeDiff(wt.path).then((d) => {
-                              setDiffFiles(d)
-                              setSelectedDiffFile(d[0] || null)
-                            })
+                            void loadDiffForWorktree(wt.path, wt.branch)
                           }}
                           className="w-full flex items-center justify-between px-2.5 h-8 rounded-[7px] text-[12px] cursor-pointer text-left transition-colors"
                           style={{
@@ -616,25 +632,29 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               }}
             >
               <div>
-                {handoffBanner.copiedToClipboard
-                  ? `交接摘要已复制到剪贴板（待粘贴至 ${handoffBanner.agentId}）`
-                  : `剪贴板未写入，请点击下方直接送入 ${handoffBanner.agentId}`}
+                {handoffBanner.sentToTerminal
+                  ? `已向 ${handoffBanner.agentId} 终端发送交接摘要`
+                  : handoffBanner.copiedToClipboard
+                    ? `交接摘要已复制到剪贴板（请确认 ${handoffBanner.agentId} 已就绪后按 Ctrl+V 粘贴，或点下方送入）`
+                    : `剪贴板未写入，请确认 ${handoffBanner.agentId} 已就绪后点击下方送入`}
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  onClick={async () => {
-                    try {
-                      await ipc.writePtyInput(handoffBanner.sessionId, `${handoffBanner.prompt}\r`)
-                      onToast('已将交接摘要直接发送至目标终端', 'success')
-                      setHandoffBanner(null)
-                    } catch (err) {
-                      onToast(String(err), 'error')
-                    }
-                  }}
-                  className="btn-primary !h-6 !px-2 text-[11px]"
-                >
-                  送入终端
-                </button>
+                {!handoffBanner.sentToTerminal && (
+                  <button
+                    onClick={async () => {
+                      try {
+                        await ipc.writePtyInput(handoffBanner.sessionId, `${handoffBanner.prompt}\r`)
+                        setHandoffBanner((prev) => (prev ? { ...prev, sentToTerminal: true } : null))
+                        onToast('已向目标终端发送交接摘要', 'success')
+                      } catch (err) {
+                        onToast(String(err), 'error')
+                      }
+                    }}
+                    className="btn-primary !h-6 !px-2 text-[11px]"
+                  >
+                    确认就绪后送入终端
+                  </button>
+                )}
                 <button
                   onClick={() => setHandoffBanner(null)}
                   className="btn-ghost !h-6 !px-2 text-[11px]"
@@ -676,26 +696,51 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {selectedDiffFile ? (
+              (() => {
+                // P0-1: Only target a terminal session belonging to the SAME worktree being reviewed!
+                const normPath = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+                const diffNorm = normPath(diffTargetPath)
+                const matchingSession =
+                  (activeSession && normPath(activeSession.worktreePath) === diffNorm
+                    ? activeSession
+                    : sessions.find((s) => normPath(s.worktreePath) === diffNorm)) || null
+
+                const sendToMatchingSession = (text: string, okMsg: string) => {
+                  if (!matchingSession) {
+                    onToast(
+                      `当前没有属于工作树「${diffTargetBranch || diffTargetPath}」的终端，请先为该工作树启动终端后再发送`,
+                      'error',
+                    )
+                    return false
+                  }
+                  void ipc.writePtyInput(matchingSession.id, text)
+                  onToast(okMsg, 'success')
+                  return true
+                }
+
+                return (
               <>
                 <div className="px-3 py-2 flex items-center justify-between bg-surface-2">
                   <span className="font-mono text-[11px] text-fg-secondary truncate">
                     {selectedDiffFile.path}
                   </span>
-                  {activeSession && (
-                    <button
-                      onClick={() => {
-                        void ipc.writePtyInput(
-                          activeSession.id,
-                          `请审查文件 ${selectedDiffFile.path} 的最新变更。\r`,
-                        )
-                        onToast('已将该文件路径发送到当前终端', 'info')
-                      }}
-                      className="btn-ghost !h-6 !px-2 text-[11px]"
-                    >
-                      <Copy size={11} />
-                      <span>送入终端</span>
-                    </button>
-                  )}
+                  <button
+                    onClick={() => {
+                      sendToMatchingSession(
+                        `请审查文件 ${selectedDiffFile.path} 的最新变更。\r`,
+                        `已将文件路径发送到「${diffTargetBranch || '当前工作树'}」对应终端`,
+                      )
+                    }}
+                    className="btn-ghost !h-6 !px-2 text-[11px]"
+                    title={
+                      matchingSession
+                        ? `发送到 ${matchingSession.title}`
+                        : `该工作树尚未启动对应终端`
+                    }
+                  >
+                    <Copy size={11} />
+                    <span>送入终端</span>
+                  </button>
                 </div>
                 <pre
                   className="flex-1 overflow-auto p-3 m-0 font-mono text-[11.5px] leading-[18px]"
@@ -716,38 +761,50 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     )
                   })}
                 </pre>
-                {/* Orca-style Review Comment -> Send directly into Active Agent Terminal */}
+                {/* Orca-style Review Comment -> Send ONLY into matching worktree terminal */}
                 <div className="p-2.5 flex flex-col gap-2" style={{ background: 'var(--bg-2)', borderTop: '1px solid var(--border-subtle)' }}>
                   <div className="flex gap-1.5">
                     <input
                       value={reviewComment}
                       onChange={(e) => setReviewComment(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && activeSession && reviewComment.trim()) {
-                          void ipc.writePtyInput(
-                            activeSession.id,
-                            `关于文件 ${selectedDiffFile.path} 的审查意见：${reviewComment.trim()}\r`,
-                          )
-                          setReviewComment('')
-                          onToast('已将 Diff 审查批注回传至当前 Agent 终端', 'success')
+                        if (e.key === 'Enter' && reviewComment.trim()) {
+                          if (
+                            sendToMatchingSession(
+                              `关于文件 ${selectedDiffFile.path} 的审查意见：${reviewComment.trim()}\r`,
+                              `已将 Diff 审查批注回传至「${diffTargetBranch || '对应'}」终端`,
+                            )
+                          ) {
+                            setReviewComment('')
+                          }
                         }
                       }}
-                      placeholder="写审查批注，回车直发当前 Agent..."
+                      placeholder={
+                        matchingSession
+                          ? `写批注，回车发往 ${matchingSession.title}...`
+                          : '请先为此工作树启动终端以回传批注...'
+                      }
                       className="input-field !h-7 text-[11.5px] flex-1"
                     />
                     <button
-                      disabled={!activeSession || !reviewComment.trim()}
+                      disabled={!matchingSession || !reviewComment.trim()}
                       onClick={() => {
-                        if (!activeSession || !reviewComment.trim()) return
-                        void ipc.writePtyInput(
-                          activeSession.id,
-                          `关于文件 ${selectedDiffFile.path} 的审查意见：${reviewComment.trim()}\r`,
-                        )
-                        setReviewComment('')
-                        onToast('已将 Diff 审查批注回传至当前 Agent 终端', 'success')
+                        if (!reviewComment.trim()) return
+                        if (
+                          sendToMatchingSession(
+                            `关于文件 ${selectedDiffFile.path} 的审查意见：${reviewComment.trim()}\r`,
+                            `已将 Diff 审查批注回传至「${diffTargetBranch || '对应'}」终端`,
+                          )
+                        ) {
+                          setReviewComment('')
+                        }
                       }}
                       className="btn-primary !h-7 !px-2 text-[11.5px]"
-                      title="回传批注至当前终端 Agent"
+                      title={
+                        matchingSession
+                          ? `回传批注至 ${matchingSession.title}`
+                          : '当前工作树无匹配终端'
+                      }
                     >
                       <Send size={11} />
                     </button>
@@ -762,17 +819,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                         className="input-field !h-7 text-[11.5px] flex-1"
                       />
                       <button
-                        disabled={committing || !commitMsg.trim() || !diffTargetPath}
+                        disabled={committing || !commitMsg.trim() || !diffTargetPath || !diffReady}
                         onClick={async () => {
-                          // P0-3: ALWAYS commit the exact worktree currently shown in the Diff drawer!
+                          // P0-1: Commit ONLY when diff is fully loaded and bound to diffTargetPath!
                           const target = diffTargetPath
-                          if (!target || !commitMsg.trim()) return
+                          const branch = diffTargetBranch
+                          if (!diffReady || !target || !commitMsg.trim()) return
                           setCommitting(true)
                           try {
                             await ipc.gitCommitWorktree(target, commitMsg.trim(), true)
                             setCommitMsg('')
-                            await handleRefreshDiff(target)
-                            onToast(`已在「${diffTargetBranch || target}」完成 git add -A && git commit`, 'success')
+                            await handleRefreshDiff(target, branch)
+                            onToast(`已在「${branch || target}」完成 git add -A && git commit`, 'success')
                           } catch (err) {
                             onToast(String(err), 'error')
                           } finally {
@@ -789,6 +847,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   )}
                 </div>
               </>
+                )
+              })()
             ) : (
               <div className="flex-1 flex items-center justify-center text-[12px] text-fg-tertiary p-4 text-center">
                 点击上方变更文件查看统一 Diff 补丁

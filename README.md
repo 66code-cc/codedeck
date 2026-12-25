@@ -1,4 +1,4 @@
-# CodeDeck by 66code (`v0.1.5` Preview)
+# CodeDeck by 66code (`v0.1.6` Preview)
 
 > Open-source, lightweight **Tauri 2** desktop control tower for AI Coding Agents — unifying a 3-step novice Quick Start wizard, 1-click official agent & runtime downloads, cross-protocol local routing proxy with real token analytics, visual JSON + Codex TOML MCP management, multi-worktree split terminals with Diff comments & commit, local cross-agent session archive (`--resume`), encrypted config bundle migration, and native 66code account integration.
 

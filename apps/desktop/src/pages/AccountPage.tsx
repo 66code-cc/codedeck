@@ -139,7 +139,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       setCreatedKeyReveal(created.key)
       await ipc.selectActive66codeKey(created.id, created.key)
       setKeys(await ipc.list66codeKeys())
-      await onRefreshAuth()
+      await Promise.all([onRefreshAuth(), onRefreshProviders()])
       onToast('API Key 创建成功并已设为当前激活 Key', 'success')
     } catch (err) {
       onToast(String(err), 'error')

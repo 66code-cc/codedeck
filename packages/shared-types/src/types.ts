@@ -289,6 +289,13 @@ export interface ConfigBundleResult {
   bundleJson: string
 }
 
+export interface PausedSessionView {
+  token: string
+  agentId: string
+  spendYuan: number
+  effectiveLimitYuan: number
+}
+
 export interface ProxyStatus {
   running: boolean
   port: number
@@ -299,6 +306,9 @@ export interface ProxyStatus {
   todaySavedYuan: number
   activeSessions: number
   budgetPaused: boolean
+  todayBonusYuan?: number
+  pausedSessions?: PausedSessionView[]
+  takeoverWarnings?: string[]
 }
 
 export interface ConfigSnapshot {

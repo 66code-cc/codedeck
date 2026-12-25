@@ -54,6 +54,17 @@ pub struct SessionRouteBinding {
     pub default_model: Option<String>,
     pub routing_enabled: bool,
     pub session_spend_yuan: f64,
+    #[serde(default)]
+    pub session_bonus_yuan: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PausedSessionView {
+    pub token: String,
+    pub agent_id: String,
+    pub spend_yuan: f64,
+    pub effective_limit_yuan: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,11 +79,27 @@ pub struct ProxyStatusView {
     pub today_saved_yuan: f64,
     pub active_sessions: usize,
     pub budget_paused: bool,
+    #[serde(default)]
+    pub today_bonus_yuan: f64,
+    #[serde(default)]
+    pub paused_sessions: Vec<PausedSessionView>,
+    #[serde(default)]
+    pub takeover_warnings: Vec<String>,
 }
 
 struct ProviderCircuit {
     consecutive_failures: u32,
     cooldown_until: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DailyBonusRecord {
+    pub date: String,
+    pub yuan: f64,
+}
+
+fn today_local_date_str() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
 pub struct LocalProxyState {
@@ -81,10 +108,14 @@ pub struct LocalProxyState {
     pub port: Mutex<u16>,
     pub running: Mutex<bool>,
     pub global_takeover: Mutex<bool>,
-    pub global_restore_snapshots: Mutex<Vec<String>>,
+    /// P0-3: Map `agent_id -> first_pre_takeover_snapshot_id` so repeated enable NEVER overwrites original backup!
+    pub global_restore_snapshots: Mutex<HashMap<String, String>>,
+    pub takeover_warnings: Mutex<Vec<String>>,
     pub sessions: Mutex<HashMap<String, SessionRouteBinding>>,
     pub budget: Mutex<ProxyBudgetConfig>,
     pub budget_paused: Mutex<bool>,
+    /// P1-4: Date-scoped temporary daily budget bonus (expires automatically next day without mutating permanent limit!)
+    pub daily_bonus: Mutex<DailyBonusRecord>,
     pub today_saved_yuan: Mutex<f64>,
     /// Live per-1M token prices in CNY: model_lowercase -> (input_yuan_per_1m, output_yuan_per_1m)
     pub pricing_cache: Mutex<HashMap<String, (f64, f64)>>,
@@ -100,16 +131,26 @@ impl LocalProxyState {
             .and_then(|s| serde_json::from_str::<ProxyBudgetConfig>(&s).ok())
             .unwrap_or_default();
 
+        let saved_bonus = db
+            .get_setting("proxy_daily_bonus_json")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<DailyBonusRecord>(&s).ok())
+            .filter(|b| b.date == today_local_date_str())
+            .unwrap_or_default();
+
         Self {
             db,
             vault,
             port: Mutex::new(16660),
             running: Mutex::new(false),
             global_takeover: Mutex::new(false),
-            global_restore_snapshots: Mutex::new(Vec::new()),
+            global_restore_snapshots: Mutex::new(HashMap::new()),
+            takeover_warnings: Mutex::new(Vec::new()),
             sessions: Mutex::new(HashMap::new()),
             budget: Mutex::new(saved_budget),
             budget_paused: Mutex::new(false),
+            daily_bonus: Mutex::new(saved_bonus),
             today_saved_yuan: Mutex::new(0.0),
             pricing_cache: Mutex::new(HashMap::new()),
             circuits: Mutex::new(HashMap::new()),
@@ -205,14 +246,53 @@ impl LocalProxyState {
         }
     }
 
+    pub fn current_today_bonus(&self) -> f64 {
+        let today = today_local_date_str();
+        let b = self.daily_bonus.lock().unwrap();
+        if b.date == today {
+            b.yuan
+        } else {
+            0.0
+        }
+    }
+
     pub fn status(&self) -> ProxyStatusView {
         let port = *self.port.lock().unwrap();
         let running = *self.running.lock().unwrap();
         let global_takeover_enabled = *self.global_takeover.lock().unwrap();
         let (today_spend_yuan, today_requests) = self.db.today_proxy_totals().unwrap_or((0.0, 0));
         let today_saved_yuan = *self.today_saved_yuan.lock().unwrap();
-        let active_sessions = self.sessions.lock().map(|m| m.len()).unwrap_or(0);
-        let budget_paused = *self.budget_paused.lock().unwrap();
+        let budget = self.budget.lock().unwrap().clone();
+        let today_bonus_yuan = self.current_today_bonus();
+        let effective_daily_limit = if budget.daily_hard_limit_yuan > 0.0 {
+            budget.daily_hard_limit_yuan + today_bonus_yuan
+        } else {
+            0.0
+        };
+        let budget_paused = *self.budget_paused.lock().unwrap()
+            || (effective_daily_limit > 0.0 && today_spend_yuan >= effective_daily_limit);
+
+        let (active_sessions, paused_sessions) = match self.sessions.lock() {
+            Ok(map) => {
+                let mut paused = Vec::new();
+                for b in map.values() {
+                    if budget.session_hard_limit_yuan > 0.0 {
+                        let eff_lim = budget.session_hard_limit_yuan + b.session_bonus_yuan;
+                        if b.session_spend_yuan >= eff_lim {
+                            paused.push(PausedSessionView {
+                                token: b.token.clone(),
+                                agent_id: b.agent_id.clone(),
+                                spend_yuan: b.session_spend_yuan,
+                                effective_limit_yuan: eff_lim,
+                            });
+                        }
+                    }
+                }
+                (map.len(), paused)
+            }
+            Err(_) => (0, Vec::new()),
+        };
+        let takeover_warnings = self.takeover_warnings.lock().unwrap().clone();
 
         ProxyStatusView {
             running,
@@ -224,6 +304,9 @@ impl LocalProxyState {
             today_saved_yuan,
             active_sessions,
             budget_paused,
+            today_bonus_yuan,
+            paused_sessions,
+            takeover_warnings,
         }
     }
 
@@ -234,28 +317,79 @@ impl LocalProxyState {
         Ok(())
     }
 
-    pub fn resume_budget_pause(&self, extra_yuan: Option<f64>) -> Result<ProxyBudgetConfig, String> {
-        *self.budget_paused.lock().unwrap() = false;
+    /// P1-4 & P1-5: Temporary daily/session headroom that NEVER overwrites permanent `daily_hard_limit_yuan`
+    /// and NEVER erases actual recorded session spend!
+    pub fn resume_budget_pause(
+        &self,
+        extra_yuan: Option<f64>,
+        session_token: Option<&str>,
+    ) -> Result<ProxyBudgetConfig, String> {
         let bump = extra_yuan.filter(|v| *v > 0.0).unwrap_or(20.0);
-        let (today_spend, _) = self.db.today_proxy_totals().unwrap_or((0.0, 0));
+        let cfg = self.budget.lock().unwrap().clone();
 
-        // Reset tripped per-session spend counters so resumed sessions can continue immediately
+        if let Some(target_tok) = session_token.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(mut map) = self.sessions.lock() {
+                if let Some(b) = map.get_mut(target_tok) {
+                    let needed = (b.session_spend_yuan - (cfg.session_hard_limit_yuan + b.session_bonus_yuan)).max(0.0);
+                    b.session_bonus_yuan = ((b.session_bonus_yuan + needed + bump) * 100.0).round() / 100.0;
+                }
+            }
+            return Ok(cfg);
+        }
+
+        // Global/daily resume: add date-scoped temporary bonus for today ONLY (permanent cfg unchanged!)
+        *self.budget_paused.lock().unwrap() = false;
+        let (today_spend, _) = self.db.today_proxy_totals().unwrap_or((0.0, 0));
+        let today = today_local_date_str();
+        {
+            let mut bonus = self.daily_bonus.lock().unwrap();
+            if bonus.date != today {
+                bonus.date = today.clone();
+                bonus.yuan = 0.0;
+            }
+            if cfg.daily_hard_limit_yuan > 0.0
+                && today_spend >= (cfg.daily_hard_limit_yuan + bonus.yuan)
+            {
+                let needed = (today_spend - (cfg.daily_hard_limit_yuan + bonus.yuan)).max(0.0);
+                bonus.yuan = ((bonus.yuan + needed + bump) * 100.0).round() / 100.0;
+                let _ = self.db.set_setting(
+                    "proxy_daily_bonus_json",
+                    &serde_json::to_string(&*bonus).unwrap_or_default(),
+                );
+            }
+        }
+
+        // Also grant headroom to any currently tripped sessions without wiping their spend history
         if let Ok(mut map) = self.sessions.lock() {
-            let sess_limit = self.budget.lock().unwrap().session_hard_limit_yuan;
-            for b in map.values_mut() {
-                if sess_limit > 0.0 && b.session_spend_yuan >= sess_limit {
-                    b.session_spend_yuan = 0.0;
+            if cfg.session_hard_limit_yuan > 0.0 {
+                for b in map.values_mut() {
+                    let eff = cfg.session_hard_limit_yuan + b.session_bonus_yuan;
+                    if b.session_spend_yuan >= eff {
+                        let needed = (b.session_spend_yuan - eff).max(0.0);
+                        b.session_bonus_yuan =
+                            ((b.session_bonus_yuan + needed + bump) * 100.0).round() / 100.0;
+                    }
                 }
             }
         }
 
-        // If today's spend already reached the daily hard limit, raise daily limit by `bump` so next request succeeds
-        let mut cfg = self.budget.lock().unwrap().clone();
-        if cfg.daily_hard_limit_yuan > 0.0 && today_spend >= cfg.daily_hard_limit_yuan {
-            cfg.daily_hard_limit_yuan = ((today_spend + bump) * 100.0).round() / 100.0;
-            self.update_budget(cfg.clone())?;
-        }
         Ok(cfg)
+    }
+
+    fn load_persisted_restore_map(&self) -> HashMap<String, String> {
+        let mut map = self.global_restore_snapshots.lock().unwrap().clone();
+        if map.is_empty() {
+            if let Ok(Some(raw)) = self.db.get_setting("global_proxy_restore_snapshots") {
+                if let Ok(parsed_map) = serde_json::from_str::<HashMap<String, String>>(&raw) {
+                    map = parsed_map;
+                } else if let Ok(legacy_vec) = serde_json::from_str::<Vec<String>>(&raw) {
+                    for (idx, sid) in legacy_vec.into_iter().enumerate() {
+                        map.insert(format!("legacy-{idx}"), sid);
+                    }
+                }
+            }
+        }
+        map
     }
 
     pub fn set_global_takeover(
@@ -266,9 +400,15 @@ impl LocalProxyState {
         if enabled {
             let port = *self.port.lock().unwrap();
             let proxy_base = format!("http://127.0.0.1:{port}");
-            let mut snap_ids = Vec::new();
+            let mut active_map = self.load_persisted_restore_map();
+            let mut succeeded_count = active_map.len();
             let mut failed: Vec<String> = Vec::new();
+
             for aid in agent_ids {
+                // P0-3: If this agent already has an active pre-takeover snapshot, NEVER overwrite it!
+                if active_map.contains_key(aid) {
+                    continue;
+                }
                 match apply_agent_config(
                     &self.db,
                     aid,
@@ -277,11 +417,16 @@ impl LocalProxyState {
                     None,
                     "global-proxy-takeover",
                 ) {
-                    Ok(res) => snap_ids.push(res.snapshot.id),
+                    Ok(res) => {
+                        active_map.insert(aid.clone(), res.snapshot.id);
+                        succeeded_count += 1;
+                    }
                     Err(e) => failed.push(format!("{aid}: {e}")),
                 }
             }
-            if snap_ids.is_empty() {
+
+            *self.takeover_warnings.lock().unwrap() = failed.clone();
+            if active_map.is_empty() || succeeded_count == 0 {
                 return Err(format!(
                     "未能接管任何工具配置：{}",
                     if failed.is_empty() {
@@ -291,20 +436,15 @@ impl LocalProxyState {
                     }
                 ));
             }
-            let mut existing = self
-                .global_restore_snapshots
-                .lock()
-                .unwrap()
-                .clone();
-            existing.extend(snap_ids);
-            *self.global_restore_snapshots.lock().unwrap() = existing.clone();
+            *self.global_restore_snapshots.lock().unwrap() = active_map.clone();
             let _ = self.db.set_setting(
                 "global_proxy_restore_snapshots",
-                &serde_json::to_string(&existing).unwrap_or_else(|_| "[]".into()),
+                &serde_json::to_string(&active_map).unwrap_or_else(|_| "{}".into()),
             );
             *self.global_takeover.lock().unwrap() = true;
         } else {
             let remaining = self.restore_direct_on_exit();
+            *self.takeover_warnings.lock().unwrap() = remaining.clone();
             if !remaining.is_empty() {
                 return Err(format!(
                     "部分工具配置未能还原（请检查目录写入权限，将在下次启动重试）：{}",
@@ -316,37 +456,29 @@ impl LocalProxyState {
     }
 
     pub fn restore_direct_on_exit(&self) -> Vec<String> {
-        let mut ids = self
-            .global_restore_snapshots
-            .lock()
-            .map(|mut v| std::mem::take(&mut *v))
-            .unwrap_or_default();
-
-        if ids.is_empty() {
-            if let Ok(Some(raw)) = self.db.get_setting("global_proxy_restore_snapshots") {
-                ids = serde_json::from_str(&raw).unwrap_or_default();
-            }
+        let existing_map = self.load_persisted_restore_map();
+        if let Ok(mut m) = self.global_restore_snapshots.lock() {
+            m.clear();
         }
 
-        let mut failed_ids = Vec::new();
+        let mut failed_map: HashMap<String, String> = HashMap::new();
         let mut failed_msgs = Vec::new();
-        for snap_id in ids {
+        for (aid, snap_id) in existing_map {
             if let Err(e) = restore_config_snapshot(&self.db, &snap_id) {
-                failed_ids.push(snap_id);
+                failed_map.insert(aid, snap_id);
                 failed_msgs.push(e);
             }
         }
 
-        // P1-6: Keep failed snapshot IDs queued for retry instead of silently clearing them!
         if let Ok(mut pending) = self.global_restore_snapshots.lock() {
-            *pending = failed_ids.clone();
+            *pending = failed_map.clone();
         }
         let _ = self.db.set_setting(
             "global_proxy_restore_snapshots",
-            &serde_json::to_string(&failed_ids).unwrap_or_else(|_| "[]".into()),
+            &serde_json::to_string(&failed_map).unwrap_or_else(|_| "{}".into()),
         );
         if let Ok(mut g) = self.global_takeover.lock() {
-            *g = !failed_ids.is_empty();
+            *g = !failed_map.is_empty();
         }
         failed_msgs
     }
@@ -484,16 +616,27 @@ async fn proxy_forward(
         .map(|b| b.agent_id.clone())
         .unwrap_or_else(|| "global".into());
 
-    // Budget circuit breaker check (P1-7: separate daily global pause from per-session cap)
+    // Budget circuit breaker check (P1-4 & P1-5: date-scoped daily bonus + per-session bonus)
     let budget = state.budget.lock().unwrap().clone();
     let (today_spend, _) = state.db.today_proxy_totals().unwrap_or((0.0, 0));
+    let today_bonus = state.current_today_bonus();
+    let effective_daily_limit = if budget.daily_hard_limit_yuan > 0.0 {
+        budget.daily_hard_limit_yuan + today_bonus
+    } else {
+        0.0
+    };
     let session_spend = binding.as_ref().map(|b| b.session_spend_yuan).unwrap_or(0.0);
+    let session_bonus = binding.as_ref().map(|b| b.session_bonus_yuan).unwrap_or(0.0);
+    let effective_session_limit = if budget.session_hard_limit_yuan > 0.0 {
+        budget.session_hard_limit_yuan + session_bonus
+    } else {
+        0.0
+    };
     let mut force_lite = false;
 
     let daily_tripped = *state.budget_paused.lock().unwrap()
-        || (budget.daily_hard_limit_yuan > 0.0 && today_spend >= budget.daily_hard_limit_yuan);
-    let session_tripped =
-        budget.session_hard_limit_yuan > 0.0 && session_spend >= budget.session_hard_limit_yuan;
+        || (effective_daily_limit > 0.0 && today_spend >= effective_daily_limit);
+    let session_tripped = effective_session_limit > 0.0 && session_spend >= effective_session_limit;
 
     if daily_tripped || session_tripped {
         match budget.hard_stop_action.as_str() {
@@ -503,13 +646,13 @@ async fn proxy_forward(
                 }
                 let msg = if session_tripped && !daily_tripped {
                     format!(
-                        "CodeDeck 单会话预算熔断已触发（本会话已用 ¥{:.2} / 上限 ¥{:.2}），请在路由页点击恢复放行或调高单会话上限。",
-                        session_spend, budget.session_hard_limit_yuan
+                        "CodeDeck 单会话预算熔断已触发（本会话已用 ¥{:.2} / 上限 ¥{:.2}），请在路由页点击放行该会话或调高单会话上限。",
+                        session_spend, effective_session_limit
                     )
                 } else {
                     format!(
-                        "CodeDeck 单日预算熔断已触发（今日已用 ¥{:.2} / 限额 ¥{:.2}），请在 CodeDeck 路由页确认恢复或切换轻享档。",
-                        today_spend, budget.daily_hard_limit_yuan
+                        "CodeDeck 单日预算熔断已触发（今日已用 ¥{:.2} / 限额 ¥{:.2}），请在 CodeDeck 路由页确认临时加额或切换轻享档。",
+                        today_spend, effective_daily_limit
                     )
                 };
                 return (
@@ -539,6 +682,11 @@ async fn proxy_forward(
     let mut rule_target_provider: Option<String> = None;
     let mut req_json_opt: Option<Value> = None;
 
+    let is_pure_byok_session = binding
+        .as_ref()
+        .map(|b| b.provider_id != "66code-official")
+        .unwrap_or(false);
+
     if !body_bytes.is_empty() {
         if let Ok(mut json_val) = serde_json::from_slice::<Value>(&body_bytes) {
             if let Some(m) = json_val.get("model").and_then(|v| v.as_str()) {
@@ -546,7 +694,7 @@ async fn proxy_forward(
                 routed_model = m.to_string();
 
                 let routing_on = binding.as_ref().map(|b| b.routing_enabled).unwrap_or(true);
-                if force_lite {
+                if force_lite && !is_pure_byok_session {
                     routed_model = budget.lite_fallback_model.clone();
                     route_reason = "budget-downgrade-lite".into();
                     est_savings_pct = 70.0;
@@ -554,11 +702,18 @@ async fn proxy_forward(
                     let rules = state.db.list_routing_rules().unwrap_or_default();
                     let intent = classify_request_intent(&json_val, &requested_model);
                     if let Some(rule) = match_routing_rule(&rules, &intent, &requested_model) {
-                        routed_model = rule.target_model.clone();
-                        route_reason = format!("rule:{}", rule.match_intent);
-                        est_savings_pct = rule.estimated_savings_pct;
-                        if !rule.target_provider_id.trim().is_empty() {
-                            rule_target_provider = Some(rule.target_provider_id.clone());
+                        // P1-6: Check provider compatibility BEFORE rewriting model/savings!
+                        // Never send 66code-specific alias models (like `claude-sonnet-5-轻享`) to a pure BYOK upstream.
+                        let rule_applies = !(is_pure_byok_session
+                            && (rule.target_provider_id == "66code-official"
+                                || rule.target_provider_id.trim().is_empty()));
+                        if rule_applies {
+                            routed_model = rule.target_model.clone();
+                            route_reason = format!("rule:{}", rule.match_intent);
+                            est_savings_pct = rule.estimated_savings_pct;
+                            if !rule.target_provider_id.trim().is_empty() {
+                                rule_target_provider = Some(rule.target_provider_id.clone());
+                            }
                         }
                     }
                 }
@@ -1162,7 +1317,7 @@ mod tests {
 
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open_at(&dir.path().join("proxy.db")).unwrap());
-        let vault = Arc::new(AccountVault::new().unwrap());
+        let vault = Arc::new(AccountVault::new_isolated(dir.path()).unwrap());
         let _ = vault.save_byok_provider_with_format(
             &db,
             "oa-bridge".into(),
@@ -1179,12 +1334,25 @@ mod tests {
         let binding = state.register_session(SessionRouteBinding {
             token: "testsession".into(),
             agent_id: "claude-code".into(),
-            provider_id: "mock".into(),
+            provider_id: "66code-official".into(),
             base_url: format!("http://127.0.0.1:{mock_port}"),
             api_key: "sk-mock".into(),
             default_model: Some("claude-sonnet-5-5".into()),
             routing_enabled: true,
             session_spend_yuan: 0.0,
+            session_bonus_yuan: 0.0,
+        });
+
+        let byok_binding = state.register_session(SessionRouteBinding {
+            token: "byoksess".into(),
+            agent_id: "claude-code".into(),
+            provider_id: "my-byok".into(),
+            base_url: format!("http://127.0.0.1:{mock_port}"),
+            api_key: "sk-byok".into(),
+            default_model: Some("claude-sonnet-5-5".into()),
+            routing_enabled: true,
+            session_spend_yuan: 0.0,
+            session_bonus_yuan: 0.0,
         });
 
         let bridge_binding = state.register_session(SessionRouteBinding {
@@ -1196,6 +1364,7 @@ mod tests {
             default_model: Some("deepseek-chat".into()),
             routing_enabled: false,
             session_spend_yuan: 0.0,
+            session_bonus_yuan: 0.0,
         });
 
         let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1207,7 +1376,7 @@ mod tests {
 
         let client = reqwest::Client::new();
 
-        // 1. Subagent auto-route to -轻享 + real usage logging
+        // 1. Subagent auto-route to -轻享 for 66code-official + real usage logging
         let resp: Value = client
             .post(format!("http://127.0.0.1:{proxy_port}/s/{}/v1/messages", binding.token))
             .json(&json!({
@@ -1222,6 +1391,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp["echo_model"], "claude-sonnet-5-轻享");
+
+        // 1b (P1-6): Pure BYOK session must NOT be rewritten to 66code alias `claude-sonnet-5-轻享`!
+        let byok_resp: Value = client
+            .post(format!("http://127.0.0.1:{proxy_port}/s/{}/v1/messages", byok_binding.token))
+            .json(&json!({
+                "model": "claude-sonnet-5-5",
+                "max_tokens": 256,
+                "messages": [{"role": "user", "content": "quick file search"}]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(byok_resp["echo_model"], "claude-sonnet-5-5");
 
         // 2. Cross-protocol bridge: Anthropic /v1/messages -> OpenAI /v1/chat/completions
         let bridged: Value = client
@@ -1242,10 +1427,10 @@ mod tests {
         assert_eq!(bridged["usage"]["input_tokens"], 222);
         assert_eq!(bridged["usage"]["output_tokens"], 88);
 
-        // 3. Verify SQLite analytics recorded REAL tokens (321 + 222 = 543 input, 77 + 88 = 165 output)
+        // 3. Verify SQLite analytics recorded REAL tokens (321 + 321 + 222 = 864 input, 77 + 77 + 88 = 242 output)
         let analytics = db.get_proxy_analytics(7).unwrap();
-        assert_eq!(analytics.total_input_tokens, 543);
-        assert_eq!(analytics.total_output_tokens, 165);
+        assert_eq!(analytics.total_input_tokens, 864);
+        assert_eq!(analytics.total_output_tokens, 242);
 
         // 4. count_tokens 404 local fallback
         let ct: Value = client

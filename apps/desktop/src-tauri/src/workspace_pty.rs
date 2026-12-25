@@ -128,6 +128,7 @@ impl WorkspacePtyManager {
                 default_model: model.clone(),
                 routing_enabled,
                 session_spend_yuan: 0.0,
+                session_bonus_yuan: 0.0,
             });
             bound.token
         } else {

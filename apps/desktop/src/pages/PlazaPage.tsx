@@ -165,12 +165,37 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
     return () => clearTimeout(t)
   }, [queryInput])
 
+  // P2-1: When `onlyFavorites` is enabled, fetch ALL favorited items across all pages via `slugs`!
   useEffect(() => {
     if (viewMode !== 'discover') return
     let cancelled = false
     const run = async () => {
       setLoading(true)
       try {
+        if (onlyFavorites) {
+          if (favoriteSlugs.length === 0) {
+            if (!cancelled) {
+              setItems([])
+              setHasMore(false)
+              setPage(1)
+            }
+            return
+          }
+          const res = await ipc.fetchPlazaItems({
+            kind,
+            slugs: favoriteSlugs,
+            q: debouncedQuery,
+            page: 1,
+            limit: 100,
+          })
+          if (cancelled) return
+          setItems(res.items)
+          setPlazaLive(res.live)
+          setHasMore(res.hasMore)
+          setPage(1)
+          return
+        }
+
         const res = await ipc.fetchPlazaItems({
           kind,
           subcat,
@@ -193,7 +218,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
     return () => {
       cancelled = true
     }
-  }, [viewMode, kind, subcat, debouncedQuery])
+  }, [viewMode, kind, subcat, debouncedQuery, onlyFavorites, favoriteSlugs.join(',')])
 
   const loadInstalled = async () => {
     setInstalled(await ipc.listInstalledAssets())

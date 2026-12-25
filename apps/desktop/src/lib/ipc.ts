@@ -1075,15 +1075,14 @@ export const ipc = {
     previewState.budget = budget
   },
 
-  async resumeProxyBudget(extraYuan?: number): Promise<ProxyBudgetConfig | void> {
-    if (isTauriRuntime()) return invoke('resume_proxy_budget', { extraYuan: extraYuan ?? 20 })
-    previewState.budgetPaused = false
-    if (extraYuan && extraYuan > 0) {
-      previewState.budget = {
-        ...previewState.budget,
-        dailyHardLimitYuan: previewState.budget.dailyHardLimitYuan + extraYuan,
-      }
+  async resumeProxyBudget(extraYuan?: number, sessionToken?: string): Promise<ProxyBudgetConfig | void> {
+    if (isTauriRuntime()) {
+      return invoke('resume_proxy_budget', {
+        extraYuan: extraYuan ?? 20,
+        sessionToken: sessionToken || null,
+      })
     }
+    previewState.budgetPaused = false
     return previewState.budget
   },
 
@@ -1346,15 +1345,21 @@ export const ipc = {
     kind?: string
     subcat?: string
     q?: string
+    slugs?: string[]
     page?: number
     limit?: number
   }): Promise<PlazaCatalogResponse> {
     const base = await this.getPlazaBase()
     const kind = params?.kind && params.kind !== 'all' ? params.kind : 'skill'
+    const slugList = (params?.slugs || []).map((s) => s.trim()).filter(Boolean)
     try {
       const qs = new URLSearchParams()
       qs.set('kind', kind)
-      if (params?.subcat && params.subcat !== 'all') qs.set('subcat', params.subcat)
+      if (slugList.length > 0) {
+        qs.set('slugs', slugList.join(','))
+      } else if (params?.subcat && params.subcat !== 'all') {
+        qs.set('subcat', params.subcat)
+      }
       if (params?.q?.trim()) qs.set('q', params.q.trim())
       if (params?.page) qs.set('page', String(params.page))
       qs.set('limit', String(params?.limit || 24))
@@ -1386,6 +1391,7 @@ export const ipc = {
     }
     const filtered = SEEDED_PLAZA_ITEMS.filter((it) => {
       if (it.kind !== kind) return false
+      if (slugList.length > 0 && !slugList.includes(it.slug)) return false
       if (params?.q?.trim()) {
         const q = params.q.toLowerCase()
         return (
@@ -1596,19 +1602,33 @@ export const ipc = {
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(8000),
       })
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean
         ticketCode?: string
         message?: string
         error?: string
-      }
-      if (res.ok) {
+      } | null
+      // P2-2: Strictly verify structured business success + non-empty ticketCode (reject HTML 200 maintenance pages!)
+      if (
+        res.ok &&
+        data &&
+        data.ok === true &&
+        typeof data.ticketCode === 'string' &&
+        data.ticketCode.trim().length > 0
+      ) {
         return {
           ok: true,
-          ticketCode: data.ticketCode,
-          message: data.message || '反馈已提交给运营团队',
+          ticketCode: data.ticketCode.trim(),
+          message: data.message || `反馈已提交（编号 ${data.ticketCode.trim()}）`,
         }
       }
-      return { ok: false, message: data.error || data.message || `HTTP ${res.status}` }
+      return {
+        ok: false,
+        message:
+          data?.error ||
+          data?.message ||
+          (res.ok ? '服务端响应异常，未能确认提交成功，请稍后重试' : `HTTP ${res.status}`),
+      }
     } catch (err) {
       if (!isTauriRuntime()) {
         return {
@@ -1819,13 +1839,13 @@ export const ipc = {
   async checkAppUpdate(): Promise<AppUpdateInfo> {
     if (isTauriRuntime()) return invoke('check_app_update_cmd')
     return {
-      currentVersion: '0.1.5',
-      latestVersion: '0.1.5',
+      currentVersion: '0.1.6',
+      latestVersion: '0.1.6',
       hasUpdate: false,
       isPrerelease: true,
-      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.5',
-      notes: 'CodeDeck v0.1.5 Preview',
-      assetName: 'CodeDeck_0.1.5_x64-setup.exe',
+      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.6',
+      notes: 'CodeDeck v0.1.6 Preview',
+      assetName: 'CodeDeck_0.1.6_x64-setup.exe',
       assetUrl: null,
       assetSizeBytes: 0,
       publishedAt: new Date().toISOString(),

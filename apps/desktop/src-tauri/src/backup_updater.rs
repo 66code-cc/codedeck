@@ -311,14 +311,16 @@ pub fn import_config_bundle(
         workspaces_imported: 0,
     };
 
-    // Decrypt secrets first if present and passphrase supplied
+    // P1-3: If the bundle contains encryptedSecrets, passphrase is MANDATORY before mutating ANY local data!
     let mut restored_secrets: HashMap<String, String> = HashMap::new();
     if let Some(enc_val) = root.get("encryptedSecrets").filter(|v| !v.is_null()) {
         let blob: EncryptedSecretsBlob = serde_json::from_value(enc_val.clone())
             .map_err(|e| format!("加密密钥段格式错误: {e}"))?;
-        if let Some(pass) = passphrase.map(str::trim).filter(|s| !s.is_empty()) {
-            restored_secrets = decrypt_secrets(&blob, pass)?;
-        }
+        let pass = passphrase
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "该迁移包包含加密密钥，请输入导出时设置的加密口令后再导入".to_string())?;
+        restored_secrets = decrypt_secrets(&blob, pass)?;
     }
 
     if let Some(arr) = root.get("providers").and_then(|v| v.as_array()) {
@@ -360,30 +362,8 @@ pub fn import_config_bundle(
         }
     }
 
-    if let Some(arr) = root.get("mcpServers").and_then(|v| v.as_array()) {
-        for item in arr {
-            if let Ok(mut m) = serde_json::from_value::<McpServerRow>(item.clone()) {
-                for (k, v) in m.env.iter_mut() {
-                    let lookup = format!("__mcp_env__::{}::{k}", m.slug);
-                    if let Some(secret_val) = restored_secrets.get(&lookup) {
-                        *v = secret_val.clone();
-                        summary.secrets_restored += 1;
-                    }
-                }
-                for (k, v) in m.headers.iter_mut() {
-                    let lookup = format!("__mcp_hdr__::{}::{k}", m.slug);
-                    if let Some(secret_val) = restored_secrets.get(&lookup) {
-                        *v = secret_val.clone();
-                        summary.secrets_restored += 1;
-                    }
-                }
-                if save_and_sync_mcp_server(db, m).is_ok() {
-                    summary.mcp_servers_imported += 1;
-                }
-            }
-        }
-    }
-
+    // P1-2: Import assets FIRST, then import authoritative mcpServers so decrypted MCP manager
+    // env/headers/enabled settings are NEVER clobbered by asset auto-registration!
     if let Some(arr) = root.get("assets").and_then(|v| v.as_array()) {
         for item in arr {
             if let Ok(a) = serde_json::from_value::<ExportedAssetItem>(item.clone()) {
@@ -406,6 +386,30 @@ pub fn import_config_bundle(
                             summary.assets_imported += 1;
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if let Some(arr) = root.get("mcpServers").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Ok(mut m) = serde_json::from_value::<McpServerRow>(item.clone()) {
+                for (k, v) in m.env.iter_mut() {
+                    let lookup = format!("__mcp_env__::{}::{k}", m.slug);
+                    if let Some(secret_val) = restored_secrets.get(&lookup) {
+                        *v = secret_val.clone();
+                        summary.secrets_restored += 1;
+                    }
+                }
+                for (k, v) in m.headers.iter_mut() {
+                    let lookup = format!("__mcp_hdr__::{}::{k}", m.slug);
+                    if let Some(secret_val) = restored_secrets.get(&lookup) {
+                        *v = secret_val.clone();
+                        summary.secrets_restored += 1;
+                    }
+                }
+                if save_and_sync_mcp_server(db, m).is_ok() {
+                    summary.mcp_servers_imported += 1;
                 }
             }
         }

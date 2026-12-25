@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-pub const CODEDECK_UA: &str = "CodeDeck/0.1.5 (Desktop; MIT; +https://github.com/66code-cc/codedeck)";
+pub const CODEDECK_UA: &str = "CodeDeck/0.1.6 (Desktop; MIT; +https://github.com/66code-cc/codedeck)";
 pub const DEFAULT_66CODE_API: &str = "https://api.66code.cc";
 pub const DEFAULT_66CODE_WEB: &str = "https://www.66code.cc";
 const KEYRING_SERVICE: &str = "cc.66code.codedeck";
@@ -32,6 +32,7 @@ pub struct AccountVault {
     fallback_secrets: Mutex<HashMap<String, String>>,
     fallback_path: PathBuf,
     used_fallback_storage: AtomicBool,
+    use_keyring: bool,
 }
 
 impl AccountVault {
@@ -57,6 +58,25 @@ impl AccountVault {
             fallback_secrets: Mutex::new(loaded),
             fallback_path,
             used_fallback_storage: AtomicBool::new(false),
+            use_keyring: true,
+        })
+    }
+
+    /// P1-8: Fully isolated vault for tests — NEVER touches real OS Keychain or `~/.codedeck/.secrets.json`.
+    pub fn new_isolated(dir: &std::path::Path) -> Result<Self, String> {
+        let http = Client::builder()
+            .user_agent(CODEDECK_UA)
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("init http client: {e}"))?;
+        let _ = std::fs::create_dir_all(dir);
+        let fallback_path = dir.join(".isolated-secrets.json");
+        Ok(Self {
+            http,
+            fallback_secrets: Mutex::new(HashMap::new()),
+            fallback_path,
+            used_fallback_storage: AtomicBool::new(false),
+            use_keyring: false,
         })
     }
 
@@ -65,21 +85,21 @@ impl AccountVault {
     }
 
     pub fn store_secret(&self, key: &str, value: &str) -> Result<(), String> {
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
-            if entry.set_password(value).is_ok() {
-                // Ensure stale fallback copy is purged when keychain works
-                if let Ok(mut map) = self.fallback_secrets.lock() {
-                    if map.remove(key).is_some() {
-                        if let Ok(json) = serde_json::to_string(&*map) {
-                            let _ = std::fs::write(&self.fallback_path, json);
+        if self.use_keyring {
+            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
+                if entry.set_password(value).is_ok() {
+                    if let Ok(mut map) = self.fallback_secrets.lock() {
+                        if map.remove(key).is_some() {
+                            if let Ok(json) = serde_json::to_string(&*map) {
+                                let _ = std::fs::write(&self.fallback_path, json);
+                            }
                         }
                     }
+                    return Ok(());
                 }
-                return Ok(());
             }
+            self.used_fallback_storage.store(true, Ordering::Relaxed);
         }
-        // Fallback store if OS keychain is unavailable (e.g. headless CI) — flag warning for UI
-        self.used_fallback_storage.store(true, Ordering::Relaxed);
         let mut map = self
             .fallback_secrets
             .lock()
@@ -92,10 +112,12 @@ impl AccountVault {
     }
 
     pub fn read_secret(&self, key: &str) -> Option<String> {
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
-            if let Ok(pw) = entry.get_password() {
-                if !pw.is_empty() {
-                    return Some(pw);
+        if self.use_keyring {
+            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
+                if let Ok(pw) = entry.get_password() {
+                    if !pw.is_empty() {
+                        return Some(pw);
+                    }
                 }
             }
         }
@@ -107,8 +129,10 @@ impl AccountVault {
     }
 
     pub fn delete_secret(&self, key: &str) {
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
-            let _ = entry.delete_credential();
+        if self.use_keyring {
+            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
+                let _ = entry.delete_credential();
+            }
         }
         if let Ok(mut map) = self.fallback_secrets.lock() {
             map.remove(key);
