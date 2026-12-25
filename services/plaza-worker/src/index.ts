@@ -231,6 +231,8 @@ app.get('/api/v1/plaza/items', async (c) => {
     if (subcat !== 'all') {
       if (subcat === 'official') {
         if (item.sourceType !== 'official' && !item.featured) return
+      } else if (subcat === 'github') {
+        if (!item.tags.includes('github')) return
       } else if (item.subcategory !== subcat && !(kind === 'skill' && item.sourceType === 'online' && !qLower)) {
         return
       }
@@ -284,6 +286,8 @@ app.post('/api/v1/plaza/resolve', async (c) => {
     rawUrl?: string
     source?: string
     skillId?: string
+    repo?: string
+    sourceUrl?: string
   }
   const content = await resolveRemoteAssetContent(body)
   if (!content) {

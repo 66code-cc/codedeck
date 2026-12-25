@@ -1,5 +1,5 @@
-import React, { useState } from 'react'
-import { KeyRound, ArrowRight, Sun, Moon, Github, Globe, ShieldCheck } from 'lucide-react'
+import React, { useEffect, useState } from 'react'
+import { KeyRound, ArrowRight, Sun, Moon, Github, Globe, ShieldCheck, ArrowLeft, Loader2 } from 'lucide-react'
 import { BrandMark } from '@/components/BrandMark'
 import { ipc } from '@/lib/ipc'
 
@@ -20,15 +20,80 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 }) => {
   const [mode, setMode] = useState<'66code' | 'custom'>('66code')
 
-  // 66code email login
+  // 66code email + 2FA login
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [twoFaTempToken, setTwoFaTempToken] = useState<string | null>(null)
+  const [totpCode, setTotpCode] = useState('')
+  const [oauthWaiting, setOauthWaiting] = useState<'github' | 'google' | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
   // Custom Key + Base URL login
   const [customName, setCustomName] = useState('自定义接口')
   const [customBaseUrl, setCustomBaseUrl] = useState('https://api.66code.cc/v1')
   const [customApiKey, setCustomApiKey] = useState('')
+
+  const finish66codeLogin = async () => {
+    let hasSelectedKey = false
+    try {
+      const keys = await ipc.list66codeKeys()
+      const active = keys.find((k) => k.status === 'active') || keys[0]
+      if (active?.key) {
+        await ipc.selectActive66codeKey(active.id, active.key)
+        hasSelectedKey = true
+      }
+    } catch {
+      // non-blocking
+    }
+    onToast(
+      hasSelectedKey
+        ? '欢迎回来，已连接 66code 并绑定可用 Key'
+        : '登录成功！当前账号尚未创建 API Key，稍后可在「账号与充值」中新建',
+      hasSelectedKey ? 'success' : 'info',
+    )
+    await onComplete()
+  }
+
+  // P1-3: Listen for Rust loopback OAuth callback event AND re-check on window focus
+  useEffect(() => {
+    let unlisten: (() => void) | null = null
+    void ipc
+      .listenEvent<{ ok: boolean; provider: string; error?: string }>('auth:oauth-complete', async (ev) => {
+        setOauthWaiting(null)
+        if (ev.ok) {
+          await finish66codeLogin()
+        } else {
+          onToast(ev.error || '第三方登录未完成，请重试', 'error')
+        }
+      })
+      .then((fn) => {
+        unlisten = fn
+      })
+
+    const checkOnReturn = async () => {
+      if (!oauthWaiting) return
+      try {
+        const st = await ipc.getAuthState()
+        if (st.loggedIn) {
+          setOauthWaiting(null)
+          await finish66codeLogin()
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const onFocus = () => void checkOnReturn()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void checkOnReturn()
+    }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      if (unlisten) unlisten()
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [oauthWaiting])
 
   const handle66codeLogin = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -38,19 +103,33 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
     setSubmitting(true)
     try {
-      await ipc.login66code(email.trim(), password)
-      // Try auto-selecting first active 66code key so the user doesn't have to copy keys manually
-      try {
-        const keys = await ipc.list66codeKeys()
-        const active = keys.find((k) => k.status === 'active') || keys[0]
-        if (active?.key) {
-          await ipc.selectActive66codeKey(active.id, active.key)
-        }
-      } catch {
-        // non-blocking
+      const res = await ipc.login66code(email.trim(), password)
+      if (res?.requires_2fa === true && typeof res.temp_token === 'string' && res.temp_token) {
+        setTwoFaTempToken(res.temp_token)
+        setTotpCode('')
+        onToast('账号已开启两步验证，请输入 6 位动态验证码', 'info')
+        return
       }
-      onToast('欢迎回来，已连接 66code', 'success')
-      await onComplete()
+      await finish66codeLogin()
+    } catch (err) {
+      onToast(String(err), 'error')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handle2faSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!twoFaTempToken || !totpCode.trim()) {
+      onToast('请输入 6 位两步验证码', 'error')
+      return
+    }
+    setSubmitting(true)
+    try {
+      await ipc.login66code2fa(twoFaTempToken, totpCode.trim())
+      setTwoFaTempToken(null)
+      setTotpCode('')
+      await finish66codeLogin()
     } catch (err) {
       onToast(String(err), 'error')
     } finally {
@@ -60,10 +139,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const handleOAuth = async (provider: 'github' | 'google') => {
     try {
+      setOauthWaiting(provider)
       const url = await ipc.startDesktopOAuth(provider)
       await ipc.openExternal(url)
       onToast(`已在浏览器打开 ${provider === 'github' ? 'GitHub' : 'Google'} 登录，授权后自动进入`, 'info')
     } catch (err) {
+      setOauthWaiting(null)
       onToast(String(err), 'error')
     }
   }
@@ -131,7 +212,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           >
             <button
               type="button"
-              onClick={() => setMode('66code')}
+              onClick={() => {
+                setMode('66code')
+                setTwoFaTempToken(null)
+              }}
               className="h-9 rounded-[9px] text-[13px] font-medium cursor-pointer transition-all"
               style={{
                 background: mode === '66code' ? 'var(--bg-4)' : 'transparent',
@@ -142,7 +226,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setMode('custom')}
+              onClick={() => {
+                setMode('custom')
+                setTwoFaTempToken(null)
+              }}
               className="h-9 rounded-[9px] text-[13px] font-medium cursor-pointer transition-all"
               style={{
                 background: mode === 'custom' ? 'var(--bg-4)' : 'transparent',
@@ -155,75 +242,132 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
           {/* Active Login Form Card */}
           <div
-            key={mode}
+            key={`${mode}-${twoFaTempToken ? '2fa' : 'base'}`}
             className="mt-4 w-full surface-card p-6 step-stage-enter"
             style={{ borderRadius: '16px' }}
           >
             {mode === '66code' ? (
-              <form onSubmit={handle66codeLogin} className="flex flex-col gap-3.5">
-                <div>
-                  <label className="text-[12px] text-fg-secondary block mb-1.5">邮箱</label>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@example.com"
-                    autoFocus
-                    className="input-field !h-10"
-                  />
-                </div>
-                <div>
-                  <label className="text-[12px] text-fg-secondary block mb-1.5">密码</label>
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="输入 66code 登录密码"
-                    className="input-field !h-10"
-                  />
-                </div>
-                <button type="submit" disabled={submitting} className="btn-primary !h-10 w-full mt-1">
-                  <span>{submitting ? '正在登录...' : '登录 66code'}</span>
-                  <ArrowRight size={15} />
-                </button>
-
-                <div className="flex items-center gap-3 my-1">
-                  <div className="h-px flex-1" style={{ background: 'var(--border-subtle)' }} />
-                  <span className="text-[11.5px] text-fg-tertiary">或第三方一键登录</span>
-                  <div className="h-px flex-1" style={{ background: 'var(--border-subtle)' }} />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleOAuth('github')}
-                    className="btn-secondary !h-9"
-                  >
-                    <Github size={14} />
-                    <span>GitHub</span>
+              twoFaTempToken ? (
+                <form onSubmit={handle2faSubmit} className="flex flex-col gap-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[14px] font-semibold text-fg">两步验证（2FA）</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTwoFaTempToken(null)
+                        setTotpCode('')
+                      }}
+                      className="btn-ghost !h-7 !px-2 text-[12px]"
+                    >
+                      <ArrowLeft size={12} />
+                      <span>返回</span>
+                    </button>
+                  </div>
+                  <p className="text-[12.5px] text-fg-secondary">
+                    请输入验证器 App 中显示的 6 位动态验证码以完成登录。
+                  </p>
+                  <div>
+                    <label className="text-[12px] text-fg-secondary block mb-1.5">动态验证码</label>
+                    <input
+                      value={totpCode}
+                      onChange={(e) => setTotpCode(e.target.value.replace(/\s+/g, ''))}
+                      placeholder="输入 6 位数字验证码"
+                      inputMode="numeric"
+                      autoFocus
+                      maxLength={8}
+                      className="input-field !h-10 font-mono text-center tracking-[0.25em] text-[16px] num"
+                    />
+                  </div>
+                  <button type="submit" disabled={submitting} className="btn-primary !h-10 w-full mt-1">
+                    <span>{submitting ? '正在验证...' : '验证并登录'}</span>
+                    <ArrowRight size={15} />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleOAuth('google')}
-                    className="btn-secondary !h-9"
-                  >
-                    <Globe size={14} />
-                    <span>Google</span>
+                </form>
+              ) : (
+                <form onSubmit={handle66codeLogin} className="flex flex-col gap-3.5">
+                  <div>
+                    <label className="text-[12px] text-fg-secondary block mb-1.5">邮箱</label>
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@example.com"
+                      autoFocus
+                      className="input-field !h-10"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[12px] text-fg-secondary block mb-1.5">密码</label>
+                    <input
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="输入 66code 登录密码"
+                      className="input-field !h-10"
+                    />
+                  </div>
+                  <button type="submit" disabled={submitting} className="btn-primary !h-10 w-full mt-1">
+                    <span>{submitting ? '正在登录...' : '登录 66code'}</span>
+                    <ArrowRight size={15} />
                   </button>
-                </div>
 
-                <div className="text-center text-[12px] text-fg-tertiary mt-1">
-                  还没有 66code 账号？
-                  <button
-                    type="button"
-                    onClick={() => void ipc.openExternal('https://www.66code.cc/register')}
-                    className="ml-1 cursor-pointer hover:underline"
-                    style={{ color: 'var(--accent-text)' }}
-                  >
-                    前往官网注册
-                  </button>
-                </div>
-              </form>
+                  <div className="flex items-center gap-3 my-1">
+                    <div className="h-px flex-1" style={{ background: 'var(--border-subtle)' }} />
+                    <span className="text-[11.5px] text-fg-tertiary">或第三方一键登录</span>
+                    <div className="h-px flex-1" style={{ background: 'var(--border-subtle)' }} />
+                  </div>
+
+                  {oauthWaiting && (
+                    <div
+                      className="px-3 py-2 rounded-[9px] flex items-center justify-between text-[12px]"
+                      style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Loader2 size={13} className="animate-spin" />
+                        等待浏览器完成 {oauthWaiting === 'github' ? 'GitHub' : 'Google'} 授权...
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setOauthWaiting(null)}
+                        className="underline cursor-pointer"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleOAuth('github')}
+                      className="btn-secondary !h-9"
+                    >
+                      <Github size={14} />
+                      <span>GitHub</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleOAuth('google')}
+                      className="btn-secondary !h-9"
+                    >
+                      <Globe size={14} />
+                      <span>Google</span>
+                    </button>
+                  </div>
+
+                  <div className="text-center text-[12px] text-fg-tertiary mt-1">
+                    还没有 66code 账号？
+                    <button
+                      type="button"
+                      onClick={() => void ipc.openExternal('https://www.66code.cc/register')}
+                      className="ml-1 cursor-pointer hover:underline"
+                      style={{ color: 'var(--accent-text)' }}
+                    >
+                      前往官网注册
+                    </button>
+                  </div>
+                </form>
+              )
             ) : (
               <form onSubmit={handleCustomKeySubmit} className="flex flex-col gap-3.5">
                 <div>

@@ -11,8 +11,14 @@ import {
   Check,
   ExternalLink,
   Loader2,
+  Bookmark,
+  ThumbsUp,
+  MessageSquare,
+  Send,
+  Star,
+  Upload,
 } from 'lucide-react'
-import { ipc } from '@/lib/ipc'
+import { ipc, type AuthState } from '@/lib/ipc'
 import { SecurityScanModal } from '@/components/SecurityScanModal'
 import { McpManagerPanel } from '@/components/McpManagerPanel'
 import type {
@@ -20,12 +26,15 @@ import type {
   DetectedAgentStatus,
   InstalledAsset,
   PlazaItem,
+  PlazaReview,
   PlazaSubcategory,
   SecurityScanReport,
 } from '@codedeck/shared/types'
 
 interface PlazaPageProps {
+  auth: AuthState | null
   agents: DetectedAgentStatus[]
+  onOpenLogin: () => void
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
@@ -33,6 +42,7 @@ const DEFAULT_SUBCATS: Record<AssetKind, PlazaSubcategory[]> = {
   skill: [
     { id: 'all', label: '全部热门' },
     { id: 'official', label: '官方精选' },
+    { id: 'github', label: 'GitHub 技能库' },
     { id: 'frontend', label: '前端与设计' },
     { id: 'backend', label: '后端与架构' },
     { id: 'testing', label: '测试与排错' },
@@ -42,6 +52,7 @@ const DEFAULT_SUBCATS: Record<AssetKind, PlazaSubcategory[]> = {
   ],
   role: [
     { id: 'all', label: '全部角色' },
+    { id: 'zh-roles', label: '中文角色卡' },
     { id: 'engineering', label: '工程研发' },
     { id: 'design', label: '设计体验' },
     { id: 'security', label: '安全与质量' },
@@ -52,6 +63,7 @@ const DEFAULT_SUBCATS: Record<AssetKind, PlazaSubcategory[]> = {
   mcp: [
     { id: 'all', label: '全部 MCP' },
     { id: 'official', label: '官方精选' },
+    { id: 'github', label: 'Awesome MCP 库' },
     { id: 'devtools', label: '开发与代码' },
     { id: 'database', label: '数据库' },
     { id: 'browser', label: '浏览器与搜索' },
@@ -65,6 +77,7 @@ const DEFAULT_SUBCATS: Record<AssetKind, PlazaSubcategory[]> = {
     { id: 'fullstack', label: '全栈与工程' },
     { id: 'mobile', label: '移动端' },
     { id: 'ai-data', label: '数据与 AI' },
+    { id: 'system-prompts', label: 'AI 工具系统提示' },
   ],
 }
 
@@ -74,7 +87,7 @@ function formatCount(n: number): string {
   return String(n)
 }
 
-export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
+export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin, onToast }) => {
   const [viewMode, setViewMode] = useState<'discover' | 'mcp-manage' | 'installed'>(() => {
     const p = new URLSearchParams(window.location.search).get('subtab')
     if (p === 'mcp') return 'mcp-manage'
@@ -85,6 +98,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
   // 2-Level Category Navigation: Level 1 (Kind) + Level 2 (Subcategory)
   const [kind, setKind] = useState<AssetKind>('skill')
   const [subcat, setSubcat] = useState('all')
+  const [onlyFavorites, setOnlyFavorites] = useState(false)
   const [queryInput, setQueryInput] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [page, setPage] = useState(1)
@@ -98,7 +112,28 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
   const [plazaLive, setPlazaLive] = useState(false)
 
   const [installed, setInstalled] = useState<InstalledAsset[]>([])
+  const [favoriteSlugs, setFavoriteSlugs] = useState<string[]>([])
+  const [likedSlugs, setLikedSlugs] = useState<Set<string>>(new Set())
   const [resolvingSlug, setResolvingSlug] = useState<string | null>(null)
+
+  // Detail & Reviews Drawer
+  const [detailItem, setDetailItem] = useState<PlazaItem | null>(null)
+  const [reviews, setReviews] = useState<PlazaReview[]>([])
+  const [loadingReviews, setLoadingReviews] = useState(false)
+  const [reviewRating, setReviewRating] = useState(5)
+  const [reviewText, setReviewText] = useState('')
+  const [postingReview, setPostingReview] = useState(false)
+
+  // Community Submission Modal
+  const [submitModalOpen, setSubmitModalOpen] = useState(false)
+  const [subTitle, setSubTitle] = useState('')
+  const [subKind, setSubKind] = useState<AssetKind>('skill')
+  const [subSourceUrl, setSubSourceUrl] = useState('')
+  const [subSummary, setSubSummary] = useState('')
+  const [subContent, setSubContent] = useState('')
+  const [subTags, setSubTags] = useState('')
+  const [fetchingSubGh, setFetchingSubGh] = useState(false)
+  const [submittingAsset, setSubmittingAsset] = useState(false)
 
   // Security scan modal before install
   const [scanCandidate, setScanCandidate] = useState<{
@@ -122,7 +157,6 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
     .filter((a) => a.adapter.assets.skillsDir || a.adapter.assets.mcpConfigPath || a.adapter.assets.rulesFile)
     .map((a) => ({ id: a.adapter.id, name: a.adapter.name }))
 
-  // Debounce remote search
   useEffect(() => {
     const t = setTimeout(() => {
       setDebouncedQuery(queryInput.trim())
@@ -131,7 +165,6 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
     return () => clearTimeout(t)
   }, [queryInput])
 
-  // Load page 1 when kind / subcat / query changes
   useEffect(() => {
     if (viewMode !== 'discover') return
     let cancelled = false
@@ -168,7 +201,8 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
 
   useEffect(() => {
     void loadInstalled()
-  }, [])
+    void ipc.fetchPlazaFavorites().then(setFavoriteSlugs)
+  }, [auth?.loggedIn])
 
   const handleLoadMore = async () => {
     const nextPage = page + 1
@@ -194,10 +228,146 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
 
   const handleSwitchKind = (nextKind: AssetKind) => {
     setViewMode('discover')
+    setOnlyFavorites(false)
     setKind(nextKind)
     setSubcat('all')
     setSubcategories(DEFAULT_SUBCATS[nextKind])
     setPage(1)
+  }
+
+  const handleToggleFavorite = async (item: PlazaItem, e?: React.MouseEvent) => {
+    e?.stopPropagation()
+    const res = await ipc.togglePlazaFavorite(item.slug)
+    if (!res.ok) {
+      onToast(res.message, 'error')
+      return
+    }
+    setFavoriteSlugs((prev) =>
+      res.favorited ? Array.from(new Set([item.slug, ...prev])) : prev.filter((s) => s !== item.slug),
+    )
+    onToast(res.message, 'success')
+  }
+
+  const handleToggleLike = async (item: PlazaItem, e?: React.MouseEvent) => {
+    e?.stopPropagation()
+    if (!auth?.loggedIn) {
+      onToast('请先登录 66code 账号后再点赞', 'info')
+      return
+    }
+    const res = await ipc.togglePlazaLike(item.slug)
+    if (!res.ok) {
+      onToast(res.message, 'error')
+      return
+    }
+    setLikedSlugs((prev) => {
+      const next = new Set(prev)
+      if (res.liked) next.add(item.slug)
+      else next.delete(item.slug)
+      return next
+    })
+    setItems((prev) =>
+      prev.map((it) =>
+        it.slug === item.slug
+          ? { ...it, likeCount: Math.max(0, it.likeCount + (res.liked ? 1 : -1)) }
+          : it,
+      ),
+    )
+    onToast(res.message, 'success')
+  }
+
+  const openItemDetail = async (item: PlazaItem) => {
+    setDetailItem(item)
+    setReviewText('')
+    setReviewRating(5)
+    setLoadingReviews(true)
+    try {
+      setReviews(await ipc.fetchPlazaReviews(item.slug))
+    } finally {
+      setLoadingReviews(false)
+    }
+  }
+
+  const handlePostReview = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!detailItem || !reviewText.trim()) return
+    if (!auth?.loggedIn) {
+      onToast('请先登录 66code 账号后再发布评论', 'info')
+      return
+    }
+    setPostingReview(true)
+    try {
+      const res = await ipc.postPlazaReview(detailItem.slug, reviewRating, reviewText.trim())
+      if (!res.ok) {
+        onToast(res.message, 'error')
+        return
+      }
+      setReviewText('')
+      setReviews(await ipc.fetchPlazaReviews(detailItem.slug))
+      onToast('评论已发布', 'success')
+    } finally {
+      setPostingReview(false)
+    }
+  }
+
+  const handleAutoFetchSubmissionGithub = async () => {
+    if (!subSourceUrl.trim()) {
+      onToast('请先填入 GitHub 仓库或文件链接', 'error')
+      return
+    }
+    setFetchingSubGh(true)
+    try {
+      const res = await ipc.fetchGithubAsset(subSourceUrl.trim())
+      setSubContent(res.content)
+      if (!subTitle.trim()) {
+        const guess = subSourceUrl.trim().split('/').filter(Boolean).slice(-1)[0] || 'GitHub Asset'
+        setSubTitle(guess.replace(/\.(md|json)$/i, ''))
+      }
+      onToast('已拉取 GitHub 内容，可补充简介后投稿', 'success')
+    } catch (err) {
+      onToast(String(err), 'error')
+    } finally {
+      setFetchingSubGh(false)
+    }
+  }
+
+  const handleSubmitToPlaza = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!auth?.loggedIn) {
+      onToast('请先登录 66code 账号后投稿', 'info')
+      return
+    }
+    if (!subTitle.trim() || !subContent.trim()) {
+      onToast('请填写名称与内容（SKILL.md / 角色提示词 / MCP JSON）', 'error')
+      return
+    }
+    setSubmittingAsset(true)
+    try {
+      const tags = subTags
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const res = await ipc.submitPlazaSubmission({
+        title: subTitle.trim(),
+        kind: subKind,
+        summary: subSummary.trim() || subTitle.trim(),
+        content: subContent.trim(),
+        sourceUrl: subSourceUrl.trim() || undefined,
+        tags: tags.length > 0 ? tags : ['社区投稿'],
+      })
+      if (!res.ok) {
+        onToast(res.message, 'error')
+        return
+      }
+      setSubmitModalOpen(false)
+      setSubTitle('')
+      setSubSourceUrl('')
+      setSubSummary('')
+      setSubContent('')
+      setSubTags('')
+      onToast(res.message || '投稿已通过安全预检并进入审核队列', 'success')
+    } finally {
+      setSubmittingAsset(false)
+    }
   }
 
   const openSecurityInstall = async (item: PlazaItem) => {
@@ -287,16 +457,20 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
 
   const level1Tabs: Array<{ id: AssetKind; label: string; countHint: string }> = [
     { id: 'skill', label: 'Skills 技能', countHint: '10万+' },
-    { id: 'role', label: '角色卡 Roles', countHint: '300+' },
-    { id: 'mcp', label: 'MCP 服务', countHint: '4,000+' },
-    { id: 'rule', label: '规范 Rules', countHint: '200+' },
+    { id: 'role', label: '角色卡 Roles', countHint: '1,200+' },
+    { id: 'mcp', label: 'MCP 服务', countHint: '5,000+' },
+    { id: 'rule', label: '规范 Rules', countHint: '1,400+' },
   ]
+
+  const displayedItems = onlyFavorites
+    ? items.filter((it) => favoriteSlugs.includes(it.slug))
+    : items
 
   return (
     <div className="h-full overflow-y-auto p-6">
       <div className="max-w-[1200px] mx-auto flex flex-col gap-4">
         {/* Clean Header */}
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5">
               <h1 className="text-[20px] font-semibold tracking-tight text-fg">技能广场与 MCP</h1>
@@ -307,14 +481,18 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
                   color: plazaLive ? 'var(--success-text)' : 'var(--text-tertiary)',
                 }}
               >
-                {plazaLive ? `全网聚合 · ${formatCount(ecosystemTotal)}+` : '离线缓存'}
+                {plazaLive ? `25+ 开源仓库聚合 · ${formatCount(ecosystemTotal)}+` : '离线缓存'}
               </span>
             </div>
             <p className="text-[13px] text-fg-secondary mt-0.5">
-              实时聚合 skills.sh、官方 MCP Registry 与开源角色/规范库，安全体检后一键同步。
+              聚合 skills.sh、Anthropic / OpenAI / Vercel 官方技能、Awesome-MCP、中英文角色卡与 MDC 规范，支持收藏、评论与投稿。
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button onClick={() => setSubmitModalOpen(true)} className="btn-primary !h-8 text-[12.5px]">
+              <Upload size={13} />
+              <span>投稿</span>
+            </button>
             <button onClick={() => setGithubModalOpen(true)} className="btn-secondary !h-8 text-[12.5px]">
               <Github size={13} />
               <span>GitHub 导入</span>
@@ -357,14 +535,28 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
           </div>
 
           {viewMode === 'discover' && (
-            <div className="relative w-[280px]">
-              <Search size={13} className="absolute left-3 top-2.5 text-fg-tertiary" />
-              <input
-                value={queryInput}
-                onChange={(e) => setQueryInput(e.target.value)}
-                placeholder="全网搜索技能、角色、MCP（如 react / postgres）..."
-                className="input-field !h-8 !pl-8 text-[12.5px]"
-              />
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setOnlyFavorites((v) => !v)}
+                className="px-3 h-8 rounded-[8px] text-[12px] font-medium cursor-pointer flex items-center gap-1.5 transition-colors"
+                style={{
+                  background: onlyFavorites ? 'var(--select-bg)' : 'var(--bg-2)',
+                  color: onlyFavorites ? 'var(--accent-text)' : 'var(--text-secondary)',
+                  border: `1px solid ${onlyFavorites ? 'var(--accent-border)' : 'var(--border-subtle)'}`,
+                }}
+              >
+                <Bookmark size={12} fill={onlyFavorites ? 'currentColor' : 'none'} />
+                <span>我的收藏 ({favoriteSlugs.length})</span>
+              </button>
+              <div className="relative w-[260px]">
+                <Search size={13} className="absolute left-3 top-2.5 text-fg-tertiary" />
+                <input
+                  value={queryInput}
+                  onChange={(e) => setQueryInput(e.target.value)}
+                  placeholder="搜索技能、中文角色、MCP、规范..."
+                  className="input-field !h-8 !pl-8 text-[12.5px]"
+                />
+              </div>
             </div>
           )}
         </div>
@@ -379,6 +571,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
                   key={sc.id}
                   onClick={() => {
                     setSubcat(sc.id)
+                    setOnlyFavorites(false)
                     setPage(1)
                   }}
                   className="px-3 h-7 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
@@ -445,7 +638,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
         ) : loading && items.length === 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
             {Array.from({ length: 6 }).map((_, idx) => (
-              <div key={idx} className="surface-card p-4 h-[176px] flex flex-col justify-between animate-pulse">
+              <div key={idx} className="surface-card p-4 h-[180px] flex flex-col justify-between animate-pulse">
                 <div className="flex flex-col gap-2.5">
                   <div className="h-4 w-28 rounded bg-surface-3" />
                   <div className="h-4 w-3/4 rounded bg-surface-3" />
@@ -458,20 +651,26 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
         ) : (
           <>
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-              {items.map((item) => {
+              {displayedItems.map((item) => {
                 const isInstalled = installed.some((a) => a.slug === item.slug)
+                const isFav = favoriteSlugs.includes(item.slug)
+                const isLiked = likedSlugs.has(item.slug)
                 const isResolving = resolvingSlug === item.slug
                 return (
-                  <div key={item.id} className="surface-card card-lift p-4 flex flex-col justify-between gap-3">
+                  <div
+                    key={item.id}
+                    onClick={() => void openItemDetail(item)}
+                    className="surface-card card-lift p-4 flex flex-col justify-between gap-3 cursor-pointer"
+                  >
                     <div>
                       <div className="flex items-center justify-between gap-2 mb-2">
                         <span
-                          className="badge-pill font-mono"
+                          className="badge-pill font-mono truncate max-w-[165px]"
                           style={{ background: 'var(--bg-4)', color: 'var(--text-secondary)' }}
                         >
                           {item.sourceBadge || item.sourceType}
                         </span>
-                        <span className="font-mono num text-[11.5px] text-fg-tertiary">
+                        <span className="font-mono num text-[11.5px] text-fg-tertiary shrink-0">
                           {item.installCount > 0 ? `${formatCount(item.installCount)} 安装` : '官方收录'}
                         </span>
                       </div>
@@ -485,17 +684,51 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
                       className="pt-2.5 flex items-center justify-between gap-2"
                       style={{ borderTop: '1px solid var(--border-subtle)' }}
                     >
-                      <button
-                        onClick={() => void ipc.openExternal(item.sourceUrl)}
-                        className="btn-ghost !h-7 !px-2 text-[12px]"
-                        title="查看源仓库"
-                      >
-                        <ExternalLink size={12} />
-                        <span>源地址</span>
-                      </button>
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          onClick={(e) => void handleToggleFavorite(item, e)}
+                          className="btn-ghost !h-7 !px-1.5 text-[11.5px]"
+                          style={{ color: isFav ? 'var(--brand)' : undefined }}
+                          title={isFav ? '取消收藏' : '收藏'}
+                        >
+                          <Bookmark size={12} fill={isFav ? 'currentColor' : 'none'} />
+                        </button>
+                        <button
+                          onClick={(e) => void handleToggleLike(item, e)}
+                          className="btn-ghost !h-7 !px-1.5 text-[11.5px] font-mono num"
+                          style={{ color: isLiked ? 'var(--brand)' : undefined }}
+                          title="点赞"
+                        >
+                          <ThumbsUp size={12} />
+                          <span>{formatCount(item.likeCount || 0)}</span>
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void openItemDetail(item)
+                          }}
+                          className="btn-ghost !h-7 !px-1.5 text-[11.5px]"
+                          title="查看详情与评论"
+                        >
+                          <MessageSquare size={12} />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void ipc.openExternal(item.sourceUrl)
+                          }}
+                          className="btn-ghost !h-7 !px-1.5 text-[11.5px]"
+                          title="打开源仓库"
+                        >
+                          <ExternalLink size={12} />
+                        </button>
+                      </div>
 
                       <button
-                        onClick={() => void openSecurityInstall(item)}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void openSecurityInstall(item)
+                        }}
                         disabled={isResolving}
                         className={isInstalled ? 'btn-secondary !h-8 text-[12px]' : 'btn-primary !h-8 text-[12px]'}
                       >
@@ -514,13 +747,15 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
               })}
             </div>
 
-            {items.length === 0 && !loading && (
+            {displayedItems.length === 0 && !loading && (
               <div className="surface-card py-12 text-center text-[13px] text-fg-tertiary">
-                未找到匹配项，试试更换英文关键词（如 react、python、postgres）
+                {onlyFavorites
+                  ? '当前分类下还没有收藏项，点击卡片左下角书签即可收藏'
+                  : '未找到匹配项，试试更换关键词（如 react、python、postgres、翻译）'}
               </div>
             )}
 
-            {hasMore && (
+            {hasMore && !onlyFavorites && (
               <div className="flex justify-center pt-2">
                 <button onClick={() => void handleLoadMore()} disabled={loadingMore} className="btn-secondary !px-6">
                   {loadingMore ? '加载中...' : '加载更多'}
@@ -530,6 +765,272 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ agents, onToast }) => {
           </>
         )}
       </div>
+
+      {/* Item Detail & Community Reviews Modal */}
+      {detailItem && (
+        <div className="modal-backdrop" onClick={() => setDetailItem(null)}>
+          <div
+            className="modal-panel p-5 max-w-[600px] max-h-[84vh] flex flex-col gap-4 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="badge-pill font-mono" style={{ background: 'var(--bg-4)' }}>
+                    {detailItem.sourceBadge || detailItem.kind}
+                  </span>
+                  <span className="text-[12px] text-fg-tertiary truncate">{detailItem.authorName}</span>
+                </div>
+                <h3 className="text-[17px] font-semibold text-fg mt-1.5">{detailItem.title}</h3>
+              </div>
+              <button onClick={() => setDetailItem(null)} className="btn-ghost !h-7 !w-7 !p-0 shrink-0">
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto flex flex-col gap-4 pr-1">
+              <p className="text-[13px] text-fg-secondary leading-relaxed">{detailItem.summary}</p>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => void openSecurityInstall(detailItem)}
+                  className="btn-primary !h-8 text-[12.5px]"
+                >
+                  <Download size={13} />
+                  <span>安全体检并安装</span>
+                </button>
+                <button
+                  onClick={() => void handleToggleFavorite(detailItem)}
+                  className="btn-secondary !h-8 text-[12.5px]"
+                >
+                  <Bookmark
+                    size={13}
+                    fill={favoriteSlugs.includes(detailItem.slug) ? 'currentColor' : 'none'}
+                  />
+                  <span>{favoriteSlugs.includes(detailItem.slug) ? '已收藏' : '收藏'}</span>
+                </button>
+                <button
+                  onClick={() => void handleToggleLike(detailItem)}
+                  className="btn-secondary !h-8 text-[12.5px]"
+                >
+                  <ThumbsUp size={13} />
+                  <span className="font-mono num">{formatCount(detailItem.likeCount || 0)}</span>
+                </button>
+                <button
+                  onClick={() => void ipc.openExternal(detailItem.sourceUrl)}
+                  className="btn-ghost !h-8 text-[12.5px]"
+                >
+                  <ExternalLink size={13} />
+                  <span>查看源仓库</span>
+                </button>
+              </div>
+
+              {/* Community Reviews */}
+              <div className="pt-3 flex flex-col gap-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                <div className="flex items-center justify-between">
+                  <span className="text-[13.5px] font-semibold text-fg">
+                    社区评价 ({reviews.length})
+                  </span>
+                  {!auth?.loggedIn && (
+                    <button
+                      onClick={() => {
+                        setDetailItem(null)
+                        onOpenLogin()
+                      }}
+                      className="text-[12px] cursor-pointer hover:underline"
+                      style={{ color: 'var(--accent-text)' }}
+                    >
+                      登录 66code 参与评论 →
+                    </button>
+                  )}
+                </div>
+
+                <form onSubmit={handlePostReview} className="flex flex-col gap-2">
+                  <div className="flex items-center gap-1.5 text-[12px] text-fg-secondary">
+                    <span>评分：</span>
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        type="button"
+                        onClick={() => setReviewRating(star)}
+                        className="cursor-pointer p-0.5"
+                        style={{ color: star <= reviewRating ? 'var(--warning)' : 'var(--text-tertiary)' }}
+                      >
+                        <Star size={14} fill={star <= reviewRating ? 'currentColor' : 'none'} />
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      value={reviewText}
+                      onChange={(e) => setReviewText(e.target.value)}
+                      placeholder={auth?.loggedIn ? '分享你的实测体验或使用技巧...' : '登录后即可发布评论'}
+                      className="input-field !h-8 text-[12.5px] flex-1"
+                    />
+                    <button
+                      type="submit"
+                      disabled={postingReview || !reviewText.trim()}
+                      className="btn-primary !h-8 !px-3 text-[12px]"
+                    >
+                      <Send size={12} />
+                      <span>{postingReview ? '发送中' : '发表'}</span>
+                    </button>
+                  </div>
+                </form>
+
+                {loadingReviews ? (
+                  <div className="py-4 text-center text-[12px] text-fg-tertiary">加载评论中...</div>
+                ) : reviews.length === 0 ? (
+                  <div className="py-4 text-center text-[12px] text-fg-tertiary">暂无评价，来抢个沙发</div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {reviews.map((rev) => (
+                      <div
+                        key={rev.id}
+                        className="p-3 rounded-[10px] flex flex-col gap-1"
+                        style={{ background: 'var(--bg-3)' }}
+                      >
+                        <div className="flex items-center justify-between text-[11.5px]">
+                          <span className="font-medium text-fg">{rev.username}</span>
+                          <span className="font-mono num" style={{ color: 'var(--warning)' }}>
+                            {'★'.repeat(Math.max(1, Math.min(5, rev.rating)))}
+                          </span>
+                        </div>
+                        <p className="text-[12.5px] text-fg-secondary">{rev.comment}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Community Submission Modal */}
+      {submitModalOpen && (
+        <div className="modal-backdrop" onClick={() => setSubmitModalOpen(false)}>
+          <div className="modal-panel p-5 max-w-[540px]" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-[15px] font-semibold text-fg flex items-center gap-2">
+                <Upload size={15} style={{ color: 'var(--brand)' }} />
+                投稿技能 / 角色卡 / MCP 到广场
+              </h3>
+              <button onClick={() => setSubmitModalOpen(false)} className="btn-ghost !h-7 !w-7 !p-0">
+                <X size={15} />
+              </button>
+            </div>
+
+            {!auth?.loggedIn ? (
+              <div className="py-6 text-center flex flex-col items-center gap-3">
+                <p className="text-[13px] text-fg-secondary">投稿前请先登录 66code 账号，系统将自动进行静态安全扫描。</p>
+                <button
+                  onClick={() => {
+                    setSubmitModalOpen(false)
+                    onOpenLogin()
+                  }}
+                  className="btn-primary"
+                >
+                  前往登录 66code
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitToPlaza} className="flex flex-col gap-3">
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="col-span-2">
+                    <label className="text-[12px] text-fg-secondary block mb-1">资产名称</label>
+                    <input
+                      value={subTitle}
+                      onChange={(e) => setSubTitle(e.target.value)}
+                      placeholder="例如：Rust 性能诊断专家"
+                      className="input-field !h-9 text-[12.5px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[12px] text-fg-secondary block mb-1">类型</label>
+                    <select
+                      value={subKind}
+                      onChange={(e) => setSubKind(e.target.value as AssetKind)}
+                      className="input-field !h-9 text-[12.5px]"
+                    >
+                      <option value="skill">Skill 技能</option>
+                      <option value="role">角色卡 Role</option>
+                      <option value="mcp">MCP 服务</option>
+                      <option value="rule">规范 Rule</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[12px] text-fg-secondary block mb-1">GitHub 来源链接（可选，支持一键拉取）</label>
+                  <div className="flex gap-2">
+                    <input
+                      value={subSourceUrl}
+                      onChange={(e) => setSubSourceUrl(e.target.value)}
+                      placeholder="https://github.com/owner/repo"
+                      className="input-field !h-9 font-mono text-[12px] flex-1"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleAutoFetchSubmissionGithub()}
+                      disabled={fetchingSubGh}
+                      className="btn-secondary !h-9 text-[12px] shrink-0"
+                    >
+                      {fetchingSubGh ? '拉取中...' : '自动填充'}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[12px] text-fg-secondary block mb-1">一句话简介</label>
+                  <input
+                    value={subSummary}
+                    onChange={(e) => setSubSummary(e.target.value)}
+                    placeholder="说明适用场景与核心价值"
+                    className="input-field !h-9 text-[12.5px]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[12px] text-fg-secondary block mb-1">内容正文（SKILL.md / 角色提示词 / MCP JSON）</label>
+                  <textarea
+                    value={subContent}
+                    onChange={(e) => setSubContent(e.target.value)}
+                    rows={5}
+                    placeholder="粘贴技能正文或 MCP JSON 配置，提交时会自动执行安全预检..."
+                    className="input-field !h-auto py-2 font-mono text-[12px]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[12px] text-fg-secondary block mb-1">标签（逗号分隔，可选）</label>
+                  <input
+                    value={subTags}
+                    onChange={(e) => setSubTags(e.target.value)}
+                    placeholder="前端, React, 效率"
+                    className="input-field !h-8 text-[12px]"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[11.5px] text-fg-tertiary flex items-center gap-1">
+                    <ShieldCheck size={12} style={{ color: 'var(--success-text)' }} />
+                    提交自动安全预检后进入审核
+                  </span>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setSubmitModalOpen(false)} className="btn-secondary">
+                      取消
+                    </button>
+                    <button type="submit" disabled={submittingAsset} className="btn-primary">
+                      {submittingAsset ? '提交中...' : '确认投稿'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Mandatory Local Security Scan Gate Modal */}
       {scanCandidate && (

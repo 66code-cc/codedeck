@@ -27,7 +27,7 @@ use session_vault::{HandoffPackage, ScanSessionsResult};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use workspace_pty::{GitDiffFile, PtySessionInfo, WorkspacePtyManager, WorktreeInfo};
 
 pub struct AppState {
@@ -48,13 +48,15 @@ async fn get_auth_state(state: State<'_, AppState>) -> Result<AuthStateView, Str
         .get_setting("sixsixcode_selected_key_id")?
         .and_then(|s| s.parse::<i64>().ok());
 
+    let keychain_fallback_warning = state.vault.is_using_fallback_storage();
     if state.vault.get_access_token().is_none() {
         return Ok(AuthStateView {
             logged_in: false,
             user: None,
             api_base,
             web_base,
-            selected_key_id,
+            selected_key_id: None,
+            keychain_fallback_warning,
         });
     }
 
@@ -69,13 +71,15 @@ async fn get_auth_state(state: State<'_, AppState>) -> Result<AuthStateView, Str
             api_base,
             web_base,
             selected_key_id,
+            keychain_fallback_warning,
         }),
         Err(_) => Ok(AuthStateView {
             logged_in: false,
             user: None,
             api_base,
             web_base,
-            selected_key_id,
+            selected_key_id: None,
+            keychain_fallback_warning,
         }),
     }
 }
@@ -86,7 +90,14 @@ async fn login_66code(
     email: String,
     password: String,
 ) -> Result<Value, String> {
-    state.vault.login(&state.db, &email, &password).await
+    let data = state.vault.login(&state.db, &email, &password).await?;
+    if data.get("requires_2fa").and_then(|v| v.as_bool()) != Some(true)
+        && data.get("access_token").and_then(|v| v.as_str()).is_some()
+    {
+        state.vault.clear_selected_66code_key(&state.db);
+        state.proxy.invalidate_provider_sessions("66code-official");
+    }
+    Ok(data)
 }
 
 #[tauri::command]
@@ -95,20 +106,36 @@ async fn login_66code_2fa(
     temp_token: String,
     totp_code: String,
 ) -> Result<Value, String> {
-    state
+    let data = state
         .vault
         .login_2fa(&state.db, &temp_token, &totp_code)
-        .await
+        .await?;
+    if data.get("access_token").and_then(|v| v.as_str()).is_some() {
+        state.vault.clear_selected_66code_key(&state.db);
+        state.proxy.invalidate_provider_sessions("66code-official");
+    }
+    Ok(data)
 }
 
 #[tauri::command]
 async fn start_desktop_oauth(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     provider: String,
 ) -> Result<String, String> {
+    let provider_for_ev = provider.clone();
     state
         .vault
-        .start_desktop_oauth(Arc::clone(&state.db), &provider)
+        .start_desktop_oauth_with_callback(Arc::clone(&state.db), &provider, move |ok, error| {
+            let _ = app.emit(
+                "auth:oauth-complete",
+                json!({
+                    "ok": ok,
+                    "provider": provider_for_ev,
+                    "error": error
+                }),
+            );
+        })
         .await
 }
 
@@ -118,8 +145,8 @@ async fn logout_66code(state: State<'_, AppState>) -> Result<(), String> {
         .vault
         .api_request(&state.db, reqwest::Method::POST, "/auth/logout", None, true)
         .await;
-    state.vault.clear_tokens();
-    state.vault.delete_secret("66code:selected_api_key");
+    state.vault.clear_66code_session_binding(&state.db);
+    state.proxy.invalidate_provider_sessions("66code-official");
     Ok(())
 }
 
@@ -163,7 +190,7 @@ async fn create_66code_key(
 
 #[tauri::command]
 async fn delete_66code_key(state: State<'_, AppState>, key_id: i64) -> Result<Value, String> {
-    state
+    let res = state
         .vault
         .api_request(
             &state.db,
@@ -172,7 +199,18 @@ async fn delete_66code_key(state: State<'_, AppState>, key_id: i64) -> Result<Va
             None,
             true,
         )
-        .await
+        .await?;
+    let selected = state
+        .db
+        .get_setting("sixsixcode_selected_key_id")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<i64>().ok());
+    if selected == Some(key_id) {
+        state.vault.clear_selected_66code_key(&state.db);
+        state.proxy.invalidate_provider_sessions("66code-official");
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -276,6 +314,46 @@ async fn get_66code_pricing(state: State<'_, AppState>) -> Result<Value, String>
         .await
 }
 
+pub fn classify_channel_health(raw: &Value) -> &'static str {
+    let items = raw
+        .get("channels")
+        .or_else(|| raw.get("items"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let total = items.len();
+    if total == 0 {
+        return "offline";
+    }
+    let mut operational = 0usize;
+    let mut degraded = 0usize;
+    for c in &items {
+        let primary = c
+            .get("primary_status")
+            .or_else(|| c.get("status"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let healthy_flag = c.get("healthy").and_then(|v| v.as_bool()).unwrap_or(false);
+        if matches!(
+            primary.as_str(),
+            "operational" | "healthy" | "ok" | "online" | "active"
+        ) || (primary.is_empty() && healthy_flag)
+        {
+            operational += 1;
+        } else if matches!(primary.as_str(), "degraded" | "warning" | "partial") {
+            degraded += 1;
+        }
+    }
+    if operational == total {
+        "operational"
+    } else if operational > 0 || degraded > 0 {
+        "degraded"
+    } else {
+        "offline"
+    }
+}
+
 #[tauri::command]
 async fn get_66code_channel_status(state: State<'_, AppState>) -> Result<Value, String> {
     let started = std::time::Instant::now();
@@ -293,28 +371,7 @@ async fn get_66code_channel_status(state: State<'_, AppState>) -> Result<Value, 
     // Sanitize: NEVER expose raw internal channel/pool names to end users!
     match res {
         Ok(raw) => {
-            let items = raw
-                .get("channels")
-                .or_else(|| raw.get("items"))
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let total = items.len();
-            let ok_count = items
-                .iter()
-                .filter(|c| {
-                    let st = c.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                    matches!(st, "healthy" | "ok" | "online" | "active")
-                        || c.get("healthy").and_then(|v| v.as_bool()).unwrap_or(false)
-                })
-                .count();
-            let overall = if total == 0 || ok_count == total {
-                "operational"
-            } else if ok_count > 0 {
-                "degraded"
-            } else {
-                "offline"
-            };
+            let overall = classify_channel_health(&raw);
             Ok(json!({
                 "overall": overall,
                 "latencyMs": latency_ms,
@@ -602,8 +659,8 @@ fn update_proxy_budget(
 }
 
 #[tauri::command]
-fn resume_proxy_budget(state: State<'_, AppState>) {
-    state.proxy.resume_budget_pause();
+fn resume_proxy_budget(state: State<'_, AppState>, extra_yuan: Option<f64>) -> Result<ProxyBudgetConfig, String> {
+    state.proxy.resume_budget_pause(extra_yuan)
 }
 
 #[tauri::command]
@@ -1132,7 +1189,284 @@ pub fn run() {
         .expect("error while building CodeDeck")
         .run(move |_app_handle, event| {
             if let tauri::RunEvent::Exit = event {
-                proxy_for_exit.restore_direct_on_exit();
+                let _ = proxy_for_exit.restore_direct_on_exit();
             }
         });
+}
+
+#[cfg(test)]
+mod regression_v014_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use tempfile::tempdir;
+
+    #[test]
+    fn p0_1_logout_clears_66code_binding_and_never_hijacks_byok() {
+        let dir = tempdir().unwrap();
+        let db = Arc::new(Database::open_at(&dir.path().join("p01.db")).unwrap());
+        let vault = Arc::new(AccountVault::new().unwrap());
+        let proxy = LocalProxyState::new(Arc::clone(&db), Arc::clone(&vault));
+
+        // Simulate selecting a 66code key
+        vault.store_secret("66code:selected_api_key", "sk-66-old-secret").unwrap();
+        db.set_setting("sixsixcode_selected_key_id", "999").unwrap();
+        vault
+            .save_byok_provider(
+                &db,
+                "66code-official".into(),
+                "66code".into(),
+                "66code".into(),
+                "https://api.66code.cc".into(),
+                Some("sk-66-old-secret".into()),
+                1,
+                true,
+            )
+            .unwrap();
+
+        // Save an independent BYOK provider
+        vault
+            .save_byok_provider(
+                &db,
+                "my-byok".into(),
+                "My BYOK".into(),
+                "anthropic".into(),
+                "https://api.anthropic.com".into(),
+                Some("sk-byok-live-key".into()),
+                2,
+                false,
+            )
+            .unwrap();
+
+        // Perform logout cleanup
+        vault.clear_66code_session_binding(&db);
+
+        assert!(vault.resolve_provider_key(&db, "66code-official").is_none());
+        assert!(db.get_setting("sixsixcode_selected_key_id").unwrap().is_none());
+        let p66 = db.list_providers().unwrap().into_iter().find(|p| p.id == "66code-official").unwrap();
+        assert!(!p66.enabled);
+        assert!(p66.api_key_masked.is_empty());
+
+        // Even with a routing rule targeting `66code-official`, pure BYOK session stays on `my-byok`
+        let binding = local_proxy::SessionRouteBinding {
+            token: "tok-byok".into(),
+            agent_id: "claude-code".into(),
+            provider_id: "my-byok".into(),
+            base_url: "https://api.anthropic.com".into(),
+            api_key: "sk-byok-live-key".into(),
+            default_model: None,
+            routing_enabled: true,
+            session_spend_yuan: 0.0,
+        };
+        let (resolved_pid, _, _, _, resolved_key) =
+            local_proxy::resolve_upstream(&proxy, Some(&binding), Some("66code-official"));
+        assert_eq!(resolved_pid, "my-byok");
+        assert_eq!(resolved_key, "sk-byok-live-key");
+    }
+
+    #[test]
+    fn p0_2_bundle_export_never_leaks_mcp_secrets_and_roundtrips_encrypted() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_at(&dir.path().join("p02_src.db")).unwrap();
+        let vault = AccountVault::new().unwrap();
+
+        let mut env = HashMap::new();
+        env.insert("API_KEY".into(), "SECRET_MCP_ENV_MARKER_9981".into());
+        let mut headers = HashMap::new();
+        headers.insert("Authorization".into(), "Bearer SECRET_MCP_HDR_MARKER_7742".into());
+
+        let row = McpServerRow {
+            id: "mcp-sec-1".into(),
+            slug: "secret-mcp".into(),
+            name: "Secret MCP".into(),
+            transport: "http".into(),
+            command: None,
+            args: vec![],
+            env,
+            url: Some("https://mcp.example.com".into()),
+            headers,
+            enabled: true,
+            synced_agents: vec![],
+            updated_at: 1,
+        };
+        db.upsert_mcp_server(&row).unwrap();
+
+        // Mode 1: include_secrets = false -> zero plaintext leakage
+        let plain_bundle = backup_updater::export_config_bundle(&db, &vault, false, None).unwrap();
+        assert!(!plain_bundle.bundle_json.contains("SECRET_MCP_ENV_MARKER_9981"));
+        assert!(!plain_bundle.bundle_json.contains("SECRET_MCP_HDR_MARKER_7742"));
+
+        // Mode 2: include_secrets = true -> STILL zero plaintext leakage, encrypted in AES-256-GCM
+        let enc_bundle =
+            backup_updater::export_config_bundle(&db, &vault, true, Some("strong-pass-42")).unwrap();
+        assert!(!enc_bundle.bundle_json.contains("SECRET_MCP_ENV_MARKER_9981"));
+        assert!(!enc_bundle.bundle_json.contains("SECRET_MCP_HDR_MARKER_7742"));
+
+        // Wrong passphrase must fail without modifying target DB
+        let dst_db = Database::open_at(&dir.path().join("p02_dst.db")).unwrap();
+        assert!(backup_updater::import_config_bundle(
+            &dst_db,
+            &vault,
+            &enc_bundle.bundle_json,
+            Some("wrong-pass")
+        )
+        .is_err());
+        assert!(dst_db.list_mcp_servers().unwrap().is_empty());
+
+        // Correct passphrase restores MCP secrets cleanly
+        let summary = backup_updater::import_config_bundle(
+            &dst_db,
+            &vault,
+            &enc_bundle.bundle_json,
+            Some("strong-pass-42"),
+        )
+        .unwrap();
+        assert_eq!(summary.mcp_servers_imported, 1);
+        let restored = dst_db.list_mcp_servers().unwrap();
+        assert_eq!(
+            restored[0].env.get("API_KEY").map(String::as_str),
+            Some("SECRET_MCP_ENV_MARKER_9981")
+        );
+        assert_eq!(
+            restored[0].headers.get("Authorization").map(String::as_str),
+            Some("Bearer SECRET_MCP_HDR_MARKER_7742")
+        );
+    }
+
+    #[test]
+    fn p1_2_channel_health_maps_primary_status_and_empty_array() {
+        let all_ok = json!({
+            "channels": [
+                { "primary_status": "operational" },
+                { "primary_status": "operational" }
+            ]
+        });
+        assert_eq!(classify_channel_health(&all_ok), "operational");
+
+        let mixed = json!({
+            "channels": [
+                { "primary_status": "operational" },
+                { "primary_status": "error" }
+            ]
+        });
+        assert_eq!(classify_channel_health(&mixed), "degraded");
+
+        let all_err = json!({
+            "channels": [
+                { "primary_status": "error" },
+                { "primary_status": "error" }
+            ]
+        });
+        assert_eq!(classify_channel_health(&all_err), "offline");
+
+        let empty = json!({ "channels": [] });
+        assert_eq!(classify_channel_health(&empty), "offline");
+    }
+
+    #[test]
+    fn p1_8_session_vault_streams_long_codex_and_opencode_without_double_counting() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_at(&dir.path().join("p18.db")).unwrap();
+
+        // 1. Codex JSONL with >2,000 messages, native session_meta.payload.id, and cumulative tokens
+        let codex_file = dir.path().join("rollout-2026-12-25-fakefilename.jsonl");
+        let mut lines = Vec::new();
+        lines.push(
+            json!({
+                "type": "session_meta",
+                "payload": { "id": "real-codex-uuid-1234", "cwd": "E:/proj/demo" }
+            })
+            .to_string(),
+        );
+        for i in 0..2050 {
+            lines.push(
+                json!({
+                    "role": if i % 2 == 0 { "user" } else { "assistant" },
+                    "content": format!("msg line {i}"),
+                    "payload": {
+                        "info": {
+                            "total_token_usage": {
+                                "input_tokens": 100 + i,
+                                "output_tokens": 50 + i
+                            }
+                        }
+                    }
+                })
+                .to_string(),
+            );
+        }
+        std::fs::write(&codex_file, lines.join("\n")).unwrap();
+
+        let (sess, msgs) = session_vault::parse_jsonl_session("codex", &codex_file).unwrap();
+        assert_eq!(sess.external_session_id, "real-codex-uuid-1234");
+        assert_eq!(msgs.len(), 2050);
+        // Must take final cumulative value (100 + 2049 = 2149), NOT sum all 2050 events!
+        assert_eq!(sess.input_tokens, 2149);
+        assert_eq!(sess.output_tokens, 2099);
+
+        db.upsert_archived_session(&sess, &msgs).unwrap();
+        let (_, _, resume_cmd) = session_vault::build_resume_command(&db, &sess.uuid).unwrap();
+        assert!(resume_cmd.contains("real-codex-uuid-1234"));
+        assert!(!resume_cmd.contains("rollout-2026-12-25"));
+
+        // 2. OpenCode SQLite with message + part tables imports searchable body text
+        let oc_path = dir.path().join("opencode.db");
+        let oc = rusqlite::Connection::open(&oc_path).unwrap();
+        oc.execute_batch(
+            "CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+             CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+             CREATE TABLE part(id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, data TEXT);
+             INSERT INTO session VALUES('oc-s1', 'OpenCode Auth Fix', 'E:/proj/oc', 100, 200);
+             INSERT INTO message VALUES('m1', 'oc-s1', 110, '{\"role\":\"user\"}');
+             INSERT INTO part VALUES('p1', 'm1', 'oc-s1', '{\"text\":\"unique_opencode_body_needle_77\"}');",
+        )
+        .unwrap();
+
+        let imported = session_vault::import_opencode_sqlite(&db, &oc_path).unwrap();
+        assert_eq!(imported, 1);
+        let hits = db.search_sessions(Some("unique_opencode_body_needle_77"), Some("opencode"), 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].message_count, 1);
+    }
+
+    #[test]
+    fn p2_start_app_matcher_rejects_helper_apps() {
+        let apps = vec![
+            ("Claude Code Helper".to_string(), "com.anthropic.claude.helper".to_string()),
+            ("ChatGPT".to_string(), "OpenAI.Codex_2p2nqsd0c76g0!App".to_string()),
+        ];
+        assert!(agent_registry::find_start_app_id(&apps, "Claude").is_none());
+        assert_eq!(
+            agent_registry::find_start_app_id(&apps, "OpenAI.Codex").as_deref(),
+            Some("startapp:OpenAI.Codex_2p2nqsd0c76g0!App")
+        );
+    }
+
+    #[test]
+    fn p1_6_and_p1_7_takeover_failure_and_budget_resume_work() {
+        let dir = tempdir().unwrap();
+        let db = Arc::new(Database::open_at(&dir.path().join("p16.db")).unwrap());
+        let vault = Arc::new(AccountVault::new().unwrap());
+        let proxy = LocalProxyState::new(Arc::clone(&db), Arc::clone(&vault));
+
+        // Failing takeover must NOT falsely set global_takeover_enabled = true
+        let bad = proxy.set_global_takeover(true, &["nonexistent-agent-xyz".into()]);
+        assert!(bad.is_err());
+        assert!(!proxy.status().global_takeover_enabled);
+
+        // Tripped session spend resets cleanly on resume_budget_pause
+        let tok = "sess-trip".to_string();
+        proxy.register_session(local_proxy::SessionRouteBinding {
+            token: tok.clone(),
+            agent_id: "claude-code".into(),
+            provider_id: "my-byok".into(),
+            base_url: "https://api.anthropic.com".into(),
+            api_key: "sk-test".into(),
+            default_model: None,
+            routing_enabled: false,
+            session_spend_yuan: 18.5,
+        });
+        let _ = proxy.resume_budget_pause(Some(20.0)).unwrap();
+        let sess_after = proxy.sessions.lock().unwrap().get(&tok).unwrap().session_spend_yuan;
+        assert_eq!(sess_after, 0.0);
+    }
 }

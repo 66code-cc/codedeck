@@ -51,11 +51,20 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [secondarySessionId, setSecondarySessionId] = useState<string | null>(null)
   const [splitMode, setSplitMode] = useState(false)
   const [diffOpen, setDiffOpen] = useState(true)
+  // P0-3: Single source of truth for Diff viewing, comments, AND Git commit!
+  const [diffTargetPath, setDiffTargetPath] = useState<string>('')
+  const [diffTargetBranch, setDiffTargetBranch] = useState<string>('')
   const [diffFiles, setDiffFiles] = useState<GitDiffFile[]>([])
   const [selectedDiffFile, setSelectedDiffFile] = useState<GitDiffFile | null>(null)
   const [reviewComment, setReviewComment] = useState('')
   const [commitMsg, setCommitMsg] = useState('')
   const [committing, setCommitting] = useState(false)
+  const [handoffBanner, setHandoffBanner] = useState<{
+    sessionId: string
+    agentId: string
+    prompt: string
+    copiedToClipboard: boolean
+  } | null>(null)
 
   // New session / worktree modal state
   const [newModalOpen, setNewModalOpen] = useState(false)
@@ -84,6 +93,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       setWorktrees(wts)
       const active = wts[0] || null
       setSelectedWorktree(active)
+      setDiffTargetPath(active?.path || '')
+      setDiffTargetBranch(active?.branch || '')
+      setDiffFiles([])
+      setSelectedDiffFile(null)
       if (active) {
         const diffs = await ipc.getWorktreeDiff(active.path)
         setDiffFiles(diffs)
@@ -99,6 +112,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       }
       setWorktrees([fallback])
       setSelectedWorktree(fallback)
+      setDiffTargetPath(fallback.path)
+      setDiffTargetBranch(fallback.branch)
       setDiffFiles([])
       setSelectedDiffFile(null)
     }
@@ -163,12 +178,25 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         setSessions((prev) => [info, ...prev])
         setActiveSessionId(info.id)
         if (!pendingHandoff.initialCommand && pendingHandoff.prompt) {
+          let copied = false
           try {
             await navigator.clipboard.writeText(pendingHandoff.prompt)
+            copied = true
           } catch {
-            // ignore
+            copied = false
           }
-          onToast(`已在 ${pendingHandoff.agentId} 拉起新终端，交接上下文已复制到剪贴板`, 'success')
+          setHandoffBanner({
+            sessionId: info.id,
+            agentId: pendingHandoff.agentId,
+            prompt: pendingHandoff.prompt,
+            copiedToClipboard: copied,
+          })
+          onToast(
+            copied
+              ? `已启动 ${pendingHandoff.agentId}，交接摘要已复制到剪贴板（待粘贴或点击上方一键送入）`
+              : `已启动 ${pendingHandoff.agentId}，请点击上方按钮将交接摘要直接送入终端`,
+            copied ? 'info' : 'error',
+          )
         } else {
           onToast(`已在 ${pendingHandoff.agentId} 恢复原会话`, 'success')
         }
@@ -191,8 +219,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     onToast(`已添加工作区 ${name}`, 'success')
   }
 
-  const handleRefreshDiff = async () => {
-    const target = activeSession?.worktreePath || selectedWorktree?.path
+  const handleRefreshDiff = async (explicitPath?: string) => {
+    const target = explicitPath || diffTargetPath || selectedWorktree?.path
     if (!target) return
     try {
       const diffs = await ipc.getWorktreeDiff(target)
@@ -200,6 +228,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       setSelectedDiffFile(diffs[0] || null)
     } catch {
       setDiffFiles([])
+      setSelectedDiffFile(null)
     }
   }
 
@@ -325,6 +354,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                           key={wt.path}
                           onClick={() => {
                             setSelectedWorktree(wt)
+                            setDiffTargetPath(wt.path)
+                            setDiffTargetBranch(wt.branch)
+                            setDiffFiles([])
+                            setSelectedDiffFile(null)
                             void ipc.getWorktreeDiff(wt.path).then((d) => {
                               setDiffFiles(d)
                               setSelectedDiffFile(d[0] || null)
@@ -554,18 +587,63 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           style={{ background: 'var(--bg-1)', borderLeft: '1px solid var(--border-subtle)' }}
         >
           <div
-            className="px-3.5 h-12 flex items-center justify-between"
+            className="px-3.5 py-2 flex items-center justify-between gap-2"
             style={{ borderBottom: '1px solid var(--border-subtle)' }}
           >
-            <span className="text-[13px] font-semibold text-fg flex items-center gap-1.5">
-              <FileDiff size={14} />
-              变更审查
-            </span>
-            <button onClick={handleRefreshDiff} className="btn-ghost !h-7 !px-2 text-[12px]">
+            <div className="min-w-0">
+              <span className="text-[13px] font-semibold text-fg flex items-center gap-1.5">
+                <FileDiff size={14} />
+                变更审查
+              </span>
+              {diffTargetPath && (
+                <div className="font-mono text-[10.5px] text-fg-tertiary truncate mt-0.5" title={diffTargetPath}>
+                  目标：{diffTargetBranch || 'worktree'} · {diffTargetPath.split(/[\\/]/).filter(Boolean).pop()}
+                </div>
+              )}
+            </div>
+            <button onClick={() => void handleRefreshDiff()} className="btn-ghost !h-7 !px-2 text-[12px] shrink-0">
               <RefreshCw size={12} />
               <span>刷新</span>
             </button>
           </div>
+          {handoffBanner && (
+            <div
+              className="px-3 py-2 text-[11.5px] flex flex-col gap-1.5"
+              style={{
+                background: 'var(--accent-soft)',
+                borderBottom: '1px solid var(--accent-border)',
+                color: 'var(--accent-text)',
+              }}
+            >
+              <div>
+                {handoffBanner.copiedToClipboard
+                  ? `交接摘要已复制到剪贴板（待粘贴至 ${handoffBanner.agentId}）`
+                  : `剪贴板未写入，请点击下方直接送入 ${handoffBanner.agentId}`}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={async () => {
+                    try {
+                      await ipc.writePtyInput(handoffBanner.sessionId, `${handoffBanner.prompt}\r`)
+                      onToast('已将交接摘要直接发送至目标终端', 'success')
+                      setHandoffBanner(null)
+                    } catch (err) {
+                      onToast(String(err), 'error')
+                    }
+                  }}
+                  className="btn-primary !h-6 !px-2 text-[11px]"
+                >
+                  送入终端
+                </button>
+                <button
+                  onClick={() => setHandoffBanner(null)}
+                  className="btn-ghost !h-6 !px-2 text-[11px]"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="p-2.5 flex flex-col gap-1 max-h-[210px] overflow-y-auto" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
             {diffFiles.map((f) => {
@@ -684,16 +762,17 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                         className="input-field !h-7 text-[11.5px] flex-1"
                       />
                       <button
-                        disabled={committing || !commitMsg.trim()}
+                        disabled={committing || !commitMsg.trim() || !diffTargetPath}
                         onClick={async () => {
-                          const target = activeSession?.worktreePath || selectedWorktree?.path
+                          // P0-3: ALWAYS commit the exact worktree currently shown in the Diff drawer!
+                          const target = diffTargetPath
                           if (!target || !commitMsg.trim()) return
                           setCommitting(true)
                           try {
                             await ipc.gitCommitWorktree(target, commitMsg.trim(), true)
                             setCommitMsg('')
-                            await handleRefreshDiff()
-                            onToast('已完成 git add -A && git commit', 'success')
+                            await handleRefreshDiff(target)
+                            onToast(`已在「${diffTargetBranch || target}」完成 git add -A && git commit`, 'success')
                           } catch (err) {
                             onToast(String(err), 'error')
                           } finally {
@@ -701,7 +780,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                           }
                         }}
                         className="btn-secondary !h-7 !px-2 text-[11.5px]"
-                        title="一键 Stage 并提交当前 Worktree 变更"
+                        title={`一键 Stage 并提交 ${diffTargetPath || '当前 Worktree'} 的变更`}
                       >
                         <GitCommitHorizontal size={12} />
                         <span>提交</span>

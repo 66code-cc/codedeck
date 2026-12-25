@@ -100,6 +100,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   const handleLaunch = async (item: DetectedAgentStatus) => {
     setBusyId(item.adapter.id)
     try {
+      let cfgWarning: string | null = null
       if (item.adapter.config.format !== 'none' && selectedProviderId) {
         try {
           await ipc.applyAgentConfig({
@@ -107,13 +108,17 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
             providerId: selectedProviderId,
             useLocalProxy: false,
           })
-        } catch {
-          // continue launching
+        } catch (cfgErr) {
+          cfgWarning = String(cfgErr)
         }
       }
       // Directly launch the real local desktop app or resolved native tool
       await ipc.launchAgentApp(item.adapter.id)
-      onToast(`已启动 ${item.adapter.name}`, 'success')
+      if (cfgWarning) {
+        onToast(`已启动 ${item.adapter.name}（沿用原配置；自动写入未成功：${cfgWarning}）`, 'info')
+      } else {
+        onToast(`已启动 ${item.adapter.name}`, 'success')
+      }
     } catch (err) {
       onToast(String(err), 'error')
     } finally {

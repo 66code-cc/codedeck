@@ -199,6 +199,12 @@ impl LocalProxyState {
         }
     }
 
+    pub fn invalidate_provider_sessions(&self, provider_id: &str) {
+        if let Ok(mut map) = self.sessions.lock() {
+            map.retain(|_, b| b.provider_id != provider_id);
+        }
+    }
+
     pub fn status(&self) -> ProxyStatusView {
         let port = *self.port.lock().unwrap();
         let running = *self.running.lock().unwrap();
@@ -228,8 +234,28 @@ impl LocalProxyState {
         Ok(())
     }
 
-    pub fn resume_budget_pause(&self) {
+    pub fn resume_budget_pause(&self, extra_yuan: Option<f64>) -> Result<ProxyBudgetConfig, String> {
         *self.budget_paused.lock().unwrap() = false;
+        let bump = extra_yuan.filter(|v| *v > 0.0).unwrap_or(20.0);
+        let (today_spend, _) = self.db.today_proxy_totals().unwrap_or((0.0, 0));
+
+        // Reset tripped per-session spend counters so resumed sessions can continue immediately
+        if let Ok(mut map) = self.sessions.lock() {
+            let sess_limit = self.budget.lock().unwrap().session_hard_limit_yuan;
+            for b in map.values_mut() {
+                if sess_limit > 0.0 && b.session_spend_yuan >= sess_limit {
+                    b.session_spend_yuan = 0.0;
+                }
+            }
+        }
+
+        // If today's spend already reached the daily hard limit, raise daily limit by `bump` so next request succeeds
+        let mut cfg = self.budget.lock().unwrap().clone();
+        if cfg.daily_hard_limit_yuan > 0.0 && today_spend >= cfg.daily_hard_limit_yuan {
+            cfg.daily_hard_limit_yuan = ((today_spend + bump) * 100.0).round() / 100.0;
+            self.update_budget(cfg.clone())?;
+        }
+        Ok(cfg)
     }
 
     pub fn set_global_takeover(
@@ -241,8 +267,9 @@ impl LocalProxyState {
             let port = *self.port.lock().unwrap();
             let proxy_base = format!("http://127.0.0.1:{port}");
             let mut snap_ids = Vec::new();
+            let mut failed: Vec<String> = Vec::new();
             for aid in agent_ids {
-                if let Ok(res) = apply_agent_config(
+                match apply_agent_config(
                     &self.db,
                     aid,
                     &proxy_base,
@@ -250,22 +277,45 @@ impl LocalProxyState {
                     None,
                     "global-proxy-takeover",
                 ) {
-                    snap_ids.push(res.snapshot.id);
+                    Ok(res) => snap_ids.push(res.snapshot.id),
+                    Err(e) => failed.push(format!("{aid}: {e}")),
                 }
             }
-            *self.global_restore_snapshots.lock().unwrap() = snap_ids.clone();
+            if snap_ids.is_empty() {
+                return Err(format!(
+                    "未能接管任何工具配置：{}",
+                    if failed.is_empty() {
+                        "未指定工具".into()
+                    } else {
+                        failed.join("；")
+                    }
+                ));
+            }
+            let mut existing = self
+                .global_restore_snapshots
+                .lock()
+                .unwrap()
+                .clone();
+            existing.extend(snap_ids);
+            *self.global_restore_snapshots.lock().unwrap() = existing.clone();
             let _ = self.db.set_setting(
                 "global_proxy_restore_snapshots",
-                &serde_json::to_string(&snap_ids).unwrap_or_else(|_| "[]".into()),
+                &serde_json::to_string(&existing).unwrap_or_else(|_| "[]".into()),
             );
             *self.global_takeover.lock().unwrap() = true;
         } else {
-            self.restore_direct_on_exit();
+            let remaining = self.restore_direct_on_exit();
+            if !remaining.is_empty() {
+                return Err(format!(
+                    "部分工具配置未能还原（请检查目录写入权限，将在下次启动重试）：{}",
+                    remaining.join("；")
+                ));
+            }
         }
         Ok(self.status())
     }
 
-    pub fn restore_direct_on_exit(&self) {
+    pub fn restore_direct_on_exit(&self) -> Vec<String> {
         let mut ids = self
             .global_restore_snapshots
             .lock()
@@ -278,13 +328,27 @@ impl LocalProxyState {
             }
         }
 
+        let mut failed_ids = Vec::new();
+        let mut failed_msgs = Vec::new();
         for snap_id in ids {
-            let _ = restore_config_snapshot(&self.db, &snap_id);
+            if let Err(e) = restore_config_snapshot(&self.db, &snap_id) {
+                failed_ids.push(snap_id);
+                failed_msgs.push(e);
+            }
         }
-        let _ = self.db.set_setting("global_proxy_restore_snapshots", "[]");
+
+        // P1-6: Keep failed snapshot IDs queued for retry instead of silently clearing them!
+        if let Ok(mut pending) = self.global_restore_snapshots.lock() {
+            *pending = failed_ids.clone();
+        }
+        let _ = self.db.set_setting(
+            "global_proxy_restore_snapshots",
+            &serde_json::to_string(&failed_ids).unwrap_or_else(|_| "[]".into()),
+        );
         if let Ok(mut g) = self.global_takeover.lock() {
-            *g = false;
+            *g = !failed_ids.is_empty();
         }
+        failed_msgs
     }
 
     fn is_circuit_open(&self, provider_id: &str) -> bool {
@@ -420,25 +484,41 @@ async fn proxy_forward(
         .map(|b| b.agent_id.clone())
         .unwrap_or_else(|| "global".into());
 
-    // Budget circuit breaker check
+    // Budget circuit breaker check (P1-7: separate daily global pause from per-session cap)
     let budget = state.budget.lock().unwrap().clone();
     let (today_spend, _) = state.db.today_proxy_totals().unwrap_or((0.0, 0));
     let session_spend = binding.as_ref().map(|b| b.session_spend_yuan).unwrap_or(0.0);
     let mut force_lite = false;
 
-    if *state.budget_paused.lock().unwrap()
-        || (budget.daily_hard_limit_yuan > 0.0 && today_spend >= budget.daily_hard_limit_yuan)
-        || (budget.session_hard_limit_yuan > 0.0 && session_spend >= budget.session_hard_limit_yuan)
-    {
+    let daily_tripped = *state.budget_paused.lock().unwrap()
+        || (budget.daily_hard_limit_yuan > 0.0 && today_spend >= budget.daily_hard_limit_yuan);
+    let session_tripped =
+        budget.session_hard_limit_yuan > 0.0 && session_spend >= budget.session_hard_limit_yuan;
+
+    if daily_tripped || session_tripped {
         match budget.hard_stop_action.as_str() {
             "pause-confirm" => {
-                *state.budget_paused.lock().unwrap() = true;
+                if daily_tripped {
+                    *state.budget_paused.lock().unwrap() = true;
+                }
+                let msg = if session_tripped && !daily_tripped {
+                    format!(
+                        "CodeDeck 单会话预算熔断已触发（本会话已用 ¥{:.2} / 上限 ¥{:.2}），请在路由页点击恢复放行或调高单会话上限。",
+                        session_spend, budget.session_hard_limit_yuan
+                    )
+                } else {
+                    format!(
+                        "CodeDeck 单日预算熔断已触发（今日已用 ¥{:.2} / 限额 ¥{:.2}），请在 CodeDeck 路由页确认恢复或切换轻享档。",
+                        today_spend, budget.daily_hard_limit_yuan
+                    )
+                };
                 return (
                     StatusCode::PAYMENT_REQUIRED,
                     Json(json!({
                         "error": {
                             "type": "budget_circuit_breaker",
-                            "message": format!("CodeDeck 预算熔断已触发（今日已用 ¥{:.2} / 限额 ¥{:.2}），请在 CodeDeck 路由页确认恢复或切换轻享档。", today_spend, budget.daily_hard_limit_yuan)
+                            "scope": if session_tripped && !daily_tripped { "session" } else { "daily" },
+                            "message": msg
                         }
                     })),
                 )
@@ -903,20 +983,30 @@ fn record_savings_and_session(
     }
 }
 
-fn resolve_upstream(
+pub(crate) fn resolve_upstream(
     state: &LocalProxyState,
     binding: Option<&SessionRouteBinding>,
     rule_provider_id: Option<&str>,
 ) -> (String, String, String, String, String) {
     let providers = state.db.list_providers().unwrap_or_default();
 
-    // 1. Explicit target provider from matching routing rule
-    if let Some(pid) = rule_provider_id {
-        if !state.is_circuit_open(pid) {
-            if let Some(p) = providers.iter().find(|p| p.id == pid && p.enabled) {
-                if let Some(k) = state.vault.resolve_provider_key(&state.db, &p.id) {
-                    if !k.is_empty() {
-                        return (p.id.clone(), p.kind.clone(), p.api_format.clone(), p.base_url.clone(), k);
+    // P0-1: If a session explicitly bound a non-66code BYOK provider, NEVER let a default rule targeting
+    // `66code-official` hijack that pure-BYOK session onto an old/unrelated 66code account!
+    let rule_allowed = match (binding, rule_provider_id) {
+        (Some(b), Some("66code-official")) if b.provider_id != "66code-official" => false,
+        (_, Some(_)) => true,
+        _ => false,
+    };
+
+    // 1. Explicit target provider from matching routing rule (when allowed & enabled & key present)
+    if rule_allowed {
+        if let Some(pid) = rule_provider_id {
+            if !state.is_circuit_open(pid) {
+                if let Some(p) = providers.iter().find(|p| p.id == pid && p.enabled) {
+                    if let Some(k) = state.vault.resolve_provider_key(&state.db, &p.id) {
+                        if !k.is_empty() {
+                            return (p.id.clone(), p.kind.clone(), p.api_format.clone(), p.base_url.clone(), k);
+                        }
                     }
                 }
             }
@@ -935,7 +1025,7 @@ fn resolve_upstream(
         }
     }
 
-    // 3. Priority-ordered failover providers
+    // 3. Priority-ordered failover providers (only enabled providers with active keys)
     for p in providers.iter().filter(|p| p.enabled) {
         if state.is_circuit_open(&p.id) {
             continue;

@@ -554,6 +554,29 @@ impl Database {
         Ok(())
     }
 
+    pub fn delete_setting(&self, key: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn clear_66code_provider_binding(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let now = Utc::now().timestamp();
+        conn.execute(
+            "UPDATE providers SET api_key_masked = '', enabled = 0, updated_at = ?1 WHERE id = '66code-official' OR is_builtin_66code = 1",
+            params![now],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM app_settings WHERE key = 'sixsixcode_selected_key_id'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn list_providers(&self) -> Result<Vec<ProviderRow>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let mut stmt = conn
@@ -1200,16 +1223,26 @@ impl Database {
             session.agent_id, session.external_session_id, session.message_count, session.updated_at
         ));
 
-        let existing_uuid: Option<String> = tx
+        let existing_meta: Option<(String, String, i64)> = tx
             .query_row(
-                "SELECT uuid FROM sessions WHERE agent_id = ?1 AND external_session_id = ?2",
+                "SELECT uuid, content_hash, message_count FROM sessions WHERE agent_id = ?1 AND external_session_id = ?2",
                 params![session.agent_id, session.external_session_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
 
-        let target_uuid = existing_uuid.unwrap_or_else(|| session.uuid.clone());
+        if let Some((_, ref prev_hash, prev_count)) = existing_meta {
+            if prev_hash == &content_hash && prev_count == session.message_count {
+                // Unchanged session — skip destructive message delete-and-rebuild
+                tx.commit().map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+        }
+
+        let target_uuid = existing_meta
+            .map(|(u, _, _)| u)
+            .unwrap_or_else(|| session.uuid.clone());
 
         tx.execute(
             "INSERT INTO sessions(uuid, device_id, agent_id, external_session_id, project_path, branch, title, first_prompt, message_count, input_tokens, output_tokens, estimated_cost_yuan, created_at, updated_at, content_hash, permanently_archived, sync_state)
@@ -1265,6 +1298,19 @@ impl Database {
 
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn get_session_by_uuid(&self, session_uuid: &str) -> Result<Option<ArchivedSessionRow>, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        conn.query_row(
+            "SELECT uuid, agent_id, external_session_id, project_path, branch, title, first_prompt, message_count, input_tokens, output_tokens, estimated_cost_yuan, created_at, updated_at, permanently_archived, sync_state
+             FROM sessions
+             WHERE uuid = ?1 AND deleted_at IS NULL",
+            params![session_uuid],
+            map_session_row,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
     }
 
     pub fn search_sessions(

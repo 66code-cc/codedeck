@@ -94,9 +94,14 @@ export const RouterPage: React.FC<RouterPageProps> = ({
 
   const handleToggleGlobal = async () => {
     const next = !proxy?.globalTakeoverEnabled
-    await ipc.toggleGlobalProxy(next, ['claude-code', 'codex', 'gemini-cli', 'opencode'])
-    await onRefreshProxy()
-    onToast(next ? '已开启全局智能路由（退出客户端自动还原）' : '已切换回直连模式', 'success')
+    try {
+      await ipc.toggleGlobalProxy(next, ['claude-code', 'codex', 'gemini-cli', 'opencode'])
+      await onRefreshProxy()
+      onToast(next ? '已开启全局智能路由（退出客户端自动还原）' : '已切换回直连模式', 'success')
+    } catch (err) {
+      await onRefreshProxy()
+      onToast(String(err), 'error')
+    }
   }
 
   const handleToggleRule = async (rule: ProxyRoutingRule) => {
@@ -240,15 +245,20 @@ export const RouterPage: React.FC<RouterPageProps> = ({
             {proxy?.budgetPaused && (
               <button
                 onClick={async () => {
-                  await ipc.resumeProxyBudget()
-                  await onRefreshProxy()
-                  onToast('已解除今日预算暂停', 'success')
+                  try {
+                    const updated = await ipc.resumeProxyBudget(20)
+                    if (updated) setBudget(updated)
+                    await onRefreshProxy()
+                    onToast('已解除预算暂停并临时放宽 ¥20 额度', 'success')
+                  } catch (err) {
+                    onToast(String(err), 'error')
+                  }
                 }}
                 className="btn-primary !h-8"
                 style={{ background: 'var(--warning)' }}
               >
                 <Play size={13} />
-                <span>解除预算暂停</span>
+                <span>解除暂停 (+¥20)</span>
               </button>
             )}
             <button
@@ -524,7 +534,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                     客户端版本更新
                   </div>
                   <p className="text-[12px] text-fg-secondary mt-1">
-                    当前版本 v0.1.3，支持检测 GitHub 最新版并应用内直下更新。
+                    当前版本 v0.1.4，支持检测 GitHub 最新版并应用内直下更新。
                   </p>
                 </div>
                 {updateInfo?.hasUpdate ? (

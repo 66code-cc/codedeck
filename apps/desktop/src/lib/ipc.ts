@@ -47,6 +47,7 @@ export interface AuthState {
   apiBase: string
   webBase: string
   selectedKeyId: number | null
+  keychainFallbackWarning?: boolean
 }
 
 export interface EnvDoctorReport {
@@ -700,6 +701,10 @@ export const ipc = {
   async logout66code(): Promise<void> {
     if (isTauriRuntime()) return invoke('logout_66code')
     previewState.loggedIn = false
+    previewState.selectedKeyId = null as unknown as number
+    previewState.providers = previewState.providers.map((p) =>
+      p.isBuiltin66code ? { ...p, enabled: false, apiKeyMasked: '' } : p,
+    )
   },
 
   async list66codeKeys(): Promise<SixSixCodeApiKey[]> {
@@ -1070,9 +1075,16 @@ export const ipc = {
     previewState.budget = budget
   },
 
-  async resumeProxyBudget(): Promise<void> {
-    if (isTauriRuntime()) return invoke('resume_proxy_budget')
+  async resumeProxyBudget(extraYuan?: number): Promise<ProxyBudgetConfig | void> {
+    if (isTauriRuntime()) return invoke('resume_proxy_budget', { extraYuan: extraYuan ?? 20 })
     previewState.budgetPaused = false
+    if (extraYuan && extraYuan > 0) {
+      previewState.budget = {
+        ...previewState.budget,
+        dailyHardLimitYuan: previewState.budget.dailyHardLimitYuan + extraYuan,
+      }
+    }
+    return previewState.budget
   },
 
   async listProxyLogs(limit = 60): Promise<ProxyRequestLog[]> {
@@ -1443,12 +1455,135 @@ export const ipc = {
     ]
   },
 
+  async fetchPlazaFavorites(): Promise<string[]> {
+    const base = await this.getPlazaBase()
+    const token = isTauriRuntime() ? await invoke<string | null>('get_plaza_auth_token') : null
+    if (token) {
+      try {
+        const res = await fetch(`${base.replace(/\/$/, '')}/api/v1/plaza/favorites`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(4000),
+        })
+        if (res.ok) {
+          const data = (await res.json()) as { slugs?: string[] }
+          if (Array.isArray(data.slugs)) {
+            localStorage.setItem('codedeck_plaza_favorites', JSON.stringify(data.slugs))
+            return data.slugs
+          }
+        }
+      } catch {
+        // fall through to local cache
+      }
+    }
+    try {
+      const raw = localStorage.getItem('codedeck_plaza_favorites')
+      return raw ? (JSON.parse(raw) as string[]) : []
+    } catch {
+      return []
+    }
+  },
+
+  async togglePlazaFavorite(slug: string): Promise<{ ok: boolean; favorited: boolean; message: string }> {
+    const base = await this.getPlazaBase()
+    const token = isTauriRuntime() ? await invoke<string | null>('get_plaza_auth_token') : null
+    if (token) {
+      try {
+        const res = await fetch(`${base.replace(/\/$/, '')}/api/v1/plaza/favorites`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ slug }),
+          signal: AbortSignal.timeout(5000),
+        })
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean
+          favorited?: boolean
+          message?: string
+          error?: string
+        }
+        if (res.ok) {
+          return {
+            ok: true,
+            favorited: Boolean(data.favorited),
+            message: data.message || (data.favorited ? '已加入云收藏' : '已取消云收藏'),
+          }
+        }
+        return { ok: false, favorited: false, message: data.error || `HTTP ${res.status}` }
+      } catch {
+        // fallback to local toggle below
+      }
+    }
+    const cur = await this.fetchPlazaFavorites()
+    const exists = cur.includes(slug)
+    const next = exists ? cur.filter((s) => s !== slug) : [slug, ...cur]
+    localStorage.setItem('codedeck_plaza_favorites', JSON.stringify(next))
+    return {
+      ok: true,
+      favorited: !exists,
+      message: !exists ? '已本地收藏（登录 66code 可同步云端）' : '已取消收藏',
+    }
+  },
+
+  async togglePlazaLike(slug: string): Promise<{ ok: boolean; liked: boolean; message: string }> {
+    const base = await this.getPlazaBase()
+    const token = isTauriRuntime() ? await invoke<string | null>('get_plaza_auth_token') : null
+    if (!token) {
+      return { ok: false, liked: false, message: '请先登录 66code 账号后再点赞' }
+    }
+    try {
+      const res = await fetch(`${base.replace(/\/$/, '')}/api/v1/plaza/items/${encodeURIComponent(slug)}/like`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(5000),
+      })
+      const data = (await res.json().catch(() => ({}))) as {
+        liked?: boolean
+        message?: string
+        error?: string
+      }
+      if (res.ok) {
+        return { ok: true, liked: Boolean(data.liked), message: data.message || '操作成功' }
+      }
+      return { ok: false, liked: false, message: data.error || `HTTP ${res.status}` }
+    } catch (e) {
+      return { ok: false, liked: false, message: `网络异常：${String(e)}` }
+    }
+  },
+
+  async postPlazaReview(
+    slug: string,
+    rating: number,
+    comment: string,
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.submitPlazaAction(`/api/v1/plaza/items/${encodeURIComponent(slug)}/reviews`, {
+      rating,
+      comment,
+    })
+  },
+
+  async submitPlazaSubmission(payload: {
+    title: string
+    kind: string
+    summary: string
+    content: string
+    sourceUrl?: string
+    tags?: string[]
+    compatAgents?: string[]
+  }): Promise<{ ok: boolean; message: string }> {
+    return this.submitPlazaAction('/api/v1/plaza/submissions', payload)
+  },
+
   async submitPlazaAction(
     path: string,
     body?: Record<string, unknown>,
   ): Promise<{ ok: boolean; message: string }> {
     const base = await this.getPlazaBase()
-    const token = isTauriRuntime() ? await invoke<string | null>('get_plaza_auth_token') : 'preview'
+    const token = isTauriRuntime() ? await invoke<string | null>('get_plaza_auth_token') : null
+    if (isTauriRuntime() && !token) {
+      return { ok: false, message: '请先登录 66code 账号后再执行此操作' }
+    }
     try {
       const res = await fetch(`${base.replace(/\/$/, '')}${path}`, {
         method: 'POST',
@@ -1457,13 +1592,16 @@ export const ipc = {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(8000),
       })
       const data = (await res.json().catch(() => ({}))) as { message?: string; error?: string }
       if (res.ok) return { ok: true, message: data.message || '已同步到动态广场' }
       return { ok: false, message: data.error || data.message || `HTTP ${res.status}` }
-    } catch {
-      return { ok: true, message: '已本地记录（广场 Worker 部署后自动上云）' }
+    } catch (err) {
+      if (!isTauriRuntime()) {
+        return { ok: true, message: '预览模式：已模拟提交' }
+      }
+      return { ok: false, message: `请求失败：${String(err)}` }
     }
   },
 
@@ -1635,13 +1773,13 @@ export const ipc = {
   async checkAppUpdate(): Promise<AppUpdateInfo> {
     if (isTauriRuntime()) return invoke('check_app_update_cmd')
     return {
-      currentVersion: '0.1.3',
-      latestVersion: '0.1.3',
+      currentVersion: '0.1.4',
+      latestVersion: '0.1.4',
       hasUpdate: false,
       isPrerelease: true,
-      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.3',
-      notes: 'CodeDeck v0.1.3 Preview',
-      assetName: 'CodeDeck_0.1.3_x64-setup.exe',
+      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.4',
+      notes: 'CodeDeck v0.1.4 Preview',
+      assetName: 'CodeDeck_0.1.4_x64-setup.exe',
       assetUrl: null,
       assetSizeBytes: 0,
       publishedAt: new Date().toISOString(),

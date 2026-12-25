@@ -285,22 +285,44 @@ fn detect_start_apps() -> Vec<(String, String)> {
     }
 }
 
-fn find_start_app_id(start_apps: &[(String, String)], query: &str) -> Option<String> {
+fn is_auxiliary_app_name(name_lower: &str, app_id_lower: &str, query_lower: &str) -> bool {
+    const AUX_WORDS: &[&str] = &["helper", "updater", "uninstall", "installer", "crash", "setup", "broker"];
+    AUX_WORDS.iter().any(|w| {
+        !query_lower.contains(w) && (name_lower.contains(w) || app_id_lower.contains(w))
+    })
+}
+
+pub(crate) fn find_start_app_id(start_apps: &[(String, String)], query: &str) -> Option<String> {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {
         return None;
     }
-    // Exact name match first, then prefix/substring match
-    start_apps
+    let candidates: Vec<&(String, String)> = start_apps
         .iter()
-        .find(|(name, _)| name.to_ascii_lowercase() == q)
+        .filter(|(name, app_id)| {
+            !is_auxiliary_app_name(&name.to_ascii_lowercase(), &app_id.to_ascii_lowercase(), &q)
+        })
+        .collect();
+
+    candidates
+        .iter()
+        .find(|(name, app_id)| {
+            name.to_ascii_lowercase() == q || app_id.to_ascii_lowercase() == q
+        })
         .or_else(|| {
-            start_apps
-                .iter()
-                .find(|(name, app_id)| {
-                    name.to_ascii_lowercase().contains(&q)
-                        || app_id.to_ascii_lowercase().contains(&q)
-                })
+            candidates.iter().find(|(name, app_id)| {
+                let nl = name.to_ascii_lowercase();
+                let al = app_id.to_ascii_lowercase();
+                let is_app_id_query = q.contains('.') || q.contains('!');
+                if is_app_id_query {
+                    al.starts_with(&q) || al.contains(&q)
+                } else {
+                    nl == q
+                        || nl.starts_with(&format!("{q} "))
+                        || nl.starts_with(&format!("{q}("))
+                        || al.ends_with(&format!("!{q}"))
+                }
+            })
         })
         .map(|(_, app_id)| format!("startapp:{app_id}"))
 }
@@ -722,9 +744,27 @@ pub fn launch_agent_app(agent_id: &str, project_path: Option<&str>) -> Result<St
             return Ok(format!("已启动 {}", adapter.name));
         }
 
-        // For real desktop GUI executables (e.g. Antigravity.exe, Cursor.exe, Windsurf.exe),
-        // launch detached via explorer / Start-Process so Tauri never blocks or drops its window
+        // P1-1: Check tier1-cli BEFORE supports_worktree so native CLI .exe tools (e.g. codex.exe)
+        // always open inside a visible PowerShell window instead of flashing invisibly via Start-Process!
         let escaped_exe = exe.replace('\'', "''");
+        if adapter.tier == "tier1-cli" {
+            let mut c = Command::new("powershell.exe");
+            c.args([
+                "-NoExit",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &format!("& '{escaped_exe}'"),
+            ]);
+            if let Some(ref dir) = cwd_opt {
+                c.current_dir(dir);
+            }
+            c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
+            return Ok(format!("已启动 {}", adapter.name));
+        }
+
+        // For real desktop GUI executables (e.g. Antigravity.exe, Cursor.exe, Windsurf.exe),
+        // launch detached via Start-Process so Tauri never blocks or drops its window
         let ps_launch = if adapter.supports_worktree {
             if let Some(dir) = project_path.filter(|s| !s.trim().is_empty() && Path::new(s).exists()) {
                 let escaped_dir = dir.replace('\'', "''");
@@ -732,15 +772,6 @@ pub fn launch_agent_app(agent_id: &str, project_path: Option<&str>) -> Result<St
             } else {
                 format!("Start-Process -FilePath '{escaped_exe}'")
             }
-        } else if adapter.tier == "tier1-cli" {
-            // Real CLI .exe (e.g., codex.exe): open inside a clean visible PowerShell window
-            let mut c = Command::new("powershell.exe");
-            c.args(["-NoExit", "-ExecutionPolicy", "Bypass", "-Command", &format!("& '{escaped_exe}'")]);
-            if let Some(ref dir) = cwd_opt {
-                c.current_dir(dir);
-            }
-            c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
-            return Ok(format!("已启动 {}", adapter.name));
         } else {
             format!("Start-Process -FilePath '{escaped_exe}'")
         };
@@ -796,6 +827,47 @@ pub fn format_effective_base_url(adapter: &AgentAdapterManifest, raw_base: &str)
     trimmed.to_string()
 }
 
+const MULTI_SNAPSHOT_HEADER: &str = "CODEDECK_MULTI_SNAPSHOT_V1\n";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SnapshotFileEntry {
+    path: String,
+    existed: bool,
+    content: Option<String>,
+}
+
+fn capture_file_entry(path: &Path) -> SnapshotFileEntry {
+    if path.exists() {
+        SnapshotFileEntry {
+            path: path.to_string_lossy().to_string(),
+            existed: true,
+            content: std::fs::read_to_string(path).ok(),
+        }
+    } else {
+        SnapshotFileEntry {
+            path: path.to_string_lossy().to_string(),
+            existed: false,
+            content: None,
+        }
+    }
+}
+
+fn encode_multi_snapshot(entries: &[SnapshotFileEntry]) -> Result<String, String> {
+    let json_body = serde_json::to_string(entries).map_err(|e| e.to_string())?;
+    Ok(format!("{MULTI_SNAPSHOT_HEADER}{json_body}"))
+}
+
+fn restore_file_entry(entry: &SnapshotFileEntry) -> Result<(), String> {
+    let p = PathBuf::from(&entry.path);
+    if entry.existed {
+        atomic_write(&p, entry.content.as_deref().unwrap_or(""))
+    } else if p.exists() {
+        std::fs::remove_file(&p).map_err(|e| format!("移除新建配置文件 {} 失败: {e}", entry.path))
+    } else {
+        Ok(())
+    }
+}
+
 pub fn apply_agent_config(
     db: &Database,
     agent_id: &str,
@@ -823,28 +895,83 @@ pub fn apply_agent_config(
         .or_else(|| adapter.config.default_model.clone());
 
     let previous = std::fs::read_to_string(&cfg_path).unwrap_or_default();
-    let snapshot = db.save_config_snapshot(
-        agent_id,
-        &cfg_path.to_string_lossy(),
-        &previous,
-        reason,
-    )?;
 
-    let next_content = match adapter.id.as_str() {
-        "claude-code" => build_claude_code_config(&previous, &effective_base, api_key, effective_model.as_deref())?,
-        "codex" => build_codex_toml_config(&previous, &effective_base, api_key, effective_model.as_deref())?,
-        "gemini-cli" => build_gemini_cli_config(&cfg_path, &previous, &effective_base, api_key, effective_model.as_deref())?,
-        "kimi-code" => build_kimi_toml_config(&previous, &effective_base, api_key, effective_model.as_deref()),
-        "goose" => build_goose_yaml_config(&effective_base, api_key, effective_model.as_deref()),
+    // P0-4: Multi-file atomic snapshot capturing existence + exact contents of primary AND companion files (e.g. Gemini .env)
+    let mut snapshot_entries = vec![capture_file_entry(&cfg_path)];
+    let gemini_env_path = if adapter.id == "gemini-cli" {
+        cfg_path.parent().map(|p| p.join(".env"))
+    } else {
+        None
+    };
+    if let Some(ref env_p) = gemini_env_path {
+        snapshot_entries.push(capture_file_entry(env_p));
+    }
+    let snapshot_payload = encode_multi_snapshot(&snapshot_entries)?;
+
+    let (next_content, companion_write) = match adapter.id.as_str() {
+        "claude-code" => (
+            build_claude_code_config(&previous, &effective_base, api_key, effective_model.as_deref())?,
+            None,
+        ),
+        "codex" => (
+            build_codex_toml_config(&previous, &effective_base, api_key, effective_model.as_deref())?,
+            None,
+        ),
+        "gemini-cli" => {
+            let env_p = gemini_env_path.clone().ok_or_else(|| "无法定位 Gemini .env 目录".to_string())?;
+            let existing_env = std::fs::read_to_string(&env_p).unwrap_or_default();
+            let (settings_out, env_out) = build_gemini_cli_config_bundle(
+                &previous,
+                &existing_env,
+                &effective_base,
+                api_key,
+                effective_model.as_deref(),
+            )?;
+            (settings_out, Some((env_p, env_out)))
+        }
+        "kimi-code" => (
+            build_kimi_toml_config(&previous, &effective_base, api_key, effective_model.as_deref())?,
+            None,
+        ),
+        "goose" => (
+            build_goose_yaml_config(&effective_base, api_key, effective_model.as_deref()),
+            None,
+        ),
         _ => match adapter.config.format.as_str() {
-            "json" | "env-only" => build_generic_json_config(&previous, &adapter, &effective_base, api_key, effective_model.as_deref())?,
-            "toml" => build_generic_toml_config(&previous, &effective_base, api_key, effective_model.as_deref()),
-            "yaml" => build_generic_yaml_config(&effective_base, api_key, effective_model.as_deref()),
+            "json" | "env-only" => (
+                build_generic_json_config(&previous, &adapter, &effective_base, api_key, effective_model.as_deref())?,
+                None,
+            ),
+            "toml" => (
+                build_generic_toml_config(&previous, &effective_base, api_key, effective_model.as_deref())?,
+                None,
+            ),
+            "yaml" => (
+                build_generic_yaml_config(&effective_base, api_key, effective_model.as_deref()),
+                None,
+            ),
             _ => return Err(format!("不支持的配置格式: {}", adapter.config.format)),
         },
     };
 
-    atomic_write(&cfg_path, &next_content)?;
+    let snapshot = db.save_config_snapshot(
+        agent_id,
+        &cfg_path.to_string_lossy(),
+        &snapshot_payload,
+        reason,
+    )?;
+
+    if let Some((ref env_p, ref env_body)) = companion_write {
+        atomic_write(env_p, env_body)?;
+    }
+    if let Err(err) = atomic_write(&cfg_path, &next_content) {
+        if companion_write.is_some() {
+            if let Some(env_entry) = snapshot_entries.get(1) {
+                let _ = restore_file_entry(env_entry);
+            }
+        }
+        return Err(err);
+    }
 
     Ok(ApplyConfigResult {
         agent_id: agent_id.to_string(),
@@ -859,6 +986,20 @@ pub fn restore_config_snapshot(db: &Database, snapshot_id: &str) -> Result<Strin
     let snap = db
         .get_config_snapshot(snapshot_id)?
         .ok_or_else(|| "快照不存在".to_string())?;
+    if let Some(rest) = snap.original_content.strip_prefix(MULTI_SNAPSHOT_HEADER) {
+        let entries: Vec<SnapshotFileEntry> =
+            serde_json::from_str(rest).map_err(|e| format!("解析多文件快照失败: {e}"))?;
+        let mut errors = Vec::new();
+        for entry in &entries {
+            if let Err(e) = restore_file_entry(entry) {
+                errors.push(e);
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors.join("; "));
+        }
+        return Ok(snap.file_path);
+    }
     let path = PathBuf::from(&snap.file_path);
     atomic_write(&path, &snap.original_content)?;
     Ok(snap.file_path)
@@ -888,10 +1029,11 @@ fn build_claude_code_config(
     let mut root: Value = if existing.trim().is_empty() {
         json!({})
     } else {
-        serde_json::from_str(existing).unwrap_or_else(|_| json!({}))
+        serde_json::from_str(existing)
+            .map_err(|e| format!("原 Claude 配置文件 JSON 语法有误，为避免覆盖已中止写入: {e}"))?
     };
     if !root.is_object() {
-        root = json!({});
+        return Err("原 Claude 配置文件根节点不是 JSON 对象，已中止写入".into());
     }
     let obj = root.as_object_mut().unwrap();
     let env_val = obj.entry("env").or_insert_with(|| json!({}));
@@ -927,7 +1069,8 @@ fn build_codex_toml_config(
     let mut table: toml::Table = if existing.trim().is_empty() {
         toml::Table::new()
     } else {
-        toml::from_str(existing).unwrap_or_default()
+        toml::from_str(existing)
+            .map_err(|e| format!("原 Codex 配置文件 TOML 语法有误，为避免覆盖已中止写入: {e}"))?
     };
     table.insert("model".into(), toml::Value::String(chosen_model.to_string()));
     table.insert("model_provider".into(), toml::Value::String("codedeck_66".into()));
@@ -963,10 +1106,11 @@ fn build_generic_json_config(
     let mut root: Value = if existing.trim().is_empty() {
         json!({})
     } else {
-        serde_json::from_str(existing).unwrap_or_else(|_| json!({}))
+        serde_json::from_str(existing)
+            .map_err(|e| format!("原配置文件 JSON 语法有误，为避免覆盖已中止写入: {e}"))?
     };
     if !root.is_object() {
-        root = json!({});
+        return Err("原配置文件根节点不是 JSON 对象，已中止写入".into());
     }
     let obj = root.as_object_mut().unwrap();
     if adapter.id == "zcode-cli" || adapter.id == "zcode-desktop" {
@@ -981,16 +1125,19 @@ fn build_generic_json_config(
         );
         obj.insert("baseURL".into(), Value::String(base_url.to_string()));
     } else if adapter.id == "opencode" {
-        obj.insert(
-            "provider".into(),
+        // P1-5: Preserve existing user providers and ONLY merge/upsert provider.66code!
+        let provider_entry = obj.entry("provider").or_insert_with(|| json!({}));
+        if !provider_entry.is_object() {
+            *provider_entry = json!({});
+        }
+        provider_entry.as_object_mut().unwrap().insert(
+            "66code".into(),
             json!({
-                "66code": {
-                    "npm": "@ai-sdk/openai-compatible",
-                    "name": "66code",
-                    "options": {
-                        "baseURL": base_url,
-                        "apiKey": api_key
-                    }
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "66code",
+                "options": {
+                    "baseURL": base_url,
+                    "apiKey": api_key
                 }
             }),
         );
@@ -1009,11 +1156,12 @@ fn build_generic_toml_config(
     base_url: &str,
     api_key: &str,
     model: Option<&str>,
-) -> String {
+) -> Result<String, String> {
     let mut table: toml::Table = if existing.trim().is_empty() {
         toml::Table::new()
     } else {
-        toml::from_str(existing).unwrap_or_default()
+        toml::from_str(existing)
+            .map_err(|e| format!("原配置文件 TOML 语法有误，为避免覆盖已中止写入: {e}"))?
     };
     let mut provider = toml::Table::new();
     provider.insert("base_url".into(), toml::Value::String(base_url.to_string()));
@@ -1022,33 +1170,61 @@ fn build_generic_toml_config(
         provider.insert("model".into(), toml::Value::String(m.to_string()));
     }
     table.insert("codedeck_provider".into(), toml::Value::Table(provider));
-    toml::to_string_pretty(&table).unwrap_or_default()
+    toml::to_string_pretty(&table).map_err(|e| e.to_string())
 }
 
-fn build_gemini_cli_config(
-    cfg_path: &Path,
-    existing: &str,
+fn merge_dotenv_vars(existing_env: &str, updates: &[(&str, String)]) -> String {
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in existing_env.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                let key = k.trim();
+                if let Some((_, new_val)) = updates.iter().find(|(uk, _)| *uk == key) {
+                    out_lines.push(format!("{key}={new_val}"));
+                    seen_keys.insert(key.to_string());
+                    continue;
+                }
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+    for (uk, new_val) in updates {
+        if !seen_keys.contains(*uk) {
+            out_lines.push(format!("{uk}={new_val}"));
+        }
+    }
+    let mut joined = out_lines.join("\n");
+    if !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
+fn build_gemini_cli_config_bundle(
+    existing_settings: &str,
+    existing_env: &str,
     base_url: &str,
     api_key: &str,
     model: Option<&str>,
-) -> Result<String, String> {
-    // Also write ~/.gemini/.env so Gemini CLI automatically picks up GOOGLE_GEMINI_BASE_URL & GEMINI_API_KEY
-    if let Some(parent) = cfg_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-        let env_path = parent.join(".env");
-        let bare = base_url.trim_end_matches('/').trim_end_matches("/v1");
-        let env_body = format!(
-            "# Managed by CodeDeck (by 66code)\nGOOGLE_GEMINI_BASE_URL={bare}\nGEMINI_API_KEY={api_key}\n"
-        );
-        let _ = atomic_write(&env_path, &env_body);
-    }
-    let mut root: Value = if existing.trim().is_empty() {
+) -> Result<(String, String), String> {
+    let bare = base_url.trim_end_matches('/').trim_end_matches("/v1");
+    let env_body = merge_dotenv_vars(
+        existing_env,
+        &[
+            ("GOOGLE_GEMINI_BASE_URL", bare.to_string()),
+            ("GEMINI_API_KEY", api_key.to_string()),
+        ],
+    );
+    let mut root: Value = if existing_settings.trim().is_empty() {
         json!({})
     } else {
-        serde_json::from_str(existing).unwrap_or_else(|_| json!({}))
+        serde_json::from_str(existing_settings)
+            .map_err(|e| format!("原 Gemini settings.json 语法有误，为避免覆盖已中止写入: {e}"))?
     };
     if !root.is_object() {
-        root = json!({});
+        return Err("原 Gemini settings.json 根节点不是 JSON 对象，已中止写入".into());
     }
     let obj = root.as_object_mut().unwrap();
     obj.insert(
@@ -1058,7 +1234,8 @@ fn build_gemini_cli_config(
     if let Some(m) = model {
         obj.insert("model".into(), json!({ "name": m }));
     }
-    serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
+    let settings_body = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    Ok((settings_body, env_body))
 }
 
 fn build_kimi_toml_config(
@@ -1066,11 +1243,12 @@ fn build_kimi_toml_config(
     base_url: &str,
     api_key: &str,
     model: Option<&str>,
-) -> String {
+) -> Result<String, String> {
     let mut table: toml::Table = if existing.trim().is_empty() {
         toml::Table::new()
     } else {
-        toml::from_str(existing).unwrap_or_default()
+        toml::from_str(existing)
+            .map_err(|e| format!("原 Kimi 配置文件 TOML 语法有误，为避免覆盖已中止写入: {e}"))?
     };
     let chosen_model = model.unwrap_or("kimi-k3");
     table.insert("default_model".into(), toml::Value::String("codedeck_66".into()));
@@ -1094,7 +1272,7 @@ fn build_kimi_toml_config(
         m.insert("max_context_size".into(), toml::Value::Integer(128000));
         mt.insert("codedeck_66".into(), toml::Value::Table(m));
     }
-    toml::to_string_pretty(&table).unwrap_or_default()
+    toml::to_string_pretty(&table).map_err(|e| e.to_string())
 }
 
 fn build_goose_yaml_config(base_url: &str, api_key: &str, model: Option<&str>) -> String {
@@ -1635,5 +1813,59 @@ mod tests {
         assert!(std::fs::read_to_string(&cfg).unwrap().contains("modified"));
         restore_config_snapshot(&db, &snap.id).unwrap();
         assert_eq!(std::fs::read_to_string(&cfg).unwrap(), "{\"original\": true}");
+    }
+
+    #[test]
+    fn p0_4_gemini_dotenv_merges_and_multifile_snapshot_restores_both_files() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_at(&dir.path().join("p04.sqlite")).unwrap();
+        let settings_p = dir.path().join("settings.json");
+        let env_p = dir.path().join(".env");
+
+        let orig_settings = "{\"theme\": \"dark\"}";
+        let orig_env = "CUSTOM_USER_VAR=keep_me_42\nGOOGLE_GEMINI_BASE_URL=https://generativelanguage.googleapis.com\n";
+        std::fs::write(&settings_p, orig_settings).unwrap();
+        std::fs::write(&env_p, orig_env).unwrap();
+
+        let entries = vec![capture_file_entry(&settings_p), capture_file_entry(&env_p)];
+        let snap_payload = encode_multi_snapshot(&entries).unwrap();
+        let snap = db
+            .save_config_snapshot("gemini-cli", &settings_p.to_string_lossy(), &snap_payload, "proxy-takeover")
+            .unwrap();
+
+        let (next_settings, next_env) = build_gemini_cli_config_bundle(
+            orig_settings,
+            orig_env,
+            "http://127.0.0.1:16660",
+            "codedeck-local-proxy",
+            Some("gemini-4-neon"),
+        )
+        .unwrap();
+        assert!(next_env.contains("CUSTOM_USER_VAR=keep_me_42"));
+        assert!(next_env.contains("GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:16660"));
+        atomic_write(&env_p, &next_env).unwrap();
+        atomic_write(&settings_p, &next_settings).unwrap();
+
+        // Rollback MUST restore BOTH settings.json and .env completely (no 127.0.0.1 left behind)
+        restore_config_snapshot(&db, &snap.id).unwrap();
+        assert_eq!(std::fs::read_to_string(&settings_p).unwrap(), orig_settings);
+        let restored_env = std::fs::read_to_string(&env_p).unwrap();
+        assert_eq!(restored_env, orig_env);
+        assert!(!restored_env.contains("127.0.0.1"));
+    }
+
+    #[test]
+    fn p1_5_opencode_preserves_existing_providers_and_rejects_invalid_json() {
+        let list = load_all_adapters();
+        let oc = list.iter().find(|a| a.id == "opencode").unwrap();
+        let existing = r#"{ "provider": { "existing": { "name": "KeepMe" } } }"#;
+        let out = build_generic_json_config(existing, oc, "https://api.66code.cc/v1", "sk-66", None).unwrap();
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["provider"]["existing"]["name"], "KeepMe");
+        assert_eq!(parsed["provider"]["66code"]["options"]["apiKey"], "sk-66");
+
+        // Malformed JSON must fail rather than wipe user file
+        let err = build_generic_json_config("{ broken json", oc, "https://api.66code.cc/v1", "sk-66", None);
+        assert!(err.is_err());
     }
 }

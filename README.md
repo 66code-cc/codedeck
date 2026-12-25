@@ -1,4 +1,4 @@
-# CodeDeck by 66code (`v0.1.0` Preview)
+# CodeDeck by 66code (`v0.1.4` Preview)
 
 > Open-source, lightweight **Tauri 2** desktop control tower for AI Coding Agents — unifying a 3-step novice Quick Start wizard, 1-click official agent & runtime downloads, cross-protocol local routing proxy with real token analytics, visual JSON + Codex TOML MCP management, multi-worktree split terminals with Diff comments & commit, local cross-agent session archive (`--resume`), encrypted config bundle migration, and native 66code account integration.
 
@@ -23,8 +23,8 @@
 - **Embedded Multi-Terminal & Git Worktree Workspace (Orca-grade)**
   - Native Rust `portable-pty` + `xterm.js` multi-tab & **2-pane split view** terminals with per-profile isolated config directories (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CONFIG_HOME`).
   - Automatic `git worktree` isolation + `.env`/`.env.local` auto-copy hook + real-time Git Diff drawer with **inline review comments sent straight to the active agent** and **1-click Stage & Commit** + OS native desktop notifications.
-- **Live Dynamic Plaza (30+ Assets) + Visual JSON & Codex TOML MCP Manager**
-  - Powered by Hono + SQLite/D1 (`https://api.66code.cc/api/v1/plaza/*`) with 30+ security-scanned MIT/Apache Skills, Roles, MCPs, and Rules, plus likes, ratings, reviews, cloud favorites, and community submissions.
+- **Live Dynamic Plaza (100,000+ Skills · 5,000+ MCPs · 1,200+ Roles · 1,400+ Rules) + Visual JSON & Codex TOML MCP Manager**
+  - Powered by Hono + SQLite/D1 (`https://api.66code.cc/api/v1/plaza/*`) aggregating `skills.sh`, official Anthropic/OpenAI/Vercel/HuggingFace skill repos, Official MCP Registry + Awesome-MCP lists, Chinese & English role cards, and Cursor/MDC rules, with cloud favorites, likes, comments/reviews, and community submissions.
   - Visual MCP CRUD panel supporting stdio/HTTP/SSE, live `initialize` + `tools/list` connectivity probes, enable/disable switches, and unified sync to **both JSON (`mcp.json`, `~/.claude.json`) and Codex TOML (`~/.codex/config.toml`)**.
   - Cross-agent Rules/Skills/Roles sync (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules`) gated by mandatory local **Static Security Scanner**.
 - **Local Cross-Agent Session Vault (SQLite FTS5)**

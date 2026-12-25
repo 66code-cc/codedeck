@@ -49,11 +49,56 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const [newKeyQuota, setNewKeyQuota] = useState('')
   const [createdKeyReveal, setCreatedKeyReveal] = useState<string | null>(null)
 
-  // Recharge & Redeem
+  // Recharge & Redeem (persisted pending trade number + gentle auto-polling)
   const [amount, setAmount] = useState(50)
   const [payMethod, setPayMethod] = useState<'alipay' | 'usdt'>('alipay')
-  const [pendingTradeNo, setPendingTradeNo] = useState<string | null>(null)
+  const [pendingTradeNo, setPendingTradeNo] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('codedeck_pending_trade_no') || null
+    } catch {
+      return null
+    }
+  })
   const [redeemCode, setRedeemCode] = useState('')
+
+  useEffect(() => {
+    try {
+      if (pendingTradeNo) localStorage.setItem('codedeck_pending_trade_no', pendingTradeNo)
+      else localStorage.removeItem('codedeck_pending_trade_no')
+    } catch {
+      // ignore
+    }
+  }, [pendingTradeNo])
+
+  useEffect(() => {
+    if (!pendingTradeNo || !auth?.loggedIn) return
+    let stopped = false
+    let attempts = 0
+    const timer = setInterval(async () => {
+      if (stopped) return
+      attempts += 1
+      if (attempts > 60) {
+        clearInterval(timer)
+        return
+      }
+      try {
+        const res = await ipc.verify66codeOrder(pendingTradeNo)
+        if (res.paid || res.status === 'COMPLETED') {
+          stopped = true
+          clearInterval(timer)
+          setPendingTradeNo(null)
+          await onRefreshAuth()
+          onToast('充值已自动核验到账，余额已更新！', 'success')
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 4500)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
+  }, [pendingTradeNo, auth?.loggedIn, onRefreshAuth, onToast])
 
   // BYOK form
   const [byokModal, setByokModal] = useState(false)
@@ -230,8 +275,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                 <button
                   onClick={async () => {
                     await ipc.logout66code()
-                    await onRefreshAuth()
-                    onToast('已退出 66code 账号', 'info')
+                    await Promise.all([onRefreshAuth(), onRefreshProviders()])
+                    onToast('已退出 66code 账号并解绑旧密钥', 'info')
                   }}
                   className="btn-ghost !h-8 text-[12px]"
                   style={{ color: 'var(--danger-text)' }}
@@ -359,6 +404,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                         onClick={async () => {
                           await ipc.delete66codeKey(k.id)
                           setKeys(await ipc.list66codeKeys())
+                          await Promise.all([onRefreshAuth(), onRefreshProviders()])
                           onToast('Key 已删除', 'info')
                         }}
                         className="btn-ghost !h-8 !px-2"

@@ -4,6 +4,8 @@ use chrono::Utc;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -79,7 +81,7 @@ pub fn scan_and_archive_local_sessions(db: &Database) -> Result<ScanSessionsResu
         }
     }
 
-    // 3. OpenCode SQLite (~/.local/share/opencode/opencode.db)
+    // 3. OpenCode SQLite (~/.local/share/opencode/opencode.db) — imports real messages & parts!
     let opencode_db = expand_path("~/.local/share/opencode/opencode.db");
     if opencode_db.exists() {
         scanned_files += 1;
@@ -90,7 +92,50 @@ pub fn scan_and_archive_local_sessions(db: &Database) -> Result<ScanSessionsResu
         }
     }
 
-    // 4. Kimi Code, ZCode, DSH, MiniMax generic JSONL directories
+    // 4. Gemini CLI (~/.gemini/tmp/**/chats/*.json & ~/.gemini/sessions/**/*.jsonl)
+    let gemini_tmp = expand_path("~/.gemini/tmp");
+    let gemini_sessions = expand_path("~/.gemini/sessions");
+    let mut gemini_count = 0usize;
+    if gemini_tmp.exists() {
+        for entry in WalkDir::new(&gemini_tmp)
+            .max_depth(5)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            let ext = entry.path().extension().and_then(|s| s.to_str());
+            if ext == Some("json") && entry.path().to_string_lossy().contains("chats") {
+                scanned_files += 1;
+                if let Some((sess, msgs)) = parse_gemini_chat_json(entry.path()) {
+                    if db.upsert_archived_session(&sess, &msgs).is_ok() {
+                        archived_sessions += 1;
+                        gemini_count += 1;
+                    }
+                }
+            }
+        }
+    }
+    if gemini_sessions.exists() {
+        for entry in WalkDir::new(&gemini_sessions)
+            .max_depth(4)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if entry.path().extension().and_then(|s| s.to_str()) == Some("jsonl") {
+                scanned_files += 1;
+                if let Some((sess, msgs)) = parse_jsonl_session("gemini-cli", entry.path()) {
+                    if db.upsert_archived_session(&sess, &msgs).is_ok() {
+                        archived_sessions += 1;
+                        gemini_count += 1;
+                    }
+                }
+            }
+        }
+    }
+    if gemini_count > 0 {
+        agents_found.push("gemini-cli".into());
+    }
+
+    // 5. Kimi Code, ZCode, DSH, MiniMax generic JSONL directories
     for (aid, dir_tpl) in [
         ("kimi-code", "~/.config/kimi/sessions"),
         ("zcode-cli", "~/.zcode/v2/sessions"),
@@ -128,20 +173,25 @@ pub fn scan_and_archive_local_sessions(db: &Database) -> Result<ScanSessionsResu
     })
 }
 
-fn parse_jsonl_session(
+/// P1-8: Streams JSONL line-by-line without truncating at 2,000 lines, reads native Codex `session_meta.payload.id`,
+/// and distinguishes cumulative token counters (`total_token_usage`) from per-turn delta token usage.
+pub(crate) fn parse_jsonl_session(
     agent_id: &str,
     path: &Path,
 ) -> Option<(ArchivedSessionRow, Vec<ArchivedMessageRow>)> {
     let meta = std::fs::metadata(path).ok()?;
-    if meta.len() == 0 || meta.len() > 25 * 1024 * 1024 {
+    if meta.len() == 0 {
         return None;
     }
-    let raw = std::fs::read_to_string(path).ok()?;
-    let ext_id = path
+    let file = File::open(path).ok()?;
+    let reader = BufReader::new(file);
+
+    let fallback_ext_id = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("unknown")
         .to_string();
+    let mut native_ext_id: Option<String> = None;
     let session_uuid = Uuid::new_v4().to_string();
     let mut messages = Vec::new();
     let mut project_path = path
@@ -151,11 +201,20 @@ fn parse_jsonl_session(
         .unwrap_or("unknown")
         .to_string();
     let mut branch: Option<String> = None;
-    let mut input_tokens = 0i64;
-    let mut output_tokens = 0i64;
+    let mut delta_input_tokens = 0i64;
+    let mut delta_output_tokens = 0i64;
+    let mut max_cumulative_input_tokens = 0i64;
+    let mut max_cumulative_output_tokens = 0i64;
     let mut first_prompt = String::new();
+    let mut total_lines_seen = 0usize;
+    let mut truncated = false;
+    const MAX_STREAM_MESSAGES: usize = 50_000;
 
-    for line in raw.lines().take(2000) {
+    for line_res in reader.lines() {
+        let Ok(line) = line_res else {
+            continue;
+        };
+        total_lines_seen += 1;
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -164,6 +223,28 @@ fn parse_jsonl_session(
             Ok(v) => v,
             Err(_) => continue,
         };
+
+        // Native Codex / Claude session ID extraction
+        let event_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if event_type == "session_meta" {
+            if let Some(id) = val
+                .pointer("/payload/id")
+                .or_else(|| val.get("id"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                native_ext_id = Some(id.trim().to_string());
+            }
+        } else if native_ext_id.is_none() {
+            if let Some(id) = val
+                .get("sessionId")
+                .or_else(|| val.get("session_id"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                native_ext_id = Some(id.trim().to_string());
+            }
+        }
 
         if let Some(cwd) = val
             .get("cwd")
@@ -182,17 +263,35 @@ fn parse_jsonl_session(
             branch = Some(br.to_string());
         }
 
-        if let Some(u) = val
+        // Distinguish cumulative usage snapshots (`total_token_usage`) from per-turn delta events
+        if let Some(cum) = val.pointer("/payload/info/total_token_usage") {
+            let inp = cum
+                .get("input_tokens")
+                .or_else(|| cum.get("prompt_tokens"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let outp = cum
+                .get("output_tokens")
+                .or_else(|| cum.get("completion_tokens"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            if inp > max_cumulative_input_tokens {
+                max_cumulative_input_tokens = inp;
+            }
+            if outp > max_cumulative_output_tokens {
+                max_cumulative_output_tokens = outp;
+            }
+        } else if let Some(u) = val
             .pointer("/message/usage")
+            .or_else(|| val.pointer("/payload/info/last_token_usage"))
             .or_else(|| val.get("usage"))
-            .or_else(|| val.pointer("/payload/info/total_token_usage"))
         {
-            input_tokens += u
+            delta_input_tokens += u
                 .get("input_tokens")
                 .or_else(|| u.get("prompt_tokens"))
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            output_tokens += u
+            delta_output_tokens += u
                 .get("output_tokens")
                 .or_else(|| u.get("completion_tokens"))
                 .and_then(|v| v.as_i64())
@@ -226,20 +325,36 @@ fn parse_jsonl_session(
         if role == "user" && first_prompt.is_empty() && !text.is_empty() {
             first_prompt = text.chars().take(180).collect();
         }
-        messages.push(ArchivedMessageRow {
-            id: 0,
-            session_uuid: session_uuid.clone(),
-            role: role.into(),
-            content: text,
-            thinking,
-            tool_name,
-            ts: Utc::now().timestamp(),
-        });
+        if messages.len() < MAX_STREAM_MESSAGES {
+            messages.push(ArchivedMessageRow {
+                id: 0,
+                session_uuid: session_uuid.clone(),
+                role: role.into(),
+                content: text,
+                thinking,
+                tool_name,
+                ts: Utc::now().timestamp(),
+            });
+        } else {
+            truncated = true;
+        }
     }
 
     if messages.is_empty() {
         return None;
     }
+
+    let ext_id = native_ext_id.unwrap_or(fallback_ext_id);
+    let input_tokens = if max_cumulative_input_tokens > 0 {
+        max_cumulative_input_tokens
+    } else {
+        delta_input_tokens
+    };
+    let output_tokens = if max_cumulative_output_tokens > 0 {
+        max_cumulative_output_tokens
+    } else {
+        delta_output_tokens
+    };
 
     let mtime = meta
         .modified()
@@ -248,11 +363,20 @@ fn parse_jsonl_session(
         .map(|d| d.as_secs() as i64)
         .unwrap_or_else(|| Utc::now().timestamp());
 
-    let title = if first_prompt.is_empty() {
+    let mut title = if first_prompt.is_empty() {
         format!("{agent_id} · {ext_id}")
     } else {
-        first_prompt.lines().next().unwrap_or(&ext_id).chars().take(72).collect()
+        first_prompt
+            .lines()
+            .next()
+            .unwrap_or(&ext_id)
+            .chars()
+            .take(72)
+            .collect()
     };
+    if truncated {
+        title = format!("{title} [已归档前 {MAX_STREAM_MESSAGES} 条 / 共 {total_lines_seen} 行]");
+    }
 
     let est_cost =
         (input_tokens as f64 / 1_000_000.0) * 3.0 + (output_tokens as f64 / 1_000_000.0) * 15.0;
@@ -272,6 +396,100 @@ fn parse_jsonl_session(
             estimated_cost_yuan: est_cost,
             created_at: mtime,
             updated_at: mtime,
+            permanently_archived: !truncated,
+            sync_state: if truncated { "partial_local".into() } else { "local_only".into() },
+        },
+        messages,
+    ))
+}
+
+fn parse_gemini_chat_json(path: &Path) -> Option<(ArchivedSessionRow, Vec<ArchivedMessageRow>)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let ext_id = val
+        .get("sessionId")
+        .or_else(|| val.get("id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("gemini")
+                .to_string()
+        });
+    let project_path = val
+        .get("projectPath")
+        .or_else(|| val.get("cwd"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("gemini")
+        .to_string();
+    let session_uuid = Uuid::new_v4().to_string();
+    let arr = val.get("messages").and_then(|v| v.as_array())?;
+    let mut messages = Vec::new();
+    let mut first_prompt = String::new();
+    let mut input_tokens = 0i64;
+    let mut output_tokens = 0i64;
+
+    for m in arr {
+        let role_raw = m
+            .get("type")
+            .or_else(|| m.get("role"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let role = match role_raw {
+            "user" | "human" => "user",
+            "gemini" | "model" | "assistant" => "assistant",
+            _ => continue,
+        };
+        let (text, thinking, tool_name) = extract_content_parts(m.get("content"));
+        if text.is_empty() && thinking.is_none() {
+            continue;
+        }
+        if role == "user" && first_prompt.is_empty() {
+            first_prompt = text.chars().take(180).collect();
+        }
+        if let Some(tok) = m.get("tokens") {
+            input_tokens += tok.get("input").and_then(|v| v.as_i64()).unwrap_or(0);
+            output_tokens += tok.get("output").and_then(|v| v.as_i64()).unwrap_or(0);
+        }
+        messages.push(ArchivedMessageRow {
+            id: 0,
+            session_uuid: session_uuid.clone(),
+            role: role.into(),
+            content: text,
+            thinking,
+            tool_name,
+            ts: Utc::now().timestamp(),
+        });
+    }
+
+    if messages.is_empty() {
+        return None;
+    }
+
+    let now = Utc::now().timestamp();
+    let title = if first_prompt.is_empty() {
+        format!("gemini-cli · {ext_id}")
+    } else {
+        first_prompt.lines().next().unwrap_or(&ext_id).chars().take(72).collect()
+    };
+
+    Some((
+        ArchivedSessionRow {
+            uuid: session_uuid,
+            agent_id: "gemini-cli".into(),
+            external_session_id: ext_id,
+            project_path,
+            branch: None,
+            title,
+            first_prompt,
+            message_count: messages.len() as i64,
+            input_tokens,
+            output_tokens,
+            estimated_cost_yuan: (input_tokens as f64 / 1_000_000.0) * 1.25
+                + (output_tokens as f64 / 1_000_000.0) * 5.0,
+            created_at: now,
+            updated_at: now,
             permanently_archived: true,
             sync_state: "local_only".into(),
         },
@@ -291,6 +509,10 @@ fn extract_content_parts(node: Option<&Value>) -> (String, Option<String>, Optio
         let mut thinks = Vec::new();
         let mut tool = None;
         for part in arr {
+            if let Some(s) = part.as_str() {
+                texts.push(s.to_string());
+                continue;
+            }
             let ptype = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
             if ptype == "thinking" {
                 if let Some(t) = part.get("thinking").or_else(|| part.get("text")).and_then(|x| x.as_str()) {
@@ -317,10 +539,10 @@ fn extract_content_parts(node: Option<&Value>) -> (String, Option<String>, Optio
     (String::new(), None, None)
 }
 
-fn import_opencode_sqlite(db: &Database, path: &Path) -> Result<usize, String> {
+pub(crate) fn import_opencode_sqlite(db: &Database, path: &Path) -> Result<usize, String> {
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare("SELECT id, title, directory, time_created, time_updated FROM session LIMIT 100")
+        .prepare("SELECT id, title, directory, time_created, time_updated FROM session ORDER BY time_updated DESC")
         .map_err(|e| e.to_string())?;
     let mut count = 0usize;
     let rows = stmt
@@ -337,15 +559,23 @@ fn import_opencode_sqlite(db: &Database, path: &Path) -> Result<usize, String> {
 
     for item in rows.flatten() {
         let (sid, title, dir, created, updated) = item;
+        let session_uuid = Uuid::new_v4().to_string();
+        let msgs = load_opencode_messages(&conn, &sid, &session_uuid);
+        let first_prompt = msgs
+            .iter()
+            .find(|m| m.role == "user" && !m.content.is_empty())
+            .map(|m| m.content.chars().take(180).collect::<String>())
+            .unwrap_or_default();
+
         let sess = ArchivedSessionRow {
-            uuid: Uuid::new_v4().to_string(),
+            uuid: session_uuid,
             agent_id: "opencode".into(),
             external_session_id: sid.clone(),
             project_path: dir,
             branch: None,
             title: if title.is_empty() { format!("OpenCode {sid}") } else { title },
-            first_prompt: String::new(),
-            message_count: 1,
+            first_prompt,
+            message_count: msgs.len() as i64,
             input_tokens: 0,
             output_tokens: 0,
             estimated_cost_yuan: 0.0,
@@ -354,11 +584,141 @@ fn import_opencode_sqlite(db: &Database, path: &Path) -> Result<usize, String> {
             permanently_archived: true,
             sync_state: "local_only".into(),
         };
-        if db.upsert_archived_session(&sess, &[]).is_ok() {
+        if db.upsert_archived_session(&sess, &msgs).is_ok() {
             count += 1;
         }
     }
     Ok(count)
+}
+
+fn load_opencode_messages(
+    conn: &Connection,
+    session_id: &str,
+    session_uuid: &str,
+) -> Vec<ArchivedMessageRow> {
+    let mut out = Vec::new();
+    // OpenCode schema v1/v2 stores messages in `message(id, session_id, time_created, data)` and parts in `part(id, message_id, session_id, data)`
+    let mut msg_roles: std::collections::HashMap<String, (String, i64, String)> =
+        std::collections::HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id, data, time_created FROM message WHERE session_id = ?1 ORDER BY time_created ASC",
+    ) {
+        if let Ok(rows) = stmt.query_map([session_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            ))
+        }) {
+            for (mid, data_str, ts) in rows.flatten() {
+                let parsed: Value = serde_json::from_str(&data_str).unwrap_or(Value::Null);
+                let role_raw = parsed
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("user");
+                let role = match role_raw {
+                    "assistant" | "model" => "assistant",
+                    "tool" => "tool",
+                    _ => "user",
+                }
+                .to_string();
+                let inline_text = parsed
+                    .get("content")
+                    .or_else(|| parsed.get("text"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                msg_roles.insert(mid, (role, ts, inline_text));
+            }
+        }
+    }
+
+    // Load parts grouped by message_id
+    let mut parts_by_msg: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT message_id, data FROM part WHERE session_id = ?1 ORDER BY rowid ASC",
+    ) {
+        if let Ok(rows) = stmt.query_map([session_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            ))
+        }) {
+            for (mid, data_str) in rows.flatten() {
+                if let Ok(v) = serde_json::from_str::<Value>(&data_str) {
+                    if let Some(txt) = v
+                        .get("text")
+                        .or_else(|| v.get("content"))
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        parts_by_msg.entry(mid).or_default().push(txt.trim().to_string());
+                    }
+                } else if !data_str.trim().is_empty() {
+                    parts_by_msg.entry(mid).or_default().push(data_str.trim().to_string());
+                }
+            }
+        }
+    }
+
+    // Fallback for simpler `message(id, session_id, role, content, created_at)` schemas
+    if msg_roles.is_empty() {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT role, content, created_at FROM message WHERE session_id = ?1 ORDER BY rowid ASC",
+        ) {
+            if let Ok(rows) = stmt.query_map([session_id], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?.unwrap_or_else(|| "user".into()),
+                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                ))
+            }) {
+                for (role, content, ts) in rows.flatten() {
+                    if !content.trim().is_empty() {
+                        out.push(ArchivedMessageRow {
+                            id: 0,
+                            session_uuid: session_uuid.to_string(),
+                            role,
+                            content: content.trim().to_string(),
+                            thinking: None,
+                            tool_name: None,
+                            ts,
+                        });
+                    }
+                }
+                return out;
+            }
+        }
+    }
+
+    let mut ordered: Vec<(i64, String, String, String)> = msg_roles
+        .into_iter()
+        .map(|(mid, (role, ts, inline))| {
+            let body = match parts_by_msg.remove(&mid) {
+                Some(parts) if !parts.is_empty() => parts.join("\n"),
+                _ => inline,
+            };
+            (ts, mid, role, body)
+        })
+        .collect();
+    ordered.sort_by_key(|(ts, _, _, _)| *ts);
+
+    for (ts, _, role, content) in ordered {
+        if !content.trim().is_empty() {
+            out.push(ArchivedMessageRow {
+                id: 0,
+                session_uuid: session_uuid.to_string(),
+                role,
+                content,
+                thinking: None,
+                tool_name: None,
+                ts,
+            });
+        }
+    }
+    out
 }
 
 pub fn export_session(
@@ -366,10 +726,8 @@ pub fn export_session(
     session_uuid: &str,
     format: &str,
 ) -> Result<String, String> {
-    let all = db.search_sessions(None, None, 500)?;
-    let sess = all
-        .into_iter()
-        .find(|s| s.uuid == session_uuid)
+    let sess = db
+        .get_session_by_uuid(session_uuid)?
         .ok_or_else(|| "会话不存在".to_string())?;
     let msgs = db.get_session_messages(session_uuid)?;
 
@@ -408,10 +766,8 @@ pub fn export_session(
 }
 
 pub fn build_handoff_package(db: &Database, session_uuid: &str) -> Result<HandoffPackage, String> {
-    let all = db.search_sessions(None, None, 500)?;
-    let sess = all
-        .into_iter()
-        .find(|s| s.uuid == session_uuid)
+    let sess = db
+        .get_session_by_uuid(session_uuid)?
         .ok_or_else(|| "会话不存在".to_string())?;
     let msgs = db.get_session_messages(session_uuid)?;
 
@@ -481,10 +837,8 @@ pub fn build_handoff_package(db: &Database, session_uuid: &str) -> Result<Handof
 }
 
 pub fn build_resume_command(db: &Database, session_uuid: &str) -> Result<(String, String, String), String> {
-    let sessions = db.search_sessions(None, None, 500)?;
-    let sess = sessions
-        .into_iter()
-        .find(|s| s.uuid == session_uuid)
+    let sess = db
+        .get_session_by_uuid(session_uuid)?
         .ok_or_else(|| "会话不存在".to_string())?;
     let adapters = crate::agent_registry::load_all_adapters();
     let tpl = adapters

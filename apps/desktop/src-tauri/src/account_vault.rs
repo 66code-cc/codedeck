@@ -5,11 +5,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-pub const CODEDECK_UA: &str = "CodeDeck/0.1.3 (Desktop; MIT; +https://github.com/66code-cc/codedeck)";
+pub const CODEDECK_UA: &str = "CodeDeck/0.1.4 (Desktop; MIT; +https://github.com/66code-cc/codedeck)";
 pub const DEFAULT_66CODE_API: &str = "https://api.66code.cc";
 pub const DEFAULT_66CODE_WEB: &str = "https://www.66code.cc";
 const KEYRING_SERVICE: &str = "cc.66code.codedeck";
@@ -22,12 +23,15 @@ pub struct AuthStateView {
     pub api_base: String,
     pub web_base: String,
     pub selected_key_id: Option<i64>,
+    #[serde(default)]
+    pub keychain_fallback_warning: bool,
 }
 
 pub struct AccountVault {
     pub http: Client,
     fallback_secrets: Mutex<HashMap<String, String>>,
     fallback_path: PathBuf,
+    used_fallback_storage: AtomicBool,
 }
 
 impl AccountVault {
@@ -52,16 +56,30 @@ impl AccountVault {
             http,
             fallback_secrets: Mutex::new(loaded),
             fallback_path,
+            used_fallback_storage: AtomicBool::new(false),
         })
+    }
+
+    pub fn is_using_fallback_storage(&self) -> bool {
+        self.used_fallback_storage.load(Ordering::Relaxed)
     }
 
     pub fn store_secret(&self, key: &str, value: &str) -> Result<(), String> {
         if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
             if entry.set_password(value).is_ok() {
+                // Ensure stale fallback copy is purged when keychain works
+                if let Ok(mut map) = self.fallback_secrets.lock() {
+                    if map.remove(key).is_some() {
+                        if let Ok(json) = serde_json::to_string(&*map) {
+                            let _ = std::fs::write(&self.fallback_path, json);
+                        }
+                    }
+                }
                 return Ok(());
             }
         }
-        // Fallback store if OS keychain is unavailable (e.g. headless CI)
+        // Fallback store if OS keychain is unavailable (e.g. headless CI) — flag warning for UI
+        self.used_fallback_storage.store(true, Ordering::Relaxed);
         let mut map = self
             .fallback_secrets
             .lock()
@@ -137,6 +155,19 @@ impl AccountVault {
     pub fn clear_tokens(&self) {
         self.delete_secret("66code:access_token");
         self.delete_secret("66code:refresh_token");
+    }
+
+    /// P0-1: Completely clears the selected 66code key from BOTH secret refs and SQLite provider/settings.
+    pub fn clear_selected_66code_key(&self, db: &Database) {
+        self.delete_secret("66code:selected_api_key");
+        self.delete_secret("provider:66code-official");
+        let _ = db.clear_66code_provider_binding();
+    }
+
+    /// P0-1: Full logout cleanup — revokes local tokens + selected key + builtin 66code provider binding.
+    pub fn clear_66code_session_binding(&self, db: &Database) {
+        self.clear_tokens();
+        self.clear_selected_66code_key(db);
     }
 
     pub async fn api_request(
@@ -255,11 +286,15 @@ impl AccountVault {
 
     /// Starts a temporary localhost loopback OAuth receiver and returns the authorize URL
     /// to open in the system browser. Works with the minimal sub2api desktop OAuth patch.
-    pub async fn start_desktop_oauth(
+    pub async fn start_desktop_oauth_with_callback<F>(
         self: &Arc<Self>,
         db: Arc<Database>,
         provider: &str,
-    ) -> Result<String, String> {
+        on_done: F,
+    ) -> Result<String, String>
+    where
+        F: FnOnce(bool, String) + Send + 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| format!("bind oauth loopback: {e}"))?;
@@ -277,12 +312,16 @@ impl AccountVault {
         );
 
         let vault = Arc::clone(self);
+        let provider_owned = provider.to_string();
         tokio::spawn(async move {
             let accept_res = tokio::time::timeout(
                 std::time::Duration::from_secs(300),
                 listener.accept(),
             )
             .await;
+
+            let mut succeeded = false;
+            let mut msg = String::new();
 
             if let Ok(Ok((mut stream, _))) = accept_res {
                 let mut buf = vec![0u8; 8192];
@@ -295,17 +334,18 @@ impl AccountVault {
                                 let mut access_token = None;
                                 let mut refresh_token = None;
                                 let mut desktop_code = None;
+                                let mut err_param = None;
                                 for (k, v) in parsed.query_pairs() {
                                     match k.as_ref() {
                                         "access_token" => access_token = Some(v.to_string()),
                                         "refresh_token" => refresh_token = Some(v.to_string()),
                                         "desktop_code" => desktop_code = Some(v.to_string()),
+                                        "error" | "error_description" => err_param = Some(v.to_string()),
                                         _ => {}
                                     }
                                 }
 
                                 let ok = if let Some(code) = desktop_code {
-                                    // Exchange one-time desktop_code for tokens (no token in URL!)
                                     vault
                                         .api_request(
                                             &db,
@@ -319,14 +359,21 @@ impl AccountVault {
                                         .and_then(|d| {
                                             let at = d.get("access_token")?.as_str()?.to_string();
                                             let rt = d.get("refresh_token").and_then(|v| v.as_str()).map(str::to_string);
+                                            vault.clear_selected_66code_key(&db);
                                             vault.save_tokens(&at, rt.as_deref()).ok()
                                         })
                                         .is_some()
                                 } else if let Some(at) = access_token {
+                                    vault.clear_selected_66code_key(&db);
                                     vault.save_tokens(&at, refresh_token.as_deref()).is_ok()
                                 } else {
                                     false
                                 };
+
+                                succeeded = ok;
+                                if !ok {
+                                    msg = err_param.unwrap_or_else(|| "授权未完成或已被取消".into());
+                                }
 
                                 let body = if ok {
                                     "<!doctype html><html><body style='background:#0d0d0f;color:#ededee;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div style='text-align:center'><h2>CodeDeck 登录成功</h2><p style='color:#a3a3a8'>现在可以关闭此标签页并返回 CodeDeck。</p></div></body></html>"
@@ -343,7 +390,11 @@ impl AccountVault {
                         }
                     }
                 }
+            } else {
+                msg = format!("{provider_owned} 授权超时，请重新点击登录");
             }
+
+            on_done(succeeded, msg);
         });
 
         Ok(authorize_url)
@@ -435,13 +486,19 @@ impl AccountVault {
     }
 
     pub fn resolve_provider_key(&self, db: &Database, provider_id: &str) -> Option<String> {
+        let providers = db.list_providers().ok()?;
+        let p = providers.into_iter().find(|p| p.id == provider_id)?;
+        if !p.enabled {
+            return None;
+        }
         if provider_id == "66code-official" {
+            if p.api_key_masked.trim().is_empty() {
+                return None;
+            }
             if let Some(k) = self.read_secret("66code:selected_api_key") {
                 return Some(k);
             }
         }
-        let providers = db.list_providers().ok()?;
-        let p = providers.into_iter().find(|p| p.id == provider_id)?;
         self.read_secret(&p.keychain_ref)
     }
 

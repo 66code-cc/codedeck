@@ -91,6 +91,58 @@ export const App: React.FC = () => {
     void ipc.checkAppUpdate().then(setUpdateInfo).catch(() => {})
   }, [refreshAuth, refreshProxy, refreshAgents, refreshProviders])
 
+  // P1-3: React immediately when background desktop OAuth completes or window regains focus after browser login
+  useEffect(() => {
+    let unlisten: (() => void) | null = null
+    void ipc
+      .listenEvent<{ ok: boolean; provider: string; error?: string }>('auth:oauth-complete', async (ev) => {
+        if (ev.ok) {
+          try {
+            const keys = await ipc.list66codeKeys()
+            const active = keys.find((k) => k.status === 'active') || keys[0]
+            if (active?.key) {
+              await ipc.selectActive66codeKey(active.id, active.key)
+            }
+          } catch {
+            // user may have 0 keys yet
+          }
+          await Promise.all([refreshAuth(), refreshProviders(), refreshAgents()])
+          setForceLoginScreen(false)
+          setSkippedLogin(false)
+          pushToast('第三方授权登录成功，欢迎回到 CodeDeck', 'success')
+        } else if (ev.error) {
+          pushToast(ev.error, 'error')
+        }
+      })
+      .then((fn) => {
+        unlisten = fn
+      })
+
+    const onWindowFocus = () => {
+      if (!auth?.loggedIn) {
+        void Promise.all([refreshAuth(), refreshProviders()])
+      }
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !auth?.loggedIn) {
+        void Promise.all([refreshAuth(), refreshProviders()])
+      }
+    }
+    window.addEventListener('focus', onWindowFocus)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      if (unlisten) unlisten()
+      window.removeEventListener('focus', onWindowFocus)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [auth?.loggedIn, refreshAuth, refreshProviders, refreshAgents, pushToast])
+
+  useEffect(() => {
+    if (auth?.keychainFallbackWarning) {
+      pushToast('系统钥匙串不可用，当前凭据已降级存于本机受限文件（~/.codedeck/.secrets.json）', 'info')
+    }
+  }, [auth?.keychainFallbackWarning, pushToast])
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -118,10 +170,10 @@ export const App: React.FC = () => {
     }
   }, [])
 
+  // P0-1: NEVER let a stale 66code-official row bypass LoginScreen once loggedIn is false!
   const hasAnyCredential = Boolean(
     auth?.loggedIn ||
-      providers.some((p) => !p.isBuiltin66code && p.enabled && Boolean(p.apiKeyMasked)) ||
-      (auth?.selectedKeyId && providers.some((p) => p.isBuiltin66code && p.apiKeyMasked)),
+      providers.some((p) => !p.isBuiltin66code && p.enabled && Boolean(p.apiKeyMasked)),
   )
 
   const showLoginGate = forceLoginScreen || (bootChecked && !hasAnyCredential && !skippedLogin)
@@ -249,7 +301,14 @@ export const App: React.FC = () => {
             onToast={pushToast}
           />
         )}
-        {activeTab === 'plaza' && <PlazaPage agents={agents} onToast={pushToast} />}
+        {activeTab === 'plaza' && (
+          <PlazaPage
+            auth={auth}
+            agents={agents}
+            onOpenLogin={() => setForceLoginScreen(true)}
+            onToast={pushToast}
+          />
+        )}
         {activeTab === 'sessions' && (
           <SessionsPage
             agents={agents}

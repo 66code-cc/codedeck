@@ -29,7 +29,8 @@ interface QuickStartPageProps {
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
-const TOP_FIVE_IDS = ['codex', 'antigravity', 'claude-code', 'grok-cli', 'dsh']
+// User request: Promote ChatGPT & Claude App directly into the default front row!
+const TOP_TOOLS_IDS = ['chatgpt-app', 'claude-app', 'antigravity', 'codex', 'claude-code', 'dsh']
 
 export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   auth,
@@ -42,9 +43,17 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   onRefreshAll,
   onToast,
 }) => {
-  const hasKey = Boolean(auth?.loggedIn || providers.some((p) => p.enabled && p.apiKeyMasked))
+  const usableProviders = useMemo(
+    () => providers.filter((p) => p.enabled && Boolean(p.apiKeyMasked)),
+    [providers],
+  )
+  const hasKey = Boolean(
+    (auth?.loggedIn && auth?.selectedKeyId) ||
+      usableProviders.some((p) => !p.isBuiltin66code) ||
+      (auth?.loggedIn && usableProviders.some((p) => p.isBuiltin66code)),
+  )
 
-  const [step, setStep] = useState<1 | 2 | 3>(() => (hasKey ? 2 : 1))
+  const [step, setStep] = useState<1 | 2 | 3>(() => (hasKey || auth?.loggedIn ? 2 : 1))
   const [showCustomKeyForm, setShowCustomKeyForm] = useState(false)
   const [customBaseUrl, setCustomBaseUrl] = useState('https://api.66code.cc/v1')
   const [customApiKey, setCustomApiKey] = useState('')
@@ -53,6 +62,11 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   const [showAllTools, setShowAllTools] = useState(false)
   const [launchingId, setLaunchingId] = useState<string | null>(null)
   const [launchedToolName, setLaunchedToolName] = useState<string | null>(null)
+  const [launchedConfigApplied, setLaunchedConfigApplied] = useState<boolean>(false)
+  const [configWarningItem, setConfigWarningItem] = useState<{
+    item: DetectedAgentStatus
+    error: string
+  } | null>(null)
 
   // Official Download modal state
   const [downloadTarget, setDownloadTarget] = useState<DetectedAgentStatus | null>(null)
@@ -82,14 +96,13 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   }, [])
 
   const topFiveTools = useMemo(() => {
-    return TOP_FIVE_IDS.map((id) => agents.find((a) => a.adapter.id === id)).filter(
+    return TOP_TOOLS_IDS.map((id) => agents.find((a) => a.adapter.id === id)).filter(
       (a): a is DetectedAgentStatus => Boolean(a),
     )
   }, [agents])
 
   const extraTools = useMemo(() => {
-    const topSet = new Set(TOP_FIVE_IDS)
-    // Put consumer GUI apps first inside the expanded drawer so novices see ChatGPT / Claude / Gemini right away
+    const topSet = new Set(TOP_TOOLS_IDS)
     return agents
       .filter((a) => !topSet.has(a.adapter.id))
       .sort((a, b) => {
@@ -132,28 +145,51 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
     }
   }
 
-  const handleOneClickLaunch = async (item: DetectedAgentStatus) => {
+  const handleOneClickLaunch = async (item: DetectedAgentStatus, skipConfigWrite = false) => {
     setLaunchingId(item.adapter.id)
+    setConfigWarningItem(null)
     try {
-      // Silently write key config first if this tool supports auto-config and user has a provider ready
-      const activeProviderId = auth?.loggedIn ? '66code-official' : providers[0]?.id
-      if (activeProviderId && item.adapter.config.format !== 'none') {
+      const needsAutoConfig = item.adapter.config.format !== 'none'
+      const activeProvider =
+        (auth?.loggedIn ? usableProviders.find((p) => p.id === '66code-official') : null) ||
+        usableProviders[0] ||
+        null
+
+      let configApplied = false
+      if (needsAutoConfig && !skipConfigWrite) {
+        if (!activeProvider) {
+          setConfigWarningItem({
+            item,
+            error: '当前尚未绑定可用的 API Key，无法自动写入配置文件。',
+          })
+          onToast('尚未绑定可用 Key，无法自动写入工具配置', 'error')
+          return
+        }
         try {
           await ipc.applyAgentConfig({
             agentId: item.adapter.id,
-            providerId: activeProviderId,
+            providerId: activeProvider.id,
             useLocalProxy: false,
           })
-        } catch {
-          // Proceed to launch even if config write skipped (e.g., official OAuth mode)
+          configApplied = true
+        } catch (cfgErr) {
+          const errMsg = String(cfgErr)
+          setConfigWarningItem({ item, error: errMsg })
+          onToast(`配置写入失败：${errMsg}`, 'error')
+          return
         }
       }
 
-      // Always launch the REAL local app / resolved executable directly (never dump novice into an empty Workspace CLI modal!)
       await ipc.launchAgentApp(item.adapter.id)
       setLaunchedToolName(item.adapter.name)
+      setLaunchedConfigApplied(configApplied)
       setStep(3)
-      onToast(`已启动 ${item.adapter.name}`, 'success')
+      onToast(
+        configApplied
+          ? `已写入配置并启动 ${item.adapter.name}`
+          : `已直接启动 ${item.adapter.name}（沿用工具原有配置）`,
+        'success',
+      )
     } catch (err) {
       onToast(String(err), 'error')
     } finally {
@@ -401,6 +437,38 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
               本机已安装的工具可直接一键启动；未安装的提供官方正版渠道下载
             </p>
 
+            {/* P1-4: Explicit non-silent warning banner if auto-config failed */}
+            {configWarningItem && (
+              <div
+                className="mt-4 w-full px-4 py-3 rounded-[12px] flex flex-wrap items-center justify-between gap-3 text-[12.5px] step-stage-enter"
+                style={{
+                  background: 'var(--danger-soft)',
+                  border: '1px solid var(--danger-border)',
+                  color: 'var(--danger-text)',
+                }}
+              >
+                <span>
+                  <strong>{configWarningItem.item.adapter.name}</strong> 未写入密钥配置：{configWarningItem.error}
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('account')}
+                    className="btn-secondary !h-7 !px-2.5 text-[12px]"
+                  >
+                    去创建 / 选择 Key
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleOneClickLaunch(configWarningItem.item, true)}
+                    className="btn-ghost !h-7 !px-2.5 text-[12px]"
+                  >
+                    仅启动（沿用原配置）
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* 5 Flagship Cards -> Smoothly expands all 23 when toggled */}
             <div className="mt-7 w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
               {visibleTools.map((item, idx) => {
@@ -484,7 +552,7 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
                 <span>
                   {showAllTools
                     ? '收起列表'
-                    : `更多工具（含 ChatGPT、Claude App、Gemini 等共 ${agents.length} 款）`}
+                    : `更多工具（含 Google Gemini、Grok Build、Cursor 等共 ${agents.length} 款）`}
                 </span>
               </button>
             </div>
@@ -503,7 +571,9 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
               {launchedToolName ? `${launchedToolName} 已就绪` : '一切准备就绪'}
             </h1>
             <p className="text-[13.5px] text-fg-secondary mt-2">
-              密钥与工具已经配通，你可以直接使用，或随时切换其它 AI 工具与广场技能
+              {launchedConfigApplied
+                ? '密钥与工具已经配通，你可以直接使用，或随时切换其它 AI 工具与广场技能'
+                : '已直接启动本地应用（沿用该工具原有配置），你可以随时切换其它 AI 工具或逛逛技能广场'}
             </p>
             <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
               <button type="button" onClick={() => setStep(2)} className="btn-secondary">

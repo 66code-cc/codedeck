@@ -152,6 +152,31 @@ fn decrypt_secrets(
     serde_json::from_slice(&plaintext).map_err(|e| format!("解析密钥载荷失败: {e}"))
 }
 
+const REDACTED_PLACEHOLDER: &str = "";
+
+fn sanitize_asset_content_for_export(kind: &str, content: &str) -> String {
+    if kind == "mcp" {
+        if let Ok(mut val) = serde_json::from_str::<Value>(content) {
+            if let Some(obj) = val.as_object_mut() {
+                if let Some(env_obj) = obj.get_mut("env").and_then(|v| v.as_object_mut()) {
+                    for (_k, v) in env_obj.iter_mut() {
+                        *v = Value::String(REDACTED_PLACEHOLDER.to_string());
+                    }
+                }
+                if let Some(hdr_obj) = obj.get_mut("headers").and_then(|v| v.as_object_mut()) {
+                    for (_k, v) in hdr_obj.iter_mut() {
+                        *v = Value::String(REDACTED_PLACEHOLDER.to_string());
+                    }
+                }
+            }
+            if let Ok(s) = serde_json::to_string_pretty(&val) {
+                return s;
+            }
+        }
+    }
+    content.to_string()
+}
+
 pub fn export_config_bundle(
     db: &Database,
     vault: &AccountVault,
@@ -160,14 +185,15 @@ pub fn export_config_bundle(
 ) -> Result<ConfigBundleResult, String> {
     let providers = db.list_providers()?;
     let routing_rules = db.list_routing_rules()?;
-    let mcp_servers = db.list_mcp_servers()?;
+    let raw_mcp_servers = db.list_mcp_servers()?;
     let installed_assets = db.list_installed_assets()?;
     let workspaces = db.list_workspaces()?;
     let budget_raw = db.get_setting("proxy_budget_config")?.unwrap_or_default();
 
     let mut assets_out = Vec::new();
     for a in &installed_assets {
-        let content = std::fs::read_to_string(&a.local_path).unwrap_or_default();
+        let raw_content = std::fs::read_to_string(&a.local_path).unwrap_or_default();
+        let content = sanitize_asset_content_for_export(&a.kind, &raw_content);
         assets_out.push(ExportedAssetItem {
             kind: a.kind.clone(),
             slug: a.slug.clone(),
@@ -194,12 +220,35 @@ pub fn export_config_bundle(
         }
     }
 
+    // P0-2: NEVER leave MCP env or headers in plaintext in either export mode!
+    let mut secret_map = HashMap::new();
+    let mut sanitized_mcp_servers = Vec::with_capacity(raw_mcp_servers.len());
+    for m in &raw_mcp_servers {
+        let mut clean = m.clone();
+        let mut clean_env = HashMap::new();
+        for (k, v) in &m.env {
+            if include_secrets && !v.is_empty() {
+                secret_map.insert(format!("__mcp_env__::{}::{k}", m.slug), v.clone());
+            }
+            clean_env.insert(k.clone(), REDACTED_PLACEHOLDER.to_string());
+        }
+        let mut clean_headers = HashMap::new();
+        for (k, v) in &m.headers {
+            if include_secrets && !v.is_empty() {
+                secret_map.insert(format!("__mcp_hdr__::{}::{k}", m.slug), v.clone());
+            }
+            clean_headers.insert(k.clone(), REDACTED_PLACEHOLDER.to_string());
+        }
+        clean.env = clean_env;
+        clean.headers = clean_headers;
+        sanitized_mcp_servers.push(clean);
+    }
+
     let encrypted_blob = if include_secrets {
         let pass = passphrase
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "导出包含密钥的迁移包必须提供加密口令（严禁明文导出）".to_string())?;
-        let mut secret_map = HashMap::new();
         for p in &providers {
             if let Some(k) = vault.resolve_provider_key(db, &p.id) {
                 if !k.is_empty() {
@@ -220,7 +269,7 @@ pub fn export_config_bundle(
         "providers": providers,
         "routingRules": routing_rules,
         "budgetConfig": serde_json::from_str::<Value>(&budget_raw).ok(),
-        "mcpServers": mcp_servers,
+        "mcpServers": sanitized_mcp_servers,
         "assets": assets_out,
         "workspaces": workspaces,
         "customAdapters": custom_adapters,
@@ -233,7 +282,7 @@ pub fn export_config_bundle(
         encrypted_secrets: encrypted_blob.is_some(),
         providers_count: providers.len(),
         routing_rules_count: routing_rules.len(),
-        mcp_servers_count: mcp_servers.len(),
+        mcp_servers_count: sanitized_mcp_servers.len(),
         assets_count: assets_out.len(),
         workspaces_count: workspaces.len(),
         bundle_json,
@@ -313,7 +362,21 @@ pub fn import_config_bundle(
 
     if let Some(arr) = root.get("mcpServers").and_then(|v| v.as_array()) {
         for item in arr {
-            if let Ok(m) = serde_json::from_value::<McpServerRow>(item.clone()) {
+            if let Ok(mut m) = serde_json::from_value::<McpServerRow>(item.clone()) {
+                for (k, v) in m.env.iter_mut() {
+                    let lookup = format!("__mcp_env__::{}::{k}", m.slug);
+                    if let Some(secret_val) = restored_secrets.get(&lookup) {
+                        *v = secret_val.clone();
+                        summary.secrets_restored += 1;
+                    }
+                }
+                for (k, v) in m.headers.iter_mut() {
+                    let lookup = format!("__mcp_hdr__::{}::{k}", m.slug);
+                    if let Some(secret_val) = restored_secrets.get(&lookup) {
+                        *v = secret_val.clone();
+                        summary.secrets_restored += 1;
+                    }
+                }
                 if save_and_sync_mcp_server(db, m).is_ok() {
                     summary.mcp_servers_imported += 1;
                 }
