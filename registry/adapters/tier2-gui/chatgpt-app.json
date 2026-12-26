@@ -9,9 +9,9 @@
   "homepage": "https://openai.com/chatgpt/download/",
   "detectPaths": {
     "windows": [
-      "msix:OpenAI.ChatGPT",
-      "msix:OpenAI.Codex",
       "startapp:ChatGPT",
+      "msix:OpenAI.ChatGPT_",
+      "msix:OpenAI.Codex_",
       "%LOCALAPPDATA%\\Programs\\ChatGPT\\ChatGPT.exe"
     ],
     "macos": ["/Applications/ChatGPT.app"],
@@ -27,17 +27,31 @@
     "linuxUrl": "https://chatgpt.com/"
   },
   "config": {
-    "format": "none",
-    "pathTemplate": "",
-    "protocol": "openai-chat"
+    "format": "toml",
+    "pathTemplate": "~/.codex/config.toml",
+    "protocol": "openai-responses",
+    "appendV1": true,
+    "wireApi": "responses",
+    "defaultModel": "gpt-6.1-sol",
+    "envKeys": {
+      "baseUrl": "OPENAI_BASE_URL",
+      "apiKey": "OPENAI_API_KEY",
+      "model": "CODEX_MODEL"
+    }
   },
   "session": {
-    "format": "none",
-    "pathTemplate": ""
+    "format": "codex-jsonl",
+    "pathTemplate": "~/.codex/sessions"
   },
-  "assets": {},
+  "assets": {
+    "skillsDir": "~/.codex/skills",
+    "rolesDir": "~/.codex/agents",
+    "mcpConfigPath": "~/.codex/config.toml",
+    "mcpJsonKey": "mcp_servers",
+    "rulesFile": "AGENTS.md"
+  },
   "supportsEmbeddedPty": false,
   "supportsWorktree": false,
-  "supportsCustomBaseUrl": false,
+  "supportsCustomBaseUrl": true,
   "builtin": true
 }

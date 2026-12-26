@@ -1,6 +1,9 @@
 use crate::agent_registry::{expand_path, load_all_adapters};
 use crate::db::{sha256_hex, Database, InstalledAssetRow, McpServerRow};
-use crate::security::{scan_files, ScannableFile, SecurityScanReport};
+use crate::security::{
+    classify_unrestricted_asset, is_unlimited_tier_model, scan_files, ScannableFile,
+    SecurityScanReport, UNLIMITED_TIER_ID,
+};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -26,6 +29,10 @@ pub struct InstallAssetRequest {
     pub target_agents: Vec<String>,
     pub project_path: Option<String>,
     pub allow_caution_override: bool,
+    #[serde(default)]
+    pub restricted_tier: Option<String>,
+    #[serde(default)]
+    pub bound_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +90,29 @@ pub fn install_and_sync_asset(
             synced_paths: Vec::new(),
         });
     }
+
+    // Enforce 66code unlimited-tier model lock for unrestricted/jailbreak/NSFW skills & roles
+    let (auto_restricted, _) =
+        classify_unrestricted_asset(&req.name, &req.slug, &req.description, &req.content);
+    let is_restricted =
+        auto_restricted || req.restricted_tier.as_deref() == Some(UNLIMITED_TIER_ID);
+    let final_restricted_tier = if is_restricted {
+        let model = req.bound_model.as_deref().unwrap_or("").trim();
+        if model.is_empty() || !is_unlimited_tier_model(model) {
+            return Err(
+                "该破除限制内容仅限使用 66code 无限组模型调用，请先在弹窗中选择无限组模型后再安装"
+                    .to_string(),
+            );
+        }
+        Some(UNLIMITED_TIER_ID.to_string())
+    } else {
+        None
+    };
+    let final_bound_model = if is_restricted {
+        req.bound_model.clone().map(|s| s.trim().to_string())
+    } else {
+        None
+    };
 
     let safe_slug: String = req
         .slug
@@ -174,6 +204,8 @@ pub fn install_and_sync_asset(
         enabled: true,
         updated_at: Utc::now().timestamp(),
         sync_state: "pending".into(),
+        restricted_tier: final_restricted_tier,
+        bound_model: final_bound_model,
     };
     db.upsert_installed_asset(&asset)?;
 

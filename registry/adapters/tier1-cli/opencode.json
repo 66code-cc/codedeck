@@ -9,6 +9,14 @@
   "homepage": "https://opencode.ai",
   "binary": "opencode",
   "versionArgs": ["--version"],
+  "detectPaths": {
+    "windows": [
+      "startapp:OpenCode",
+      "%LOCALAPPDATA%\\Programs\\OpenCode\\OpenCode.exe"
+    ],
+    "macos": ["/Applications/OpenCode.app"],
+    "linux": []
+  },
   "install": {
     "kind": "npm",
     "packageName": "opencode-ai",

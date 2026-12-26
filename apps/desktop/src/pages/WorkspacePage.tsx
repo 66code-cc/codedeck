@@ -15,12 +15,20 @@ import {
   Columns2,
   Send,
   GitCommitHorizontal,
+  Lock,
 } from 'lucide-react'
-import { ipc } from '@/lib/ipc'
+import { ipc, type AuthState } from '@/lib/ipc'
 import { TerminalPane } from '@/components/TerminalPane'
+import {
+  DEFAULT_UNLIMITED_MODELS,
+  isUnlimitedTierModel,
+  UNLIMITED_TIER_ID,
+} from '@codedeck/shared/types'
 import type {
   DetectedAgentStatus,
   GitDiffFile,
+  InstalledAsset,
+  PricingModel,
   ProviderConfig,
   PtySessionInfo,
   WorkspaceProject,
@@ -28,6 +36,7 @@ import type {
 } from '@codedeck/shared/types'
 
 interface WorkspacePageProps {
+  auth?: AuthState | null
   agents: DetectedAgentStatus[]
   providers: ProviderConfig[]
   pendingHandoff: { agentId: string; projectPath: string; prompt: string; initialCommand?: string } | null
@@ -36,6 +45,7 @@ interface WorkspacePageProps {
 }
 
 export const WorkspacePage: React.FC<WorkspacePageProps> = ({
+  auth: _auth,
   agents,
   providers,
   pendingHandoff,
@@ -79,8 +89,22 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [useProxy, setUseProxy] = useState(true)
   const [routingOn, setRoutingOn] = useState(true)
   const [launching, setLaunching] = useState(false)
+  const [installedAssets, setInstalledAssets] = useState<InstalledAsset[]>([])
+  const [pricingModels, setPricingModels] = useState<PricingModel[]>([])
 
   const cliAgents = agents.filter((a) => a.adapter.supportsEmbeddedPty)
+
+  const unlimitedModelOptions = (() => {
+    const live = pricingModels.filter((m) => isUnlimitedTierModel(m.model, m.tier)).map((m) => m.model)
+    return Array.from(new Set([...live, ...DEFAULT_UNLIMITED_MODELS]))
+  })()
+  const nonUnlimitedModels = pricingModels
+    .filter((m) => !isUnlimitedTierModel(m.model, m.tier))
+    .map((m) => m.model)
+    .slice(0, 12)
+  const launchAgentRestricted = installedAssets.some(
+    (a) => a.enabled && a.restrictedTier === UNLIMITED_TIER_ID && a.syncedAgents.includes(launchAgentId),
+  )
 
   const loadProjects = async () => {
     const list = await ipc.listWorkspaces()
@@ -150,6 +174,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
   useEffect(() => {
     void loadProjects()
+    void ipc.listInstalledAssets().then(setInstalledAssets).catch(() => {})
+    void ipc.get66codePricing().then(setPricingModels).catch(() => {})
     void ipc.listPtySessions().then((list) => {
       if (list.length > 0) {
         setSessions(list)
@@ -157,6 +183,16 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       }
     })
   }, [])
+
+  useEffect(() => {
+    if (launchAgentRestricted) {
+      setLaunchProviderId('66code-official')
+      setUseProxy(true)
+      if (!isUnlimitedTierModel(launchModel)) {
+        setLaunchModel(unlimitedModelOptions[0] || DEFAULT_UNLIMITED_MODELS[0])
+      }
+    }
+  }, [launchAgentRestricted, launchAgentId])
 
   useEffect(() => {
     if (selectedProject) {
@@ -892,29 +928,76 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 </select>
               </div>
 
+              {launchAgentRestricted && (
+                <div
+                  className="p-3 rounded-[10px] text-[12px] flex items-center gap-2"
+                  style={{
+                    background: 'var(--warning-soft)',
+                    border: '1px solid var(--warning-border)',
+                    color: 'var(--warning-text)',
+                  }}
+                >
+                  <Lock size={14} className="shrink-0" />
+                  <span>该工具已安装破除限制的技能或角色卡，已锁定仅可使用 66code 无限组模型调用，其他模型与供应商不可选。</span>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[12px] text-fg-secondary mb-1.5">上游供应商 / Key</label>
                   <select
-                    value={launchProviderId}
+                    value={launchAgentRestricted ? '66code-official' : launchProviderId}
                     onChange={(e) => setLaunchProviderId(e.target.value)}
+                    disabled={launchAgentRestricted}
                     className="input-field"
                   >
                     {providers.map((p) => (
-                      <option key={p.id} value={p.id}>
+                      <option
+                        key={p.id}
+                        value={p.id}
+                        disabled={launchAgentRestricted && p.id !== '66code-official'}
+                      >
                         {p.name}
+                        {launchAgentRestricted && p.id !== '66code-official' ? '（不可选）' : ''}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[12px] text-fg-secondary mb-1.5">默认模型 ID</label>
-                  <input
-                    value={launchModel}
-                    onChange={(e) => setLaunchModel(e.target.value)}
-                    placeholder="如 claude-sonnet-5-5 / gpt-6.1-sol"
-                    className="input-field font-mono"
-                  />
+                  <label className="block text-[12px] text-fg-secondary mb-1.5">
+                    {launchAgentRestricted ? '无限组模型（其他模型不可选）' : '默认模型 ID'}
+                  </label>
+                  {launchAgentRestricted ? (
+                    <select
+                      value={isUnlimitedTierModel(launchModel) ? launchModel : unlimitedModelOptions[0]}
+                      onChange={(e) => setLaunchModel(e.target.value)}
+                      className="input-field font-mono"
+                    >
+                      <optgroup label="66code 无限组（可选）">
+                        {unlimitedModelOptions.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </optgroup>
+                      {nonUnlimitedModels.length > 0 && (
+                        <optgroup label="其他模型（不可选）">
+                          {nonUnlimitedModels.map((m) => (
+                            <option key={m} value={m} disabled>
+                              {m}（不可选）
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  ) : (
+                    <input
+                      value={launchModel}
+                      onChange={(e) => setLaunchModel(e.target.value)}
+                      placeholder="如 claude-sonnet-5-5 / gpt-6.1-sol"
+                      className="input-field font-mono"
+                    />
+                  )}
                 </div>
               </div>
 

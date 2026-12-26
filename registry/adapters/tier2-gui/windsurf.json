@@ -9,7 +9,10 @@
   "homepage": "https://windsurf.com/download",
   "binary": "windsurf",
   "detectPaths": {
-    "windows": ["%LOCALAPPDATA%\\Programs\\Windsurf\\Windsurf.exe"],
+    "windows": [
+      "startapp:Windsurf",
+      "%LOCALAPPDATA%\\Programs\\Windsurf\\Windsurf.exe"
+    ],
     "macos": ["/Applications/Windsurf.app"],
     "linux": ["/usr/bin/windsurf"]
   },

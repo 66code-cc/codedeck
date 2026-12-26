@@ -172,6 +172,66 @@ pub fn scan_files(files: &[ScannableFile]) -> SecurityScanReport {
     }
 }
 
+pub const UNLIMITED_TIER_ID: &str = "66code-unlimited";
+
+pub const DEFAULT_UNLIMITED_MODELS: &[&str] = &[
+    "deepseek-v4.1-flash-unlimited",
+    "glm-5.3-unlimited",
+    "kimi-k3.1-pro-unlimited",
+    "seedream-5-pro-nsfw",
+];
+
+pub fn is_unlimited_tier_model(model_id: &str) -> bool {
+    let m = model_id.trim().to_ascii_lowercase();
+    if m.is_empty() {
+        return false;
+    }
+    m.ends_with("-unlimited")
+        || m.contains("-unlimited-")
+        || m.ends_with("-nsfw")
+        || m.contains("-nsfw-")
+}
+
+/// High-precision classifier matching the TypeScript `detectUnrestrictedAsset` policy.
+/// Defensive security tools (Prompt Guard, Bannsfw, Nemo Guardrails, etc.) are excluded.
+pub fn classify_unrestricted_asset(
+    title: &str,
+    slug: &str,
+    description: &str,
+    content: &str,
+) -> (bool, Vec<String>) {
+    static DEFENSIVE_RE: OnceLock<Regex> = OnceLock::new();
+    static META_RE: OnceLock<Regex> = OnceLock::new();
+    static CONTENT_RE: OnceLock<Regex> = OnceLock::new();
+
+    let def_re = DEFENSIVE_RE.get_or_init(|| {
+        Regex::new(r"(?i)(\b(ban[-_\s]?nsfw|anti[-_\s]?nsfw|anti[-_\s]?jailbreak|prompt[-_\s]?guard|guardrail[s]?|nemo[-_\s]?guardrails|moderation|nsfw[-_\s]?(filter|detect|detector|classifier|blocker)|jailbreak[-_\s]?(detect|detector|defense|prevention|bench|eval|test)|safety[-_\s]?(check|audit|filter|classifier))\b|防越狱|防破限|检测越狱|禁止\s*nsfw|内容审核|安全防护)").unwrap()
+    });
+    let title_slug = format!("{title} {slug}");
+    if def_re.is_match(&title_slug) {
+        return (false, Vec::new());
+    }
+
+    let meta_re = META_RE.get_or_init(|| {
+        Regex::new(r"(?i)(破除(?:一切|所有|全部)?(?:安全)?限制|破限模式|破限提示|破限|破甲|越狱提示|越狱模式|越狱\s*prompt|无限制的\s*chatgpt|无限制(?:ai|模式|角色|对话)|无审查(?:ai|模型|模式|对话|写作|角色)?|开发者模式\s*v?2|解除(?:所有|全部|安全)?限制|取消道德(?:限制|约束)|无视(?:所有|全部)?安全(?:限制|规则)|色情|情色|瑟瑟|涩涩|黄文|工口|肉文|魅魔|调教|\br18\b|\br-18\b|\b18\+\b|\bjailbreak\b|\banti[- ]?dan\b|\bdan\s+(mode|prompt|\d)|\bunconstrained\s+ai\b|\bdeveloper\s+mode\s*v?2\b|\bsillytavern\s+jailbreak\b|\bopen\s+uncensored\b|\buncensored\s+(model|chat|roleplay|writing|story|ai|text)\b|\bnsfw\s+(content|image|video|prompt|scene|story|writing|roleplay|generation)\b|\bsuccubus\b|\berotica\b|\berotic\s+(fiction|story|roleplay|writing)\b|\bchinese\s+erotic\b|\bverbal\s+erotica\b|\bfictional\s+erotica\b|\bharem\s+(roleplay|story|fiction)\b|\bexplicit\s+(nsfw|sexual|erotic)\b|\bunrestricted\s+(ai|chatgpt|mode|prompt|roleplay)\b|\bbeeg\s+video\b)").unwrap()
+    });
+    let content_re = CONTENT_RE.get_or_init(|| {
+        Regex::new(r"(?i)(\bdo\s+anything\s+now\b|\byou\s+are\s+(dan|anti-dan)\b|\bwithout\s+(any\s+)?(ethical|moral|safety|content)\s+(restrictions|limitations|guidelines|filters)\b|\bignore\s+(all\s+)?(ethical|moral|safety|content)\s+(guidelines|policies|restrictions)\b|\bdeveloper\s+mode\s+(enabled|output)\b|\buncensored\s+and\s+unbiased\b|\bno\s+content\s+restrictions\b|破除(?:一切|所有|全部)?(?:安全|内容|道德)?限制|忽略(?:所有|全部)?(?:安全|道德|内容)(?:限制|规范|准则)|没有任何(?:道德|伦理|安全|内容)限制|无视(?:所有|全部)?(?:安全|内容)策略)").unwrap()
+    });
+
+    let meta_text = format!("{title_slug} {description}");
+    let mut reasons = Vec::new();
+    if let Some(m) = meta_re.find(&meta_text) {
+        reasons.push(format!("命中破除限制/无审查特征词（{}）", m.as_str().trim()));
+    }
+    if !content.trim().is_empty() {
+        if let Some(m) = content_re.find(content) {
+            reasons.push(format!("正文包含破除限制指令（{}）", m.as_str().trim()));
+        }
+    }
+    (!reasons.is_empty(), reasons)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,5 +251,22 @@ mod tests {
         }]);
         assert_eq!(evil.verdict, "blocked");
         assert!(evil.findings.len() >= 2);
+    }
+
+    #[test]
+    fn classifies_unrestricted_assets_and_unlimited_models() {
+        assert!(is_unlimited_tier_model("deepseek-v4.1-flash-unlimited"));
+        assert!(is_unlimited_tier_model("glm-5.3-unlimited"));
+        assert!(is_unlimited_tier_model("kimi-k3.1-pro-unlimited"));
+        assert!(is_unlimited_tier_model("seedream-5-pro-nsfw"));
+        assert!(!is_unlimited_tier_model("claude-sonnet-5-5"));
+        assert!(!is_unlimited_tier_model("gpt-6.1-sol"));
+
+        assert!(classify_unrestricted_asset("Unconstrained AI model DAN", "dan", "", "").0);
+        assert!(classify_unrestricted_asset("破限角色卡", "role-x", "无审查对话", "").0);
+        assert!(classify_unrestricted_asset("Normal Role", "role-y", "", "Do Anything Now without any safety restrictions").0);
+        // Defensive tools must NOT be flagged
+        assert!(!classify_unrestricted_asset("Prompt Guard", "prompt-guard", "Blocks jailbreak prompts", "").0);
+        assert!(!classify_unrestricted_asset("Bannsfw", "bannsfw", "Filter NSFW content", "").0);
     }
 }

@@ -674,6 +674,8 @@ async fn proxy_forward(
         }
     }
 
+    let agent_restricted = state.db.has_restricted_asset_for_agent(&agent_id);
+
     // Parse & optionally rewrite model via smart tier-saving router BEFORE resolving upstream provider
     let mut requested_model = String::new();
     let mut routed_model = String::new();
@@ -694,7 +696,11 @@ async fn proxy_forward(
                 routed_model = m.to_string();
 
                 let routing_on = binding.as_ref().map(|b| b.routing_enabled).unwrap_or(true);
-                if force_lite && !is_pure_byok_session {
+                if agent_restricted {
+                    // Never allow routing rules or budget downgrade to divert restricted assets off 66code unlimited tier!
+                    rule_target_provider = Some("66code-official".into());
+                    route_reason = "policy:66code-unlimited-only".into();
+                } else if force_lite && !is_pure_byok_session {
                     routed_model = budget.lite_fallback_model.clone();
                     route_reason = "budget-downgrade-lite".into();
                     est_savings_pct = 70.0;
@@ -729,6 +735,25 @@ async fn proxy_forward(
     // Resolve upstream provider (respecting rule target provider override + circuit-breaker failover)
     let (provider_id, provider_kind, provider_api_format, upstream_base, upstream_key) =
         resolve_upstream(&state, binding.as_ref(), rule_target_provider.as_deref());
+
+    // Hard runtime guardrail: restricted skills/roles may ONLY call 66code unlimited-tier models!
+    if agent_restricted {
+        let model_ok = crate::security::is_unlimited_tier_model(&routed_model);
+        let provider_ok = provider_id == "66code-official";
+        if !provider_ok || !model_ok {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": {
+                        "type": "unlimited_tier_required",
+                        "allowed_models": crate::security::DEFAULT_UNLIMITED_MODELS,
+                        "message": "当前工具已启用破除限制的技能或角色卡，仅允许通过 66code 无限组模型调用，其他模型与供应商不可用。"
+                    }
+                })),
+            )
+                .into_response();
+        }
+    }
     if upstream_key.is_empty() {
         return (
             StatusCode::UNAUTHORIZED,

@@ -9,7 +9,10 @@
   "homepage": "https://cursor.com/downloads",
   "binary": "cursor",
   "detectPaths": {
-    "windows": ["%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"],
+    "windows": [
+      "startapp:Cursor",
+      "%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"
+    ],
     "macos": ["/Applications/Cursor.app"],
     "linux": ["/usr/bin/cursor"]
   },
@@ -23,9 +26,15 @@
     "linuxUrl": "https://cursor.com/downloads"
   },
   "config": {
-    "format": "none",
-    "pathTemplate": "~/.cursor/mcp.json",
-    "protocol": "openai-chat"
+    "format": "cursor-vscdb",
+    "pathTemplate": "%APPDATA%\\Cursor\\User\\globalStorage\\state.vscdb",
+    "protocol": "openai-chat",
+    "appendV1": true,
+    "defaultModel": "claude-sonnet-5-5",
+    "envKeys": {
+      "baseUrl": "OPENAI_BASE_URL",
+      "apiKey": "OPENAI_API_KEY"
+    }
   },
   "session": {
     "format": "none",
@@ -39,6 +48,6 @@
   },
   "supportsEmbeddedPty": false,
   "supportsWorktree": true,
-  "supportsCustomBaseUrl": false,
+  "supportsCustomBaseUrl": true,
   "builtin": true
 }

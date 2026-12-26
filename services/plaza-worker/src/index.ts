@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { scanAssetFiles } from '@codedeck/shared/security-scanner'
 import {
+  enrichPlazaItemPolicy,
   fetchOnlineMcps,
   fetchOnlineRoles,
   fetchOnlineRules,
@@ -236,7 +237,8 @@ app.get('/api/v1/plaza/items', async (c) => {
   const seenSlugs = new Set<string>()
   const qLower = q.toLowerCase()
 
-  const pushIfMatch = (item: AggregatedPlazaItem, checkQuery: boolean) => {
+  const pushIfMatch = (rawItem: AggregatedPlazaItem, checkQuery: boolean) => {
+    const item = enrichPlazaItemPolicy(rawItem)
     if (seenSlugs.has(item.slug)) return
     if (slugFilterSet && !slugFilterSet.has(item.slug)) return
     if (!slugFilterSet && subcat !== 'all') {
@@ -256,7 +258,7 @@ app.get('/api/v1/plaza/items', async (c) => {
     merged.push(item)
   }
 
-  // Push official items (excluding internal benchmark items on default browse) + massive online items, then rank by real popularity
+  // Push official items (excluding internal benchmark items on default browse) + massive online items, then rank by freshness + popularity
   for (const item of dbItems) {
     if (subcat === 'all' && item.slug.includes('downgrade-check')) continue
     pushIfMatch(item, false)
@@ -266,11 +268,24 @@ app.get('/api/v1/plaza/items', async (c) => {
     pushIfMatch(item, kind === 'role' || kind === 'rule')
   }
 
-  // Keep true 66code official MCP pinned first, and sort the rest by real install popularity so million-install skills shine on Row 1!
+  const freshnessRank = (item: AggregatedPlazaItem): number =>
+    item.freshness === 'stale' ? 2 : item.freshness === 'aging' ? 1 : 0
+
+  // Pin official MCP first, ALWAYS place fresh items above aging & stale/legacy items, then apply user sort!
   merged.sort((a, b) => {
     const aPin = a.slug === 'mcp-openai-image' ? 1 : 0
     const bPin = b.slug === 'mcp-openai-image' ? 1 : 0
     if (aPin !== bPin) return bPin - aPin
+
+    const fDiff = freshnessRank(a) - freshnessRank(b)
+    if (fDiff !== 0) return fDiff
+
+    if (sort === 'latest') {
+      return (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0)
+    }
+    if (sort === 'rating') {
+      return (b.avgRating || 0) - (a.avgRating || 0) || (b.ratingCount || 0) - (a.ratingCount || 0)
+    }
     return (b.installCount || 0) - (a.installCount || 0)
   })
 

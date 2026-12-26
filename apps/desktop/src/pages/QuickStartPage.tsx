@@ -22,6 +22,9 @@ interface QuickStartPageProps {
   agents: DetectedAgentStatus[]
   providers: ProviderConfig[]
   updateInfo: AppUpdateInfo | null
+  updatingApp?: boolean
+  updateProgress?: number | null
+  onPerformUpdate?: () => void
   onNavigate: (tab: NavTab) => void
   onOpenLogin: () => void
   onLaunchCliInWorkspace: (agentId: string) => void
@@ -37,6 +40,9 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   agents,
   providers,
   updateInfo,
+  updatingApp = false,
+  updateProgress = null,
+  onPerformUpdate,
   onNavigate,
   onOpenLogin,
   onLaunchCliInWorkspace: _onLaunchCliInWorkspace,
@@ -72,7 +78,6 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   const [downloadTarget, setDownloadTarget] = useState<DetectedAgentStatus | null>(null)
   const [installingId, setInstallingId] = useState<string | null>(null)
   const [progressMap, setProgressMap] = useState<Record<string, number>>({})
-  const [updatingApp, setUpdatingApp] = useState(false)
 
   // Auto-advance from Step 1 -> Step 2 once key becomes ready
   useEffect(() => {
@@ -145,37 +150,64 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
     }
   }
 
+  const ensureActiveProviderId = async (): Promise<string | null> => {
+    const existing =
+      (auth?.loggedIn ? usableProviders.find((p) => p.id === '66code-official') : null) ||
+      usableProviders[0] ||
+      null
+    if (existing) return existing.id
+
+    // If user logged into 66code but hasn't bound a key yet, auto-pick or auto-create one on the fly!
+    if (auth?.loggedIn) {
+      try {
+        const keys = await ipc.list66codeKeys()
+        let picked = keys.find((k) => k.status === 'active' && k.key) || keys.find((k) => k.key)
+        if (!picked) {
+          const created = await ipc.create66codeKey({ name: 'CodeDeck 自动生成' })
+          if (created?.id && created?.key) {
+            picked = created
+          }
+        }
+        if (picked?.key) {
+          await ipc.selectActive66codeKey(picked.id, picked.key)
+          await onRefreshAll()
+          return '66code-official'
+        }
+      } catch {
+        // fall through to warning banner
+      }
+    }
+    return null
+  }
+
   const handleOneClickLaunch = async (item: DetectedAgentStatus, skipConfigWrite = false) => {
     setLaunchingId(item.adapter.id)
     setConfigWarningItem(null)
     try {
       const needsAutoConfig = item.adapter.config.format !== 'none'
-      const activeProvider =
-        (auth?.loggedIn ? usableProviders.find((p) => p.id === '66code-official') : null) ||
-        usableProviders[0] ||
-        null
-
       let configApplied = false
+
       if (needsAutoConfig && !skipConfigWrite) {
-        if (!activeProvider) {
+        const providerId = await ensureActiveProviderId()
+        if (!providerId) {
           setConfigWarningItem({
             item,
-            error: '当前尚未绑定可用的 API Key，无法自动写入配置文件。',
+            error: '当前尚未绑定可用的 API Key，请先登录 66code 或填写自定义密钥后再一键配通启动。',
           })
-          onToast('尚未绑定可用 Key，无法自动写入工具配置', 'error')
+          onToast('请先登录 66code 或填写 API Key，以便自动完成配置', 'error')
           return
         }
         try {
           await ipc.applyAgentConfig({
             agentId: item.adapter.id,
-            providerId: activeProvider.id,
+            providerId,
             useLocalProxy: false,
           })
           configApplied = true
         } catch (cfgErr) {
           const errMsg = String(cfgErr)
           setConfigWarningItem({ item, error: errMsg })
-          onToast(`配置写入失败：${errMsg}`, 'error')
+          onToast(`自动配置未完成：${errMsg}`, 'error')
           return
         }
       }
@@ -186,8 +218,8 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
       setStep(3)
       onToast(
         configApplied
-          ? `已写入配置并启动 ${item.adapter.name}`
-          : `已直接启动 ${item.adapter.name}（沿用工具原有配置）`,
+          ? `已自动写好 Key 配置并启动 ${item.adapter.name}`
+          : `已注入环境并启动 ${item.adapter.name}`,
         'success',
       )
     } catch (err) {
@@ -224,18 +256,11 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   }
 
   const handleDownloadUpdate = async () => {
-    if (!updateInfo) return
-    if (updateInfo.assetUrl && updateInfo.assetName) {
-      setUpdatingApp(true)
-      try {
-        await ipc.downloadInstallUpdate(updateInfo.assetUrl, updateInfo.assetName)
-        onToast('新版安装包已下载并启动', 'success')
-      } catch (err) {
-        onToast(String(err), 'error')
-      } finally {
-        setUpdatingApp(false)
-      }
-    } else {
+    if (onPerformUpdate) {
+      onPerformUpdate()
+      return
+    }
+    if (updateInfo) {
       await ipc.openExternal(updateInfo.releaseUrl)
     }
   }
@@ -260,10 +285,14 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
             <button
               onClick={handleDownloadUpdate}
               disabled={updatingApp}
-              className="font-medium cursor-pointer hover:underline"
+              className="font-medium cursor-pointer hover:underline num"
               style={{ color: 'var(--accent-text)' }}
             >
-              {updatingApp ? '下载中...' : '立即更新'}
+              {updatingApp
+                ? updateProgress !== null && updateProgress >= 100
+                  ? '静默安装中...'
+                  : `下载中 ${updateProgress ?? 0}%`
+                : '一键静默升级'}
             </button>
           </div>
         )}
@@ -512,18 +541,39 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-1">
-                      <span className="text-[11.5px] text-fg-tertiary truncate">
-                        {item.adapter.vendor}
+                      <span className="text-[11.5px] text-fg-tertiary truncate flex items-center gap-1.5">
+                        <span>{item.adapter.vendor}</span>
+                        <span
+                          className="text-[11px] px-1.5 py-0.5 rounded-[5px] shrink-0"
+                          style={{
+                            background:
+                              item.adapter.config.format !== 'none'
+                                ? 'var(--accent-soft)'
+                                : 'var(--bg-3)',
+                            color:
+                              item.adapter.config.format !== 'none'
+                                ? 'var(--accent-text)'
+                                : 'var(--text-tertiary)',
+                          }}
+                        >
+                          {item.adapter.config.format !== 'none' ? '自动配 Key' : '环境注入'}
+                        </span>
                       </span>
                       {item.installed ? (
                         <button
                           type="button"
                           onClick={() => void handleOneClickLaunch(item)}
                           disabled={isLaunching}
-                          className="btn-primary !h-8 !px-3.5 text-[12.5px]"
+                          className="btn-primary !h-8 !px-3.5 text-[12.5px] shrink-0"
                         >
                           <Play size={12} />
-                          <span>{isLaunching ? '启动中...' : '一键启动'}</span>
+                          <span>
+                            {isLaunching
+                              ? item.adapter.config.format !== 'none'
+                                ? '配通启动...'
+                                : '启动中...'
+                              : '一键启动'}
+                          </span>
                         </button>
                       ) : (
                         <button

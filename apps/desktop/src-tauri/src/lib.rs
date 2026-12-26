@@ -388,11 +388,42 @@ async fn get_66code_channel_status(state: State<'_, AppState>) -> Result<Value, 
 
 #[tauri::command]
 async fn launch_agent_app_cmd(
+    state: State<'_, AppState>,
     agent_id: String,
     project_path: Option<String>,
 ) -> Result<String, String> {
+    // Resolve active API Key + Base URL so EVERY launched CLI / GUI process receives
+    // full environment variables (ANTHROPIC_*, OPENAI_*, DEEPSEEK_*, GEMINI_*) automatically!
+    let env_ctx = (|| -> Option<agent_registry::LaunchEnvContext> {
+        let providers = state.db.list_providers().ok()?;
+        let logged_in = state.vault.get_access_token().is_some();
+        let chosen = if logged_in {
+            providers
+                .iter()
+                .find(|p| p.id == "66code-official" && p.enabled && !p.api_key_masked.is_empty())
+                .or_else(|| {
+                    providers
+                        .iter()
+                        .find(|p| !p.is_builtin_66code && p.enabled && !p.api_key_masked.is_empty())
+                })
+        } else {
+            providers
+                .iter()
+                .find(|p| !p.is_builtin_66code && p.enabled && !p.api_key_masked.is_empty())
+        }?;
+        let key = state.vault.resolve_provider_key(&state.db, &chosen.id)?;
+        if key.trim().is_empty() {
+            return None;
+        }
+        Some(agent_registry::LaunchEnvContext {
+            base_url: chosen.base_url.clone(),
+            api_key: key,
+            model: None,
+        })
+    })();
+
     tokio::task::spawn_blocking(move || {
-        agent_registry::launch_agent_app(&agent_id, project_path.as_deref())
+        agent_registry::launch_agent_app(&agent_id, project_path.as_deref(), env_ctx.as_ref())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -512,13 +543,22 @@ fn save_agent_profile(
 // ==================== Agent Registry & Official Installer ====================
 
 #[tauri::command]
-fn detect_agents(state: State<'_, AppState>) -> Result<Vec<DetectedAgentStatus>, String> {
-    Ok(agent_registry::detect_all_agents(&state.db))
+async fn detect_agents(
+    state: State<'_, AppState>,
+    force_refresh: Option<bool>,
+) -> Result<Vec<DetectedAgentStatus>, String> {
+    let db = Arc::clone(&state.db);
+    let force = force_refresh.unwrap_or(false);
+    tokio::task::spawn_blocking(move || agent_registry::detect_all_agents_cached(&db, force))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_env_doctor() -> EnvDoctorReport {
-    agent_registry::run_env_doctor()
+async fn get_env_doctor() -> Result<EnvDoctorReport, String> {
+    tokio::task::spawn_blocking(agent_registry::run_env_doctor)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -527,7 +567,9 @@ async fn install_agent_official(
     agent_id: String,
     use_china_mirror: bool,
 ) -> Result<String, String> {
-    agent_registry::install_agent_official(app, &agent_id, use_china_mirror).await
+    let res = agent_registry::install_agent_official(app, &agent_id, use_china_mirror).await;
+    agent_registry::invalidate_agent_caches();
+    res
 }
 
 #[tauri::command]
@@ -1522,6 +1564,8 @@ mod regression_v014_tests {
             target_agents: vec![],
             project_path: None,
             allow_caution_override: false,
+            restricted_tier: None,
+            bound_model: None,
         };
         asset_manager::install_and_sync_asset(&src_db, req).unwrap();
 

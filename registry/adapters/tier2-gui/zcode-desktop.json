@@ -8,7 +8,10 @@
   "descriptionEn": "Z.ai open-source desktop coding workspace supporting direct config injection into ~/.zcode/v2/config.json.",
   "homepage": "https://github.com/zai-org/ZCode",
   "detectPaths": {
-    "windows": ["%LOCALAPPDATA%\\Programs\\ZCode\\ZCode.exe"],
+    "windows": [
+      "startapp:ZCode",
+      "%LOCALAPPDATA%\\Programs\\ZCode\\ZCode.exe"
+    ],
     "macos": ["/Applications/ZCode.app"],
     "linux": ["/usr/bin/zcode-desktop"]
   },

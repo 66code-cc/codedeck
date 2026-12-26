@@ -10,8 +10,9 @@
   "detectPaths": {
     "windows": [
       "startapp:Gemini",
+      "%LOCALAPPDATA%\\Google\\Gemini\\Gemini.exe",
       "%LOCALAPPDATA%\\Programs\\Gemini\\Gemini.exe",
-      "msix:Google.Gemini"
+      "msix:Google.Gemini_"
     ],
     "macos": ["/Applications/Gemini.app"],
     "linux": []

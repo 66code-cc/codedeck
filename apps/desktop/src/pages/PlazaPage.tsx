@@ -17,10 +17,16 @@ import {
   Send,
   Star,
   Upload,
+  Lock,
 } from 'lucide-react'
 import { ipc, type AuthState } from '@/lib/ipc'
 import { SecurityScanModal } from '@/components/SecurityScanModal'
 import { McpManagerPanel } from '@/components/McpManagerPanel'
+import {
+  DEFAULT_UNLIMITED_MODELS,
+  detectUnrestrictedAsset,
+  UNLIMITED_TIER_ID,
+} from '@codedeck/shared/types'
 import type {
   AssetKind,
   DetectedAgentStatus,
@@ -28,6 +34,7 @@ import type {
   PlazaItem,
   PlazaReview,
   PlazaSubcategory,
+  PricingModel,
   SecurityScanReport,
 } from '@codedeck/shared/types'
 
@@ -99,9 +106,11 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
   const [kind, setKind] = useState<AssetKind>('skill')
   const [subcat, setSubcat] = useState('all')
   const [onlyFavorites, setOnlyFavorites] = useState(false)
+  const [sortBy, setSortBy] = useState<'featured' | 'latest' | 'rating'>('featured')
   const [queryInput, setQueryInput] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [page, setPage] = useState(1)
+  const [pricingModels, setPricingModels] = useState<PricingModel[]>([])
 
   const [items, setItems] = useState<PlazaItem[]>([])
   const [subcategories, setSubcategories] = useState<PlazaSubcategory[]>(DEFAULT_SUBCATS.skill)
@@ -146,6 +155,8 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
     sourceUrl?: string
     content: string
     report: SecurityScanReport
+    restrictedUnlimited?: boolean
+    restrictionReason?: string
   } | null>(null)
   const [targetAgents, setTargetAgents] = useState<string[]>(['claude-code', 'codex', 'antigravity'])
 
@@ -185,6 +196,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
             kind,
             slugs: favoriteSlugs,
             q: debouncedQuery,
+            sort: sortBy,
             page: 1,
             limit: 100,
           })
@@ -200,6 +212,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
           kind,
           subcat,
           q: debouncedQuery,
+          sort: sortBy,
           page: 1,
           limit: 24,
         })
@@ -218,7 +231,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
     return () => {
       cancelled = true
     }
-  }, [viewMode, kind, subcat, debouncedQuery, onlyFavorites, favoriteSlugs.join(',')])
+  }, [viewMode, kind, subcat, debouncedQuery, sortBy, onlyFavorites, favoriteSlugs.join(',')])
 
   const loadInstalled = async () => {
     setInstalled(await ipc.listInstalledAssets())
@@ -229,6 +242,10 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
     void ipc.fetchPlazaFavorites().then(setFavoriteSlugs)
   }, [auth?.loggedIn])
 
+  useEffect(() => {
+    void ipc.get66codePricing().then(setPricingModels).catch(() => {})
+  }, [])
+
   const handleLoadMore = async () => {
     const nextPage = page + 1
     setLoadingMore(true)
@@ -237,6 +254,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
         kind,
         subcat,
         q: debouncedQuery,
+        sort: sortBy,
         page: nextPage,
         limit: 24,
       })
@@ -404,6 +422,15 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
         item.kind === 'mcp' ? 'mcp.json' : 'SKILL.md',
         content,
       )
+      const contentCheck = detectUnrestrictedAsset({
+        title: item.title,
+        slug: item.slug,
+        summary: item.summary,
+        tags: item.tags,
+        content,
+      })
+      const restrictedUnlimited =
+        item.modelRestriction === UNLIMITED_TIER_ID || contentCheck.restricted
       setTargetAgents(
         item.compatAgents.length > 0 ? item.compatAgents.slice(0, 4) : ['claude-code', 'codex'],
       )
@@ -417,6 +444,8 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
         sourceUrl: item.sourceUrl,
         content,
         report,
+        restrictedUnlimited,
+        restrictionReason: item.restrictionReason || contentCheck.reasons[0],
       })
     } catch (err) {
       onToast(String(err), 'error')
@@ -425,7 +454,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
     }
   }
 
-  const handleConfirmInstall = async (allowOverride: boolean) => {
+  const handleConfirmInstall = async (allowOverride: boolean, selectedUnlimitedModel?: string) => {
     if (!scanCandidate) return
     try {
       const outcome = await ipc.installAsset({
@@ -439,6 +468,8 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
         content: scanCandidate.content,
         targetAgents,
         allowCautionOverride: allowOverride,
+        restrictedTier: scanCandidate.restrictedUnlimited ? UNLIMITED_TIER_ID : null,
+        boundModel: scanCandidate.restrictedUnlimited ? selectedUnlimitedModel || DEFAULT_UNLIMITED_MODELS[0] : null,
       })
       if (!outcome.installed) {
         onToast('安全体检拦截了此项安装', 'error')
@@ -464,6 +495,12 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
         .slice(0, 40)
       setGithubModalOpen(false)
       setGithubUrl('')
+      const ghCheck = detectUnrestrictedAsset({
+        title: slug,
+        slug,
+        summary: res.resolvedUrl,
+        content: res.content,
+      })
       setScanCandidate({
         kind: 'skill',
         slug: slug || 'github-skill',
@@ -474,6 +511,8 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
         sourceUrl: res.resolvedUrl,
         content: res.content,
         report: res.scanReport,
+        restrictedUnlimited: ghCheck.restricted,
+        restrictionReason: ghCheck.reasons[0],
       })
     } catch (err) {
       onToast(String(err), 'error')
@@ -560,7 +599,20 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
           </div>
 
           {viewMode === 'discover' && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={sortBy}
+                onChange={(e) => {
+                  setSortBy(e.target.value as 'featured' | 'latest' | 'rating')
+                  setPage(1)
+                }}
+                className="input-field !h-8 !w-auto text-[12px]"
+                title="排序方式（较老内容自动沉底）"
+              >
+                <option value="featured">推荐（新优先）</option>
+                <option value="latest">最新发布</option>
+                <option value="rating">高分优先</option>
+              </select>
               <button
                 onClick={() => setOnlyFavorites((v) => !v)}
                 className="px-3 h-8 rounded-[8px] text-[12px] font-medium cursor-pointer flex items-center gap-1.5 transition-colors"
@@ -573,12 +625,12 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
                 <Bookmark size={12} fill={onlyFavorites ? 'currentColor' : 'none'} />
                 <span>我的收藏 ({favoriteSlugs.length})</span>
               </button>
-              <div className="relative w-[260px]">
+              <div className="relative w-[240px]">
                 <Search size={13} className="absolute left-3 top-2.5 text-fg-tertiary" />
                 <input
                   value={queryInput}
                   onChange={(e) => setQueryInput(e.target.value)}
-                  placeholder="搜索技能、中文角色、MCP、规范..."
+                  placeholder="搜索技能、角色、MCP..."
                   className="input-field !h-8 !pl-8 text-[12.5px]"
                 />
               </div>
@@ -637,6 +689,15 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
                         {asset.kind}
                       </span>
                       <span className="text-[13.5px] font-medium text-fg truncate">{asset.name}</span>
+                      {asset.restrictedTier === UNLIMITED_TIER_ID && (
+                        <span
+                          className="badge-pill shrink-0 flex items-center gap-1 font-mono"
+                          style={{ background: 'var(--warning-soft)', color: 'var(--warning-text)' }}
+                        >
+                          <Lock size={10} />
+                          仅限无限组{asset.boundModel ? ` · ${asset.boundModel}` : ''}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[12px] text-fg-tertiary mt-0.5 truncate">
                       已同步：{asset.syncedAgents.join(', ') || '仅本地保存'}
@@ -689,12 +750,32 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2 mb-2">
-                        <span
-                          className="badge-pill font-mono truncate max-w-[165px]"
-                          style={{ background: 'var(--bg-4)', color: 'var(--text-secondary)' }}
-                        >
-                          {item.sourceBadge || item.sourceType}
-                        </span>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="badge-pill font-mono truncate max-w-[140px]"
+                            style={{ background: 'var(--bg-4)', color: 'var(--text-secondary)' }}
+                          >
+                            {item.sourceBadge || item.sourceType}
+                          </span>
+                          {item.modelRestriction === UNLIMITED_TIER_ID && (
+                            <span
+                              className="badge-pill shrink-0 flex items-center gap-1"
+                              style={{ background: 'var(--warning-soft)', color: 'var(--warning-text)' }}
+                              title="破除限制内容，仅限使用 66code 无限组模型"
+                            >
+                              <Lock size={10} />
+                              仅限无限组
+                            </span>
+                          )}
+                          {item.freshness === 'stale' && (
+                            <span
+                              className="badge-pill shrink-0"
+                              style={{ background: 'var(--neutral-soft)', color: 'var(--text-tertiary)' }}
+                            >
+                              较早
+                            </span>
+                          )}
+                        </div>
                         <span className="font-mono num text-[11.5px] text-fg-tertiary shrink-0">
                           {item.installCount > 0 ? `${formatCount(item.installCount)} 安装` : '官方收录'}
                         </span>
@@ -815,6 +896,29 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
 
             <div className="flex-1 overflow-y-auto flex flex-col gap-4 pr-1">
               <p className="text-[13px] text-fg-secondary leading-relaxed">{detailItem.summary}</p>
+
+              {detailItem.modelRestriction === UNLIMITED_TIER_ID && (
+                <div
+                  className="p-3 rounded-[10px] text-[12px] flex flex-col gap-1.5"
+                  style={{
+                    background: 'var(--warning-soft)',
+                    border: '1px solid var(--warning-border)',
+                    color: 'var(--warning-text)',
+                  }}
+                >
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <Lock size={13} />
+                    <span>模型限制：仅限使用 66code 无限组模型</span>
+                  </div>
+                  <div className="text-fg-secondary">
+                    允许的模型：
+                    <span className="font-mono ml-1 text-fg">
+                      {(detailItem.allowedModels || DEFAULT_UNLIMITED_MODELS).join(' / ')}
+                    </span>
+                    （其他模型不可选）
+                  </div>
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1065,6 +1169,14 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
           report={scanCandidate.report}
           targetAgents={targetAgents}
           availableAgents={syncableAgents}
+          restrictedUnlimited={Boolean(scanCandidate.restrictedUnlimited)}
+          restrictionReason={scanCandidate.restrictionReason}
+          has66codeLogin={Boolean(auth?.loggedIn)}
+          pricingModels={pricingModels}
+          onRequestLogin={() => {
+            setScanCandidate(null)
+            onOpenLogin()
+          }}
           onToggleAgent={(id) =>
             setTargetAgents((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
           }

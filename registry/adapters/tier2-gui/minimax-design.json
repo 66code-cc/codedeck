@@ -9,6 +9,8 @@
   "homepage": "https://element.minimax.io",
   "detectPaths": {
     "windows": [
+      "startapp:MiniMax",
+      "startapp:MiniMax Agent",
       "%LOCALAPPDATA%\\Programs\\MiniMax\\MiniMax.exe",
       "%LOCALAPPDATA%\\Programs\\MiniMax Agent\\MiniMax Agent.exe"
     ],

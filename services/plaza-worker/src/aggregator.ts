@@ -1,3 +1,10 @@
+import {
+  classifyAssetFreshness,
+  DEFAULT_UNLIMITED_MODELS,
+  detectUnrestrictedAsset,
+  UNLIMITED_TIER_ID,
+} from '@codedeck/shared/types'
+
 export interface AggregatedPlazaItem {
   id: string
   slug: string
@@ -22,6 +29,59 @@ export interface AggregatedPlazaItem {
   featured: boolean
   createdAt: string
   updatedAt: string
+  modelRestriction?: '66code-unlimited'
+  allowedModels?: string[]
+  restrictionReason?: string
+  freshness?: 'fresh' | 'aging' | 'stale'
+}
+
+export function enrichPlazaItemPolicy(item: AggregatedPlazaItem): AggregatedPlazaItem {
+  const unrestricted = detectUnrestrictedAsset({
+    title: item.title,
+    slug: item.slug,
+    summary: item.summary,
+    tags: item.tags,
+    content: typeof item.installSpec?.content === 'string' ? item.installSpec.content : '',
+  })
+  const freshness = classifyAssetFreshness({
+    updatedAt: item.updatedAt,
+    title: item.title,
+    summary: item.summary,
+    sourceBadge: item.sourceBadge,
+    sourceUrl: item.sourceUrl,
+    tags: item.tags,
+  })
+  return {
+    ...item,
+    freshness: freshness.freshness,
+    ...(unrestricted.restricted
+      ? {
+          modelRestriction: UNLIMITED_TIER_ID,
+          allowedModels: [...DEFAULT_UNLIMITED_MODELS],
+          restrictionReason: unrestricted.reasons[0] || '破除限制/无审查内容，仅限使用 66code 无限组模型调用',
+        }
+      : {}),
+  }
+}
+
+const KNOWN_REPO_BASELINE_DATES: Record<string, string> = {
+  'f/awesome-chatgpt-prompts': '2024-06-01T00:00:00Z',
+  'langgptai/wonderful-prompts': '2024-11-01T00:00:00Z',
+  'rockbenben/ChatGPT-Shortcut': '2026-08-01T00:00:00Z',
+  'PatrickJS/awesome-cursorrules': '2025-11-01T00:00:00Z',
+  'travisvn/awesome-claude-skills': '2026-07-01T00:00:00Z',
+}
+
+async function fetchRepoPushedAt(repo: string, fallbackIso: string): Promise<string> {
+  const cacheKey = `gh-pushed:${repo}`
+  const cached = getCached<string>(cacheKey)
+  if (cached) return cached
+  const info = await fetchJsonWithTimeout<{ pushed_at?: string }>(
+    `https://api.github.com/repos/${repo}`,
+    3500,
+  )
+  const resolved = info?.pushed_at || KNOWN_REPO_BASELINE_DATES[repo] || fallbackIso
+  return setCached(cacheKey, resolved, 12 * 60 * 60 * 1000)
 }
 
 export interface SubcategoryDef {
@@ -665,7 +725,7 @@ export async function fetchOnlineRoles(): Promise<{ items: AggregatedPlazaItem[]
     },
   ]
 
-  const [trees, zhShortcut, enPromptsCsv] = await Promise.all([
+  const [trees, zhShortcut, enPromptsCsv, enPromptsUpdated, langGptUpdated, zhShortcutUpdated] = await Promise.all([
     Promise.all(
       treeSources.map((src) =>
         fetchJsonWithTimeout<JsDelivrTree>(
@@ -682,6 +742,9 @@ export async function fetchOnlineRoles(): Promise<{ items: AggregatedPlazaItem[]
       'https://cdn.jsdelivr.net/gh/f/awesome-chatgpt-prompts@main/prompts.csv',
       9000,
     ),
+    fetchRepoPushedAt('f/awesome-chatgpt-prompts', '2024-06-01T00:00:00Z'),
+    fetchRepoPushedAt('langgptai/wonderful-prompts', '2024-11-01T00:00:00Z'),
+    fetchRepoPushedAt('rockbenben/ChatGPT-Shortcut', '2026-08-01T00:00:00Z'),
   ])
 
   const out: AggregatedPlazaItem[] = []
@@ -726,8 +789,8 @@ export async function fetchOnlineRoles(): Promise<{ items: AggregatedPlazaItem[]
         content: `# 角色：${title}\n\n${remark ? `> ${remark}\n\n` : ''}${prompt}\n`,
       },
       featured: weight >= 15000,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: zhShortcutUpdated,
+      updatedAt: zhShortcutUpdated,
     })
   }
 
@@ -772,8 +835,8 @@ export async function fetchOnlineRoles(): Promise<{ items: AggregatedPlazaItem[]
           rawUrl,
         },
         featured: false,
-        createdAt: now,
-        updatedAt: now,
+        createdAt: src.repo === 'langgptai/wonderful-prompts' ? langGptUpdated : now,
+        updatedAt: src.repo === 'langgptai/wonderful-prompts' ? langGptUpdated : now,
       })
     }
   })
@@ -809,8 +872,8 @@ export async function fetchOnlineRoles(): Promise<{ items: AggregatedPlazaItem[]
           content: `# Role: ${act}\n\n${prompt}\n`,
         },
         featured: false,
-        createdAt: now,
-        updatedAt: now,
+        createdAt: enPromptsUpdated,
+        updatedAt: enPromptsUpdated,
       })
     }
   }
@@ -820,6 +883,12 @@ export async function fetchOnlineRoles(): Promise<{ items: AggregatedPlazaItem[]
 }
 
 interface McpRegistryEntry {
+  _meta?: {
+    'io.modelcontextprotocol.registry/official'?: {
+      publishedAt?: string
+      updatedAt?: string
+    }
+  }
   server?: {
     name?: string
     title?: string
@@ -1035,6 +1104,10 @@ export async function fetchOnlineMcps(
     const inferredSub = classifyMcpSubcat(s.name, desc)
     const content = synthesizeMcpConfig(s)
 
+    const metaDates = entry._meta?.['io.modelcontextprotocol.registry/official']
+    const updatedAt = metaDates?.updatedAt || metaDates?.publishedAt || now
+    const createdAt = metaDates?.publishedAt || updatedAt
+
     out.push({
       id: slug,
       slug,
@@ -1057,8 +1130,8 @@ export async function fetchOnlineMcps(
       compatAgents: ['claude-code', 'claude-app', 'codex', 'antigravity', 'cursor-ide', 'opencode'],
       installSpec: { content },
       featured: false,
-      createdAt: now,
-      updatedAt: now,
+      createdAt,
+      updatedAt,
     })
   }
 

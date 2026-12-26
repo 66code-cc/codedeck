@@ -2,12 +2,13 @@ import React, { useEffect, useState } from 'react'
 import { KeyRound, ArrowRight, Sun, Moon, Github, Globe, ShieldCheck, ArrowLeft, Loader2, MessageSquareWarning } from 'lucide-react'
 import { BrandMark } from '@/components/BrandMark'
 import { ipc } from '@/lib/ipc'
+import type { SixSixCodeUser } from '@codedeck/shared/types'
 
 interface LoginScreenProps {
   theme: 'dark' | 'light'
   onToggleTheme: () => void
   onOpenFeedback: () => void
-  onComplete: () => Promise<void>
+  onComplete: (loginUser?: SixSixCodeUser) => Promise<void>
   onSkip: () => void
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
@@ -35,25 +36,31 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [customBaseUrl, setCustomBaseUrl] = useState('https://api.66code.cc/v1')
   const [customApiKey, setCustomApiKey] = useState('')
 
-  const finish66codeLogin = async () => {
-    let hasSelectedKey = false
-    try {
-      const keys = await ipc.list66codeKeys()
-      const active = keys.find((k) => k.status === 'active') || keys[0]
-      if (active?.key) {
-        await ipc.selectActive66codeKey(active.id, active.key)
-        hasSelectedKey = true
+  const finish66codeLogin = async (loginUser?: SixSixCodeUser) => {
+    // Transition immediately into the workspace while binding (or auto-creating) a usable 66code key!
+    void (async () => {
+      try {
+        const keys = await ipc.list66codeKeys()
+        let active = keys.find((k) => k.status === 'active' && k.key) || keys.find((k) => k.key)
+        if (!active) {
+          // Auto-provision a default key so 1-click tool launch works out of the box!
+          const created = await ipc.create66codeKey({ name: 'CodeDeck 自动生成' })
+          if (created?.id && created?.key) {
+            active = created
+          }
+        }
+        if (active?.key) {
+          await ipc.selectActive66codeKey(active.id, active.key)
+          window.dispatchEvent(new CustomEvent('codedeck:auth-updated'))
+          onToast('已登录 66code 并自动绑定可用 Key，点击工具即可配好直用', 'success')
+        } else {
+          onToast('登录成功！请前往「账号与充值」选择一个可用 API Key', 'info')
+        }
+      } catch {
+        onToast('欢迎回来，已连接 66code', 'success')
       }
-    } catch {
-      // non-blocking
-    }
-    onToast(
-      hasSelectedKey
-        ? '欢迎回来，已连接 66code 并绑定可用 Key'
-        : '登录成功！当前账号尚未创建 API Key，稍后可在「账号与充值」中新建',
-      hasSelectedKey ? 'success' : 'info',
-    )
-    await onComplete()
+    })()
+    await onComplete(loginUser)
   }
 
   // P1-3: Listen for Rust loopback OAuth callback event AND re-check on window focus
@@ -112,7 +119,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         onToast('账号已开启两步验证，请输入 6 位动态验证码', 'info')
         return
       }
-      await finish66codeLogin()
+      await finish66codeLogin((res?.user as SixSixCodeUser | undefined) || undefined)
     } catch (err) {
       onToast(String(err), 'error')
     } finally {
@@ -128,10 +135,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
     setSubmitting(true)
     try {
-      await ipc.login66code2fa(twoFaTempToken, totpCode.trim())
+      const res = await ipc.login66code2fa(twoFaTempToken, totpCode.trim())
       setTwoFaTempToken(null)
       setTotpCode('')
-      await finish66codeLogin()
+      await finish66codeLogin((res?.user as SixSixCodeUser | undefined) || undefined)
     } catch (err) {
       onToast(String(err), 'error')
     } finally {

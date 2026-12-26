@@ -1,6 +1,7 @@
-import React from 'react'
-import { ShieldAlert, ShieldCheck, AlertTriangle, X } from 'lucide-react'
-import type { SecurityScanReport } from '@codedeck/shared/types'
+import React, { useState } from 'react'
+import { ShieldAlert, ShieldCheck, AlertTriangle, Lock, X } from 'lucide-react'
+import type { PricingModel, SecurityScanReport } from '@codedeck/shared/types'
+import { DEFAULT_UNLIMITED_MODELS, isUnlimitedTierModel } from '@codedeck/shared/types'
 
 interface SecurityScanModalProps {
   open: boolean
@@ -8,9 +9,14 @@ interface SecurityScanModalProps {
   report: SecurityScanReport | null
   targetAgents: string[]
   availableAgents: Array<{ id: string; name: string }>
+  restrictedUnlimited?: boolean
+  restrictionReason?: string
+  has66codeLogin?: boolean
+  pricingModels?: PricingModel[]
+  onRequestLogin?: () => void
   onToggleAgent: (id: string) => void
   onCancel: () => void
-  onConfirm: (allowOverride: boolean) => void
+  onConfirm: (allowOverride: boolean, selectedUnlimitedModel?: string) => void
 }
 
 export const SecurityScanModal: React.FC<SecurityScanModalProps> = ({
@@ -19,14 +25,31 @@ export const SecurityScanModal: React.FC<SecurityScanModalProps> = ({
   report,
   targetAgents,
   availableAgents,
+  restrictedUnlimited = false,
+  restrictionReason,
+  has66codeLogin = false,
+  pricingModels = [],
+  onRequestLogin,
   onToggleAgent,
   onCancel,
   onConfirm,
 }) => {
+  const unlimitedModelOptions = (() => {
+    const live = pricingModels.filter((m) => isUnlimitedTierModel(m.model, m.tier)).map((m) => m.model)
+    return Array.from(new Set([...live, ...DEFAULT_UNLIMITED_MODELS]))
+  })()
+  const blockedOtherModels = pricingModels
+    .filter((m) => !isUnlimitedTierModel(m.model, m.tier))
+    .map((m) => m.model)
+    .slice(0, 12)
+
+  const [selectedModel, setSelectedModel] = useState<string>(unlimitedModelOptions[0] || DEFAULT_UNLIMITED_MODELS[0])
+
   if (!open || !report) return null
 
   const isBlocked = report.verdict === 'blocked'
   const isCaution = report.verdict === 'caution'
+  const lockBlocksInstall = restrictedUnlimited && !has66codeLogin
 
   return (
     <div className="modal-backdrop" onClick={onCancel}>
@@ -104,6 +127,65 @@ export const SecurityScanModal: React.FC<SecurityScanModalProps> = ({
           </div>
         )}
 
+        {restrictedUnlimited && (
+          <div
+            className="p-3.5 rounded-[10px] mb-4 flex flex-col gap-2.5"
+            style={{
+              background: 'var(--warning-soft)',
+              border: '1px solid var(--warning-border)',
+            }}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: 'var(--warning-text)' }}>
+                <Lock size={14} />
+                <span>仅限 66code 无限组模型调用</span>
+              </div>
+              <span className="badge-pill font-mono" style={{ background: 'var(--bg-2)', color: 'var(--warning-text)' }}>
+                模型已锁定
+              </span>
+            </div>
+            <p className="text-[12px] text-fg-secondary">
+              {restrictionReason || '检测到该技能/角色卡包含破除限制或无审查指令'}。为保障合规与稳定，仅允许选择 66code 无限组模型，其他模型已禁用无法选择。
+            </p>
+            <div>
+              <label className="text-[11.5px] font-medium text-fg-secondary block mb-1">绑定调用模型（其他模型不可选）</label>
+              <select
+                data-testid="unlimited-model-select"
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+                className="input-field !h-9 font-mono text-[12px]"
+              >
+                <optgroup label="66code 无限组（可选）">
+                  {unlimitedModelOptions.map((m) => (
+                    <option key={m} value={m}>
+                      {m} · 无限组
+                    </option>
+                  ))}
+                </optgroup>
+                {blockedOtherModels.length > 0 && (
+                  <optgroup label="其他模型（不可选 · 仅限无限组）">
+                    {blockedOtherModels.map((m) => (
+                      <option key={m} value={m} disabled>
+                        {m}（不可选）
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </div>
+            {!has66codeLogin && (
+              <div className="flex items-center justify-between gap-2 pt-1 text-[12px]" style={{ color: 'var(--danger-text)' }}>
+                <span>当前尚未登录 66code 账号，无法启用无限组调用。</span>
+                {onRequestLogin && (
+                  <button type="button" onClick={onRequestLogin} className="btn-primary !h-7 !px-2.5 text-[11.5px] shrink-0">
+                    登录 66code
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="mb-5">
           <div className="text-[12px] font-medium text-fg-secondary mb-2">同步分发到本机 Agent</div>
           <div className="flex flex-wrap gap-1.5">
@@ -134,15 +216,20 @@ export const SecurityScanModal: React.FC<SecurityScanModalProps> = ({
           </button>
           {isBlocked ? (
             <button
-              onClick={() => onConfirm(true)}
+              onClick={() => onConfirm(true, restrictedUnlimited ? selectedModel : undefined)}
+              disabled={lockBlocksInstall}
               className="btn-secondary"
               style={{ color: 'var(--danger-text)', borderColor: 'var(--danger-border)' }}
             >
               我已核对源码，强行安装
             </button>
           ) : (
-            <button onClick={() => onConfirm(false)} className="btn-primary">
-              确认安装并同步
+            <button
+              onClick={() => onConfirm(false, restrictedUnlimited ? selectedModel : undefined)}
+              disabled={lockBlocksInstall}
+              className="btn-primary"
+            >
+              {lockBlocksInstall ? '请先登录 66code' : '确认安装并同步'}
             </button>
           )}
         </div>

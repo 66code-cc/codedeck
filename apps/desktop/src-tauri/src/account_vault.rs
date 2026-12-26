@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-pub const CODEDECK_UA: &str = "CodeDeck/0.1.6 (Desktop; MIT; +https://github.com/66code-cc/codedeck)";
+pub const CODEDECK_UA: &str = "CodeDeck/0.1.7 (Desktop; MIT; +https://github.com/66code-cc/codedeck)";
 pub const DEFAULT_66CODE_API: &str = "https://api.66code.cc";
 pub const DEFAULT_66CODE_WEB: &str = "https://www.66code.cc";
 const KEYRING_SERVICE: &str = "cc.66code.codedeck";
@@ -29,6 +29,8 @@ pub struct AuthStateView {
 
 pub struct AccountVault {
     pub http: Client,
+    /// Write-through memory cache (including negative misses) so OS Keychain IPC never stalls UI/login flows.
+    secret_cache: Mutex<HashMap<String, Option<String>>>,
     fallback_secrets: Mutex<HashMap<String, String>>,
     fallback_path: PathBuf,
     used_fallback_storage: AtomicBool,
@@ -55,6 +57,7 @@ impl AccountVault {
 
         Ok(Self {
             http,
+            secret_cache: Mutex::new(HashMap::new()),
             fallback_secrets: Mutex::new(loaded),
             fallback_path,
             used_fallback_storage: AtomicBool::new(false),
@@ -73,6 +76,7 @@ impl AccountVault {
         let fallback_path = dir.join(".isolated-secrets.json");
         Ok(Self {
             http,
+            secret_cache: Mutex::new(HashMap::new()),
             fallback_secrets: Mutex::new(HashMap::new()),
             fallback_path,
             used_fallback_storage: AtomicBool::new(false),
@@ -85,6 +89,9 @@ impl AccountVault {
     }
 
     pub fn store_secret(&self, key: &str, value: &str) -> Result<(), String> {
+        if let Ok(mut cache) = self.secret_cache.lock() {
+            cache.insert(key.to_string(), Some(value.to_string()));
+        }
         if self.use_keyring {
             if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
                 if entry.set_password(value).is_ok() {
@@ -112,23 +119,39 @@ impl AccountVault {
     }
 
     pub fn read_secret(&self, key: &str) -> Option<String> {
+        if let Ok(cache) = self.secret_cache.lock() {
+            if let Some(hit) = cache.get(key) {
+                return hit.clone();
+            }
+        }
+        let mut resolved: Option<String> = None;
         if self.use_keyring {
             if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
                 if let Ok(pw) = entry.get_password() {
                     if !pw.is_empty() {
-                        return Some(pw);
+                        resolved = Some(pw);
                     }
                 }
             }
         }
-        self.fallback_secrets
-            .lock()
-            .ok()
-            .and_then(|m| m.get(key).cloned())
-            .filter(|s| !s.is_empty())
+        if resolved.is_none() {
+            resolved = self
+                .fallback_secrets
+                .lock()
+                .ok()
+                .and_then(|m| m.get(key).cloned())
+                .filter(|s| !s.is_empty());
+        }
+        if let Ok(mut cache) = self.secret_cache.lock() {
+            cache.insert(key.to_string(), resolved.clone());
+        }
+        resolved
     }
 
     pub fn delete_secret(&self, key: &str) {
+        if let Ok(mut cache) = self.secret_cache.lock() {
+            cache.insert(key.to_string(), None);
+        }
         if self.use_keyring {
             if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
                 let _ = entry.delete_credential();

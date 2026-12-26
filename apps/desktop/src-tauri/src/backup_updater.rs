@@ -20,8 +20,16 @@ use tauri::Emitter;
 
 const BUNDLE_FORMAT: &str = "codedeck-bundle-v1";
 const PBKDF2_ITERS: u32 = 100_000;
+const OFFICIAL_UPDATE_MANIFEST_URL: &str =
+    "https://www.66code.cc/downloads/codedeck/latest.json";
 const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/66code-cc/codedeck/releases?per_page=10";
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -380,6 +388,8 @@ pub fn import_config_bundle(
                         target_agents: a.synced_agents,
                         project_path: None,
                         allow_caution_override: false,
+                        restricted_tier: None,
+                        bound_model: None,
                     };
                     if let Ok(res) = install_and_sync_asset(db, req) {
                         if res.installed {
@@ -485,18 +495,99 @@ fn pick_os_release_asset(assets: &[Value]) -> Option<(String, String, u64)> {
     None
 }
 
+pub(crate) fn parse_official_manifest(current_version: &str, body: &Value) -> Option<AppUpdateInfo> {
+    let raw_ver = body
+        .get("version")
+        .and_then(|v| v.as_str())?
+        .trim()
+        .trim_start_matches('v')
+        .to_string();
+    if raw_ver.is_empty() {
+        return None;
+    }
+    let os_key = match std::env::consts::OS {
+        "windows" => "windows",
+        "macos" => "macos",
+        _ => "linux",
+    };
+    let os_node = body.get(os_key);
+    let asset_name = os_node
+        .and_then(|o| o.get("name"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let asset_url = os_node
+        .and_then(|o| o.get("url"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let asset_size_bytes = os_node
+        .and_then(|o| o.get("size"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let release_url = body
+        .get("releaseUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://www.66code.cc/codedeck")
+        .to_string();
+    let notes = body
+        .get("notes")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let published_at = body
+        .get("publishedAt")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let is_prerelease = body
+        .get("prerelease")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    Some(AppUpdateInfo {
+        has_update: is_newer_version(current_version, &raw_ver),
+        current_version: current_version.to_string(),
+        latest_version: raw_ver,
+        is_prerelease,
+        release_url,
+        notes,
+        asset_name,
+        asset_url,
+        asset_size_bytes,
+        published_at,
+    })
+}
+
 pub async fn check_app_update(http: &reqwest::Client) -> Result<AppUpdateInfo, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
+
+    // 1. Primary: fast 66code official CDN manifest (mainland-accessible, zero GitHub rate-limits!)
+    if let Ok(resp) = http
+        .get(OFFICIAL_UPDATE_MANIFEST_URL)
+        .header("User-Agent", CODEDECK_UA)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(body) = resp.json::<Value>().await {
+                if let Some(info) = parse_official_manifest(&current_version, &body) {
+                    return Ok(info);
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: GitHub Releases API
     let resp = http
         .get(GITHUB_RELEASES_URL)
         .header("User-Agent", CODEDECK_UA)
         .header("Accept", "application/vnd.github+json")
+        .timeout(std::time::Duration::from_secs(8))
         .send()
         .await
         .map_err(|e| format!("检查更新失败: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("GitHub Releases 返回 HTTP {}", resp.status().as_u16()));
+        return Err(format!("更新服务返回 HTTP {}", resp.status().as_u16()));
     }
 
     let list: Vec<Value> = resp
@@ -507,7 +598,7 @@ pub async fn check_app_update(http: &reqwest::Client) -> Result<AppUpdateInfo, S
     let latest = list
         .into_iter()
         .find(|r| !r.get("draft").and_then(|v| v.as_bool()).unwrap_or(false))
-        .ok_or_else(|| "暂无已发布的版本".to_string())?;
+        .ok_or_else(|| "当前已是最新版本".to_string())?;
 
     let tag = latest
         .get("tag_name")
@@ -518,7 +609,7 @@ pub async fn check_app_update(http: &reqwest::Client) -> Result<AppUpdateInfo, S
     let release_url = latest
         .get("html_url")
         .and_then(|v| v.as_str())
-        .unwrap_or("https://github.com/66code-cc/codedeck/releases")
+        .unwrap_or("https://www.66code.cc/codedeck")
         .to_string();
     let notes = latest
         .get("body")
@@ -565,10 +656,8 @@ pub async fn download_and_install_update(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
         .collect();
-    let dl_dir = dirs::download_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("CodeDeck-Updates");
+    // Use temp directory so lightweight in-app updates never clutter the user's Downloads folder
+    let dl_dir = std::env::temp_dir().join("CodeDeck-Updates");
     std::fs::create_dir_all(&dl_dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
     let dest = dl_dir.join(&safe_name);
 
@@ -622,7 +711,51 @@ pub async fn download_and_install_update(
         }),
     );
 
-    // Launch downloaded official installer cleanly using OS default handler
+    // Lightweight silent self-upgrade on Windows NSIS (`installMode: currentUser`, zero UAC/wizard!)
+    #[cfg(target_os = "windows")]
+    {
+        let lower_name = safe_name.to_ascii_lowercase();
+        if lower_name.ends_with("-setup.exe") || lower_name.ends_with(".exe") {
+            let current_exe = std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let installer_str = dest.to_string_lossy().to_string();
+            let relaunch_cmd = if !current_exe.is_empty() && !current_exe.to_ascii_lowercase().contains("\\target\\") {
+                format!("start \"\" \"{current_exe}\"")
+            } else {
+                "start \"\" \"%LOCALAPPDATA%\\CodeDeck\\CodeDeck.exe\"".to_string()
+            };
+            let script = format!(
+                "timeout /t 1 /nobreak >nul & \"{installer_str}\" /S & {relaunch_cmd}"
+            );
+            let mut c = std::process::Command::new("cmd.exe");
+            c.args(["/C", &script]);
+            c.creation_flags(CREATE_NO_WINDOW);
+            c.spawn()
+                .map_err(|e| format!("启动静默更新失败: {e}"))?;
+
+            let app_handle = app.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                app_handle.exit(0);
+            });
+            return Ok(format!("SILENT_UPGRADE:{}", dest.display()));
+        }
+        if lower_name.ends_with(".msi") {
+            std::process::Command::new("msiexec.exe")
+                .args(["/i", &dest.to_string_lossy(), "/passive"])
+                .spawn()
+                .map_err(|e| format!("启动 MSI 更新失败: {e}"))?;
+            let app_handle = app.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                app_handle.exit(0);
+            });
+            return Ok(format!("SILENT_UPGRADE:{}", dest.display()));
+        }
+    }
+
     launch_downloaded_file(&dest)?;
     Ok(dest.to_string_lossy().to_string())
 }
@@ -674,5 +807,27 @@ mod tests {
         assert!(is_newer_version("0.1.0", "0.1.1"));
         assert!(!is_newer_version("0.1.0", "v0.1.0"));
         assert!(!is_newer_version("0.2.0", "0.1.9"));
+    }
+
+    #[test]
+    fn official_cdn_manifest_parses_cleanly() {
+        let manifest = json!({
+            "version": "0.1.8",
+            "publishedAt": "2026-12-26T08:30:00Z",
+            "notes": "轻量静默更新与自动配 Key",
+            "releaseUrl": "https://www.66code.cc/codedeck",
+            "windows": {
+                "name": "CodeDeck_0.1.8_x64-setup.exe",
+                "url": "https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.8_x64-setup.exe",
+                "size": 8462933
+            }
+        });
+        let info = parse_official_manifest("0.1.7", &manifest).unwrap();
+        assert!(info.has_update);
+        assert_eq!(info.latest_version, "0.1.8");
+        if cfg!(target_os = "windows") {
+            assert_eq!(info.asset_name.as_deref(), Some("CodeDeck_0.1.8_x64-setup.exe"));
+            assert_eq!(info.asset_size_bytes, 8462933);
+        }
     }
 }

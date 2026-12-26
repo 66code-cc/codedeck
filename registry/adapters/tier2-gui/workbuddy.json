@@ -9,6 +9,8 @@
   "homepage": "https://www.workbuddy.ai/",
   "detectPaths": {
     "windows": [
+      "startapp:WorkBuddy",
+      "startapp:WorkBuddy AI",
       "%LOCALAPPDATA%\\Programs\\WorkBuddy\\WorkBuddy.exe",
       "%PROGRAMFILES%\\WorkBuddy\\WorkBuddy.exe"
     ],

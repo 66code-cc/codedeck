@@ -237,6 +237,10 @@ pub struct InstalledAssetRow {
     pub enabled: bool,
     pub updated_at: i64,
     pub sync_state: String,
+    #[serde(default)]
+    pub restricted_tier: Option<String>,
+    #[serde(default)]
+    pub bound_model: Option<String>,
 }
 
 pub struct Database {
@@ -432,6 +436,8 @@ impl Database {
         let _ = conn.execute("ALTER TABLE proxy_usage_logs ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE proxy_usage_logs ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE proxy_usage_logs ADD COLUMN translated_protocol TEXT", []);
+        let _ = conn.execute("ALTER TABLE installed_assets ADD COLUMN restricted_tier TEXT", []);
+        let _ = conn.execute("ALTER TABLE installed_assets ADD COLUMN bound_model TEXT", []);
 
         let now = Utc::now().timestamp();
         let existing_device: Option<String> = conn
@@ -1393,7 +1399,7 @@ impl Database {
     pub fn list_installed_assets(&self) -> Result<Vec<InstalledAssetRow>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let mut stmt = conn
-            .prepare("SELECT uuid, kind, slug, name, description, version, source_type, source_url, local_path, content_hash, synced_agents_json, security_verdict, enabled, updated_at, sync_state FROM installed_assets WHERE deleted_at IS NULL ORDER BY updated_at DESC")
+            .prepare("SELECT uuid, kind, slug, name, description, version, source_type, source_url, local_path, content_hash, synced_agents_json, security_verdict, enabled, updated_at, sync_state, restricted_tier, bound_model FROM installed_assets WHERE deleted_at IS NULL ORDER BY updated_at DESC")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
@@ -1416,6 +1422,8 @@ impl Database {
                     enabled: r.get::<_, i32>(12)? != 0,
                     updated_at: r.get(13)?,
                     sync_state: r.get(14)?,
+                    restricted_tier: r.get(15)?,
+                    bound_model: r.get(16)?,
                 })
             })
             .map_err(|e| e.to_string())?
@@ -1424,12 +1432,23 @@ impl Database {
         Ok(rows)
     }
 
+    pub fn has_restricted_asset_for_agent(&self, agent_id: &str) -> bool {
+        let Ok(list) = self.list_installed_assets() else {
+            return false;
+        };
+        list.iter().any(|a| {
+            a.enabled
+                && a.restricted_tier.as_deref() == Some("66code-unlimited")
+                && a.synced_agents.iter().any(|id| id == agent_id)
+        })
+    }
+
     pub fn upsert_installed_asset(&self, asset: &InstalledAssetRow) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let synced_json = serde_json::to_string(&asset.synced_agents).unwrap_or_else(|_| "[]".into());
         conn.execute(
-            "INSERT INTO installed_assets(uuid, device_id, kind, slug, name, description, version, source_type, source_url, local_path, content_hash, synced_agents_json, security_verdict, enabled, updated_at, sync_state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            "INSERT INTO installed_assets(uuid, device_id, kind, slug, name, description, version, source_type, source_url, local_path, content_hash, synced_agents_json, security_verdict, enabled, updated_at, sync_state, restricted_tier, bound_model)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
              ON CONFLICT(slug) DO UPDATE SET
                 name = excluded.name,
                 description = excluded.description,
@@ -1441,7 +1460,9 @@ impl Database {
                 enabled = excluded.enabled,
                 updated_at = excluded.updated_at,
                 deleted_at = NULL,
-                sync_state = 'pending'",
+                sync_state = 'pending',
+                restricted_tier = excluded.restricted_tier,
+                bound_model = excluded.bound_model",
             params![
                 asset.uuid,
                 self.device_id,
@@ -1458,7 +1479,9 @@ impl Database {
                 asset.security_verdict,
                 if asset.enabled { 1 } else { 0 },
                 asset.updated_at,
-                asset.sync_state
+                asset.sync_state,
+                asset.restricted_tier,
+                asset.bound_model
             ],
         )
         .map_err(|e| e.to_string())?;

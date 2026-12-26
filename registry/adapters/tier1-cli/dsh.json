@@ -9,6 +9,14 @@
   "homepage": "https://github.com/deepseek-ai/deepseek-harness",
   "binary": "dsh",
   "versionArgs": ["--version"],
+  "detectPaths": {
+    "windows": [
+      "startapp:DeepSeek Harness",
+      "%LOCALAPPDATA%\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe"
+    ],
+    "macos": ["/Applications/DeepSeek Harness.app"],
+    "linux": []
+  },
   "install": {
     "kind": "npm",
     "packageName": "@deepseek-ai/dsh",

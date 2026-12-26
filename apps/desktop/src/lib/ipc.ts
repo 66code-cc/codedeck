@@ -34,6 +34,12 @@ import type {
   WorktreeInfo,
 } from '@codedeck/shared/types'
 import { scanAssetFiles } from '@codedeck/shared/security-scanner'
+import {
+  classifyAssetFreshness,
+  DEFAULT_UNLIMITED_MODELS,
+  detectUnrestrictedAsset,
+  UNLIMITED_TIER_ID,
+} from '@codedeck/shared/types'
 import builtinAdaptersJson from '../../../../registry/adapters/index.json'
 
 export const isTauriRuntime = (): boolean =>
@@ -809,8 +815,12 @@ export const ipc = {
       { model: 'gpt-6.2-astra', platform: 'openai', billing_mode: 'token', official_input_price: 8, official_output_price: 40, official_currency: 'USD', multiplier: 0.3, input_price: 2.4, output_price: 12 },
       { model: 'gemini-4-neon', platform: 'google', billing_mode: 'token', official_input_price: 1.25, official_output_price: 10, official_currency: 'USD', multiplier: 0.35, input_price: 0.44, output_price: 3.5 },
       { model: 'DeepSeek-V4.1-Flash', platform: 'deepseek', billing_mode: 'token', official_input_price: 1, official_output_price: 4, official_currency: 'CNY', multiplier: 0.3, input_price: 0.3, output_price: 1.2 },
-      { model: 'glm-5.3', platform: 'zhipu', billing_mode: 'token', official_input_price: 9.5, official_output_price: 29.9, official_currency: 'CNY', multiplier: 0.5, input_price: 4.75, output_price: 14.95 },
-      { model: 'gpt-image-2.5-轻享', platform: 'openai', billing_mode: 'image', official_input_price: null, official_output_price: null, per_request_price: 0.008, input_price: null, output_price: null },
+      { model: 'glm-5.3', platform: 'zhipu', tier: '默认', billing_mode: 'token', official_input_price: 9.5, official_output_price: 29.9, official_currency: 'CNY', multiplier: 0.5, input_price: 4.75, output_price: 14.95 },
+      { model: 'deepseek-v4.1-flash-unlimited', platform: 'deepseek', tier: '无限', billing_mode: 'token', official_input_price: 1.02, official_output_price: 4.07, official_currency: 'CNY', multiplier: 1.2, input_price: 1.22, output_price: 4.89 },
+      { model: 'glm-5.3-unlimited', platform: 'zhipu', tier: '无限', billing_mode: 'token', official_input_price: 9.5, official_output_price: 29.85, official_currency: 'CNY', multiplier: 1.2, input_price: 11.4, output_price: 35.82 },
+      { model: 'kimi-k3.1-pro-unlimited', platform: 'kimi', tier: '无限', billing_mode: 'token', official_input_price: 13, official_output_price: 68, official_currency: 'CNY', multiplier: 1.2, input_price: 15.6, output_price: 81.6 },
+      { model: 'seedream-5-pro-nsfw', platform: 'openai', tier: '无限', billing_mode: 'image', official_input_price: null, official_output_price: null, per_request_price: 0.8, input_price: null, output_price: null },
+      { model: 'gpt-image-2.5-轻享', platform: 'openai', tier: '轻享', billing_mode: 'image', official_input_price: null, official_output_price: null, per_request_price: 0.008, input_price: null, output_price: null },
     ]
   },
 
@@ -909,8 +919,8 @@ export const ipc = {
   },
 
   // ---- Agent Registry ----
-  async detectAgents(): Promise<DetectedAgentStatus[]> {
-    if (isTauriRuntime()) return invoke('detect_agents')
+  async detectAgents(forceRefresh = false): Promise<DetectedAgentStatus[]> {
+    if (isTauriRuntime()) return invoke('detect_agents', { forceRefresh })
     const adapters = builtinAdaptersJson as unknown as AgentAdapterManifest[]
     const installedIds = new Set(['antigravity', 'claude-app', 'claude-code', 'codex', 'cursor-ide'])
     return adapters.map((adapter) => ({
@@ -1294,6 +1304,8 @@ export const ipc = {
     targetAgents: string[]
     projectPath?: string
     allowCautionOverride: boolean
+    restrictedTier?: string | null
+    boundModel?: string | null
   }): Promise<InstallAssetOutcome> {
     if (isTauriRuntime()) return invoke('install_asset_cmd', { req })
     const scanReport = scanAssetFiles([{ path: 'SKILL.md', content: req.content }])
@@ -1316,6 +1328,8 @@ export const ipc = {
       enabled: true,
       updatedAt: Math.floor(Date.now() / 1000),
       syncState: 'pending',
+      restrictedTier: req.restrictedTier || null,
+      boundModel: req.boundModel || null,
     }
     previewState.installedAssets = [asset, ...previewState.installedAssets.filter((a) => a.slug !== asset.slug)]
     return { installed: true, scanReport, asset, syncedPaths: req.targetAgents.map((a) => `~/.${a}/synced`) }
@@ -1346,15 +1360,66 @@ export const ipc = {
     subcat?: string
     q?: string
     slugs?: string[]
+    sort?: 'featured' | 'latest' | 'rating'
     page?: number
     limit?: number
   }): Promise<PlazaCatalogResponse> {
     const base = await this.getPlazaBase()
     const kind = params?.kind && params.kind !== 'all' ? params.kind : 'skill'
     const slugList = (params?.slugs || []).map((s) => s.trim()).filter(Boolean)
+    const sort = params?.sort || 'featured'
+
+    const decorateItem = (it: PlazaItem): PlazaItem => {
+      const unrestricted = detectUnrestrictedAsset({
+        title: it.title,
+        slug: it.slug,
+        summary: it.summary,
+        tags: it.tags,
+        content: typeof it.installSpec?.content === 'string' ? it.installSpec.content : '',
+      })
+      const f = classifyAssetFreshness({
+        updatedAt: it.updatedAt,
+        title: it.title,
+        summary: it.summary,
+        sourceBadge: it.sourceBadge,
+        sourceUrl: it.sourceUrl,
+        tags: it.tags,
+      })
+      return {
+        ...it,
+        freshness: it.freshness || f.freshness,
+        ...(unrestricted.restricted && !it.modelRestriction
+          ? {
+              modelRestriction: UNLIMITED_TIER_ID,
+              allowedModels: [...DEFAULT_UNLIMITED_MODELS],
+              restrictionReason: unrestricted.reasons[0],
+            }
+          : {}),
+      }
+    }
+
+    const sortByFreshness = (list: PlazaItem[]): PlazaItem[] => {
+      const rank = (it: PlazaItem) => (it.freshness === 'stale' ? 2 : it.freshness === 'aging' ? 1 : 0)
+      return [...list].sort((a, b) => {
+        const aPin = a.slug === 'mcp-openai-image' ? 1 : 0
+        const bPin = b.slug === 'mcp-openai-image' ? 1 : 0
+        if (aPin !== bPin) return bPin - aPin
+        const fDiff = rank(a) - rank(b)
+        if (fDiff !== 0) return fDiff
+        if (sort === 'latest') {
+          return (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0)
+        }
+        if (sort === 'rating') {
+          return (b.avgRating || 0) - (a.avgRating || 0)
+        }
+        return (b.installCount || 0) - (a.installCount || 0)
+      })
+    }
+
     try {
       const qs = new URLSearchParams()
       qs.set('kind', kind)
+      qs.set('sort', sort)
       if (slugList.length > 0) {
         qs.set('slugs', slugList.join(','))
       } else if (params?.subcat && params.subcat !== 'all') {
@@ -1377,7 +1442,7 @@ export const ipc = {
         }
         if (Array.isArray(json.items)) {
           return {
-            items: json.items,
+            items: sortByFreshness(json.items.map(decorateItem)),
             live: true,
             totalCount: Number(json.totalCount ?? json.items.length),
             ecosystemTotal: Number(json.ecosystemTotal ?? json.items.length),
@@ -1403,7 +1468,7 @@ export const ipc = {
       return true
     })
     return {
-      items: filtered,
+      items: sortByFreshness(filtered.map(decorateItem)),
       live: false,
       totalCount: filtered.length,
       ecosystemTotal: filtered.length,
@@ -1838,16 +1903,21 @@ export const ipc = {
   // ---- Auto-Updater ----
   async checkAppUpdate(): Promise<AppUpdateInfo> {
     if (isTauriRuntime()) return invoke('check_app_update_cmd')
+    const mockUpgrade =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.6',
-      latestVersion: '0.1.6',
-      hasUpdate: false,
+      currentVersion: '0.1.7',
+      latestVersion: mockUpgrade ? '0.1.8' : '0.1.7',
+      hasUpdate: mockUpgrade,
       isPrerelease: true,
-      releaseUrl: 'https://github.com/66code-cc/codedeck/releases/tag/v0.1.6',
-      notes: 'CodeDeck v0.1.6 Preview',
-      assetName: 'CodeDeck_0.1.6_x64-setup.exe',
-      assetUrl: null,
-      assetSizeBytes: 0,
+      releaseUrl: 'https://www.66code.cc/codedeck',
+      notes: 'CodeDeck v0.1.8',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.8_x64-setup.exe' : 'CodeDeck_0.1.7_x64-setup.exe',
+      assetUrl: mockUpgrade
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.8_x64-setup.exe'
+        : null,
+      assetSizeBytes: mockUpgrade ? 8_500_000 : 0,
       publishedAt: new Date().toISOString(),
     }
   },

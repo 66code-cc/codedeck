@@ -23,7 +23,7 @@ export interface AgentInstallMethod {
 }
 
 export interface AgentConfigRule {
-  format: 'json' | 'toml' | 'yaml' | 'env-only' | 'none'
+  format: 'json' | 'toml' | 'yaml' | 'env-only' | 'cursor-vscdb' | 'none'
   pathTemplate: string
   protocol: ProtocolKind
   stripV1?: boolean
@@ -152,6 +152,7 @@ export interface PricingInterval {
 export interface PricingModel {
   model: string
   platform: string
+  tier?: string
   billing_mode: 'token' | 'image' | 'video' | 'per_request'
   official_input_price: number | null
   official_output_price: number | null
@@ -417,6 +418,8 @@ export interface InstalledAsset {
   enabled: boolean
   updatedAt: number
   syncState: 'local_only' | 'pending' | 'synced' | 'conflict'
+  restrictedTier?: string | null
+  boundModel?: string | null
 }
 
 export interface SecurityFinding {
@@ -462,6 +465,10 @@ export interface PlazaItem {
   installSpec: Record<string, unknown>
   createdAt: string
   updatedAt: string
+  modelRestriction?: '66code-unlimited'
+  allowedModels?: string[]
+  restrictionReason?: string
+  freshness?: 'fresh' | 'aging' | 'stale'
 }
 
 export interface PlazaSubcategory {
@@ -487,3 +494,5 @@ export interface PlazaReview {
   comment: string
   createdAt: string
 }
+
+export * from './unrestricted.js'

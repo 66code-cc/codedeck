@@ -9,6 +9,7 @@
     "./types": "./src/types.ts",
     "./security-scanner": "./src/security-scanner.ts",
     "./downgrade-bench": "./src/downgrade-bench.ts",
+    "./unrestricted": "./src/unrestricted.ts",
     "./sixsixcode-api": "./src/sixsixcode-api.ts"
   },
   "scripts": {

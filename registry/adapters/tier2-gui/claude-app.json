@@ -9,8 +9,8 @@
   "homepage": "https://claude.ai/download",
   "detectPaths": {
     "windows": [
-      "msix:Claude_",
       "startapp:Claude",
+      "msix:Claude_",
       "%LOCALAPPDATA%\\AnthropicClaude\\claude.exe",
       "%LOCALAPPDATA%\\Programs\\claude-desktop\\Claude.exe"
     ],
@@ -27,20 +27,29 @@
     "linuxUrl": "https://claude.ai/download"
   },
   "config": {
-    "format": "none",
-    "pathTemplate": "%APPDATA%\\Claude\\claude_desktop_config.json",
-    "protocol": "anthropic"
+    "format": "json",
+    "pathTemplate": "~/.claude/settings.json",
+    "protocol": "anthropic",
+    "stripV1": true,
+    "wireApi": "messages",
+    "defaultModel": "claude-sonnet-5-5",
+    "envKeys": {
+      "baseUrl": "ANTHROPIC_BASE_URL",
+      "apiKey": "ANTHROPIC_AUTH_TOKEN",
+      "model": "ANTHROPIC_MODEL"
+    }
   },
   "session": {
     "format": "none",
     "pathTemplate": ""
   },
   "assets": {
+    "skillsDir": "~/.claude/skills",
     "mcpConfigPath": "%APPDATA%\\Claude\\claude_desktop_config.json",
     "mcpJsonKey": "mcpServers"
   },
   "supportsEmbeddedPty": false,
   "supportsWorktree": false,
-  "supportsCustomBaseUrl": false,
+  "supportsCustomBaseUrl": true,
   "builtin": true
 }

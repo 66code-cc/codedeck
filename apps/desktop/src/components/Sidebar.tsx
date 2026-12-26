@@ -15,6 +15,8 @@ import {
   Languages,
   ShieldCheck,
   MessageSquareWarning,
+  ArrowUpCircle,
+  Loader2,
 } from 'lucide-react'
 import { BrandMark } from './BrandMark'
 import { t, type Locale } from '@/lib/i18n'
@@ -35,6 +37,11 @@ interface SidebarProps {
   auth: AuthState | null
   proxy: ProxyStatus | null
   updateInfo?: AppUpdateInfo | null
+  checkingUpdate?: boolean
+  updatingApp?: boolean
+  updateProgress?: number | null
+  onCheckUpdate?: () => void
+  onPerformUpdate?: () => void
   onOpenCommand: () => void
   onOpenFeedback: () => void
 }
@@ -61,6 +68,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   auth,
   proxy,
   updateInfo,
+  checkingUpdate,
+  updatingApp,
+  updateProgress,
+  onCheckUpdate,
+  onPerformUpdate,
   onOpenCommand,
   onOpenFeedback,
 }) => {
@@ -85,7 +97,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="flex flex-col leading-tight truncate">
               <span className="text-[14px] font-semibold tracking-tight text-fg flex items-center gap-1.5">
                 CodeDeck
-                <span className="font-mono text-[11px] font-normal text-fg-tertiary">v0.1.6</span>
+                <button
+                  type="button"
+                  onClick={() => onCheckUpdate?.()}
+                  disabled={checkingUpdate}
+                  title={locale === 'zh' ? '点击检查更新' : 'Check for updates'}
+                  className="font-mono text-[11px] font-normal text-fg-tertiary hover:text-fg transition-colors cursor-pointer inline-flex items-center gap-1"
+                >
+                  {checkingUpdate ? <Loader2 size={10} className="animate-spin" /> : null}
+                  <span>v0.1.7</span>
+                </button>
               </span>
               <span className="text-[11px] text-fg-tertiary">by 66code</span>
             </div>
@@ -144,14 +165,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <Icon size={16} />
               {!collapsed && <span className="truncate">{t(locale, item.labelKey)}</span>}
-              {!collapsed && item.id === 'quickstart' && updateInfo?.hasUpdate && (
-                <span
-                  className="ml-auto text-[10.5px] font-mono px-1.5 py-0.5 rounded-full"
-                  style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
-                >
-                  NEW
-                </span>
-              )}
               {!collapsed && item.id === 'router' && proxy?.running && (
                 <span
                   className="ml-auto w-1.5 h-1.5 rounded-full"
@@ -174,6 +187,61 @@ export const Sidebar: React.FC<SidebarProps> = ({
         className="p-2.5 flex flex-col gap-2"
         style={{ borderTop: '1px solid var(--border-subtle)' }}
       >
+        {/* Lightweight 1-click in-app silent upgrade pill (always visible when new version exists) */}
+        {updateInfo?.hasUpdate && (
+          <button
+            type="button"
+            onClick={() => onPerformUpdate?.()}
+            disabled={updatingApp}
+            className="w-full relative overflow-hidden flex items-center justify-between gap-2 px-2.5 h-8 rounded-[8px] text-[12px] font-medium cursor-pointer transition-colors"
+            style={{
+              background: 'var(--accent-soft)',
+              border: '1px solid var(--accent-border)',
+              color: 'var(--accent-text)',
+              justifyContent: collapsed ? 'center' : 'space-between',
+            }}
+            title={
+              updatingApp
+                ? `正在下载 v${updateInfo.latestVersion} (${updateProgress ?? 0}%)`
+                : `一键静默升级至 v${updateInfo.latestVersion}`
+            }
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              {updatingApp ? (
+                <Loader2 size={13} className="animate-spin shrink-0" />
+              ) : (
+                <ArrowUpCircle size={13} className="shrink-0" style={{ color: 'var(--brand)' }} />
+              )}
+              {!collapsed && (
+                <span className="truncate num">
+                  {updatingApp
+                    ? updateProgress != null && updateProgress >= 100
+                      ? '安装重启中...'
+                      : `升级中 ${updateProgress ?? 0}%`
+                    : `升级 v${updateInfo.latestVersion}`}
+                </span>
+              )}
+            </span>
+            {!collapsed && !updatingApp && (
+              <span
+                className="text-[11px] px-1.5 py-0.5 rounded-[5px] shrink-0"
+                style={{ background: 'var(--brand)', color: 'var(--text-on-accent)' }}
+              >
+                立即更新
+              </span>
+            )}
+            {updatingApp && (
+              <span
+                className="absolute bottom-0 left-0 h-[2px] transition-all"
+                style={{
+                  width: `${Math.max(6, updateProgress ?? 0)}%`,
+                  background: 'var(--brand)',
+                }}
+              />
+            )}
+          </button>
+        )}
+
         {!collapsed ? (
           <button
             onClick={() => onSelectTab('account')}

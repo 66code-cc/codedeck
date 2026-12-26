@@ -46,6 +46,9 @@ export const App: React.FC = () => {
   const [agents, setAgents] = useState<DetectedAgentStatus[]>([])
   const [providers, setProviders] = useState<ProviderConfig[]>([])
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updatingApp, setUpdatingApp] = useState(false)
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [pendingHandoff, setPendingHandoff] = useState<{
     agentId: string
@@ -70,8 +73,8 @@ export const App: React.FC = () => {
     setProxy(await ipc.getProxyStatus())
   }, [])
 
-  const refreshAgents = useCallback(async () => {
-    setAgents(await ipc.detectAgents())
+  const refreshAgents = useCallback(async (forceRefresh = false) => {
+    setAgents(await ipc.detectAgents(forceRefresh))
   }, [])
 
   const refreshProviders = useCallback(async () => {
@@ -87,11 +90,76 @@ export const App: React.FC = () => {
   }, [activeTab])
 
   useEffect(() => {
-    void Promise.all([refreshAuth(), refreshProxy(), refreshAgents(), refreshProviders()]).finally(() => {
+    // Fast boot: unblock UI as soon as lightweight local state resolves;
+    // run agent discovery & update checks in the background so startup never stutters!
+    void Promise.all([refreshAuth(), refreshProxy(), refreshProviders()]).finally(() => {
       setBootChecked(true)
     })
-    void ipc.checkAppUpdate().then(setUpdateInfo).catch(() => {})
+    const agentsTimer = setTimeout(() => {
+      void refreshAgents(false).catch(() => {})
+    }, 60)
+    const updateTimer = setTimeout(() => {
+      void ipc.checkAppUpdate().then(setUpdateInfo).catch(() => {})
+    }, 2000)
+    return () => {
+      clearTimeout(agentsTimer)
+      clearTimeout(updateTimer)
+    }
   }, [refreshAuth, refreshProxy, refreshAgents, refreshProviders])
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null
+    void ipc
+      .listenEvent<{ percent: number; done: boolean }>('updater:progress', (ev) => {
+        setUpdateProgress(ev.percent)
+      })
+      .then((fn) => {
+        unlisten = fn
+      })
+    return () => {
+      if (unlisten) unlisten()
+    }
+  }, [])
+
+  const handleCheckUpdate = useCallback(async () => {
+    if (checkingUpdate) return
+    setCheckingUpdate(true)
+    try {
+      const info = await ipc.checkAppUpdate()
+      setUpdateInfo(info)
+      if (info.hasUpdate) {
+        pushToast(`发现新版本 v${info.latestVersion}，点击侧边栏按钮即可一键静默升级`, 'info')
+      } else {
+        pushToast(`当前已是最新版本 v${info.currentVersion}`, 'success')
+      }
+    } catch (err) {
+      pushToast(`检查更新失败：${String(err)}`, 'error')
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }, [checkingUpdate, pushToast])
+
+  const handlePerformUpdate = useCallback(async () => {
+    if (!updateInfo || updatingApp) return
+    if (updateInfo.assetUrl && updateInfo.assetName) {
+      setUpdatingApp(true)
+      setUpdateProgress(0)
+      try {
+        const res = await ipc.downloadInstallUpdate(updateInfo.assetUrl, updateInfo.assetName)
+        if (res.startsWith('SILENT_UPGRADE:')) {
+          pushToast(`v${updateInfo.latestVersion} 下载完成，正在静默升级并自动重启...`, 'success')
+        } else {
+          pushToast(`v${updateInfo.latestVersion} 安装包已下载并拉起`, 'success')
+        }
+      } catch (err) {
+        pushToast(`更新失败：${String(err)}`, 'error')
+        setUpdatingApp(false)
+        setUpdateProgress(null)
+      }
+    } else {
+      await ipc.openExternal(updateInfo.releaseUrl)
+    }
+  }, [updateInfo, updatingApp, pushToast])
 
   // P1-3: React immediately when background desktop OAuth completes or window regains focus after browser login
   useEffect(() => {
@@ -120,20 +188,28 @@ export const App: React.FC = () => {
         unlisten = fn
       })
 
+    let lastFocusCheck = 0
     const onWindowFocus = () => {
-      if (!auth?.loggedIn) {
+      if (!auth?.loggedIn && Date.now() - lastFocusCheck > 15000) {
+        lastFocusCheck = Date.now()
         void Promise.all([refreshAuth(), refreshProviders()])
       }
     }
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && !auth?.loggedIn) {
+      if (document.visibilityState === 'visible' && !auth?.loggedIn && Date.now() - lastFocusCheck > 15000) {
+        lastFocusCheck = Date.now()
         void Promise.all([refreshAuth(), refreshProviders()])
       }
     }
+    const onAuthUpdated = () => {
+      void Promise.all([refreshAuth(), refreshProviders()])
+    }
+    window.addEventListener('codedeck:auth-updated', onAuthUpdated)
     window.addEventListener('focus', onWindowFocus)
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       if (unlisten) unlisten()
+      window.removeEventListener('codedeck:auth-updated', onAuthUpdated)
       window.removeEventListener('focus', onWindowFocus)
       document.removeEventListener('visibilitychange', onVisibility)
     }
@@ -229,8 +305,25 @@ export const App: React.FC = () => {
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           onOpenFeedback={() => setFeedbackOpen(true)}
-          onComplete={async () => {
-            await Promise.all([refreshAuth(), refreshProviders(), refreshAgents()])
+          onComplete={async (loginUser) => {
+            if (loginUser) {
+              setAuth((prev) => ({
+                loggedIn: true,
+                user: loginUser,
+                apiBase: prev?.apiBase || 'https://api.66code.cc',
+                webBase: prev?.webBase || 'https://www.66code.cc',
+                selectedKeyId: prev?.selectedKeyId ?? null,
+                keychainFallbackWarning: prev?.keychainFallbackWarning,
+              }))
+              void refreshProviders()
+              // Skip redundant /auth/me & expensive agent re-scan on login for instant transition!
+              setForceLoginScreen(false)
+              setSkippedLogin(false)
+              setActiveTab('quickstart')
+              void refreshAuth()
+              return
+            }
+            await Promise.all([refreshAuth(), refreshProviders()])
             setForceLoginScreen(false)
             setSkippedLogin(false)
             setActiveTab('quickstart')
@@ -267,6 +360,11 @@ export const App: React.FC = () => {
         auth={auth}
         proxy={proxy}
         updateInfo={updateInfo}
+        checkingUpdate={checkingUpdate}
+        updatingApp={updatingApp}
+        updateProgress={updateProgress}
+        onCheckUpdate={handleCheckUpdate}
+        onPerformUpdate={handlePerformUpdate}
         onOpenCommand={() => setCmdOpen(true)}
         onOpenFeedback={() => setFeedbackOpen(true)}
       />
@@ -278,17 +376,21 @@ export const App: React.FC = () => {
             agents={agents}
             providers={providers}
             updateInfo={updateInfo}
+            updatingApp={updatingApp}
+            updateProgress={updateProgress}
+            onPerformUpdate={handlePerformUpdate}
             onNavigate={setActiveTab}
             onOpenLogin={() => setForceLoginScreen(true)}
             onLaunchCliInWorkspace={handleLaunchCliInWorkspace}
             onRefreshAll={async () => {
-              await Promise.all([refreshAuth(), refreshProxy(), refreshAgents(), refreshProviders()])
+              await Promise.all([refreshAuth(), refreshProxy(), refreshAgents(true), refreshProviders()])
             }}
             onToast={pushToast}
           />
         )}
         {activeTab === 'workspace' && (
           <WorkspacePage
+            auth={auth}
             agents={agents}
             providers={providers}
             pendingHandoff={pendingHandoff}
@@ -298,10 +400,11 @@ export const App: React.FC = () => {
         )}
         {activeTab === 'agents' && (
           <AgentsPage
+            auth={auth}
             agents={agents}
             providers={providers}
             onLaunchCliInWorkspace={handleLaunchCliInWorkspace}
-            onRefreshAgents={refreshAgents}
+            onRefreshAgents={() => refreshAgents(true)}
             onToast={pushToast}
           />
         )}

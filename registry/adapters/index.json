@@ -245,6 +245,16 @@
     "versionArgs": [
       "--version"
     ],
+    "detectPaths": {
+      "windows": [
+        "startapp:DeepSeek Harness",
+        "%LOCALAPPDATA%\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe"
+      ],
+      "macos": [
+        "/Applications/DeepSeek Harness.app"
+      ],
+      "linux": []
+    },
     "install": {
       "kind": "npm",
       "packageName": "@deepseek-ai/dsh",
@@ -595,6 +605,16 @@
     "versionArgs": [
       "--version"
     ],
+    "detectPaths": {
+      "windows": [
+        "startapp:OpenCode",
+        "%LOCALAPPDATA%\\Programs\\OpenCode\\OpenCode.exe"
+      ],
+      "macos": [
+        "/Applications/OpenCode.app"
+      ],
+      "linux": []
+    },
     "install": {
       "kind": "npm",
       "packageName": "opencode-ai",
@@ -747,9 +767,9 @@
     "homepage": "https://openai.com/chatgpt/download/",
     "detectPaths": {
       "windows": [
-        "msix:OpenAI.ChatGPT",
-        "msix:OpenAI.Codex",
         "startapp:ChatGPT",
+        "msix:OpenAI.ChatGPT_",
+        "msix:OpenAI.Codex_",
         "%LOCALAPPDATA%\\Programs\\ChatGPT\\ChatGPT.exe"
       ],
       "macos": [
@@ -767,18 +787,32 @@
       "linuxUrl": "https://chatgpt.com/"
     },
     "config": {
-      "format": "none",
-      "pathTemplate": "",
-      "protocol": "openai-chat"
+      "format": "toml",
+      "pathTemplate": "~/.codex/config.toml",
+      "protocol": "openai-responses",
+      "appendV1": true,
+      "wireApi": "responses",
+      "defaultModel": "gpt-6.1-sol",
+      "envKeys": {
+        "baseUrl": "OPENAI_BASE_URL",
+        "apiKey": "OPENAI_API_KEY",
+        "model": "CODEX_MODEL"
+      }
     },
     "session": {
-      "format": "none",
-      "pathTemplate": ""
+      "format": "codex-jsonl",
+      "pathTemplate": "~/.codex/sessions"
     },
-    "assets": {},
+    "assets": {
+      "skillsDir": "~/.codex/skills",
+      "rolesDir": "~/.codex/agents",
+      "mcpConfigPath": "~/.codex/config.toml",
+      "mcpJsonKey": "mcp_servers",
+      "rulesFile": "AGENTS.md"
+    },
     "supportsEmbeddedPty": false,
     "supportsWorktree": false,
-    "supportsCustomBaseUrl": false,
+    "supportsCustomBaseUrl": true,
     "builtin": true
   },
   {
@@ -792,8 +826,8 @@
     "homepage": "https://claude.ai/download",
     "detectPaths": {
       "windows": [
-        "msix:Claude_",
         "startapp:Claude",
+        "msix:Claude_",
         "%LOCALAPPDATA%\\AnthropicClaude\\claude.exe",
         "%LOCALAPPDATA%\\Programs\\claude-desktop\\Claude.exe"
       ],
@@ -814,21 +848,30 @@
       "linuxUrl": "https://claude.ai/download"
     },
     "config": {
-      "format": "none",
-      "pathTemplate": "%APPDATA%\\Claude\\claude_desktop_config.json",
-      "protocol": "anthropic"
+      "format": "json",
+      "pathTemplate": "~/.claude/settings.json",
+      "protocol": "anthropic",
+      "stripV1": true,
+      "wireApi": "messages",
+      "defaultModel": "claude-sonnet-5-5",
+      "envKeys": {
+        "baseUrl": "ANTHROPIC_BASE_URL",
+        "apiKey": "ANTHROPIC_AUTH_TOKEN",
+        "model": "ANTHROPIC_MODEL"
+      }
     },
     "session": {
       "format": "none",
       "pathTemplate": ""
     },
     "assets": {
+      "skillsDir": "~/.claude/skills",
       "mcpConfigPath": "%APPDATA%\\Claude\\claude_desktop_config.json",
       "mcpJsonKey": "mcpServers"
     },
     "supportsEmbeddedPty": false,
     "supportsWorktree": false,
-    "supportsCustomBaseUrl": false,
+    "supportsCustomBaseUrl": true,
     "builtin": true
   },
   {
@@ -875,6 +918,7 @@
     "binary": "cursor",
     "detectPaths": {
       "windows": [
+        "startapp:Cursor",
         "%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"
       ],
       "macos": [
@@ -894,9 +938,15 @@
       "linuxUrl": "https://cursor.com/downloads"
     },
     "config": {
-      "format": "none",
-      "pathTemplate": "~/.cursor/mcp.json",
-      "protocol": "openai-chat"
+      "format": "cursor-vscdb",
+      "pathTemplate": "%APPDATA%\\Cursor\\User\\globalStorage\\state.vscdb",
+      "protocol": "openai-chat",
+      "appendV1": true,
+      "defaultModel": "claude-sonnet-5-5",
+      "envKeys": {
+        "baseUrl": "OPENAI_BASE_URL",
+        "apiKey": "OPENAI_API_KEY"
+      }
     },
     "session": {
       "format": "none",
@@ -910,7 +960,7 @@
     },
     "supportsEmbeddedPty": false,
     "supportsWorktree": true,
-    "supportsCustomBaseUrl": false,
+    "supportsCustomBaseUrl": true,
     "builtin": true
   },
   {
@@ -925,8 +975,9 @@
     "detectPaths": {
       "windows": [
         "startapp:Gemini",
+        "%LOCALAPPDATA%\\Google\\Gemini\\Gemini.exe",
         "%LOCALAPPDATA%\\Programs\\Gemini\\Gemini.exe",
-        "msix:Google.Gemini"
+        "msix:Google.Gemini_"
       ],
       "macos": [
         "/Applications/Gemini.app"
@@ -966,6 +1017,8 @@
     "homepage": "https://element.minimax.io",
     "detectPaths": {
       "windows": [
+        "startapp:MiniMax",
+        "startapp:MiniMax Agent",
         "%LOCALAPPDATA%\\Programs\\MiniMax\\MiniMax.exe",
         "%LOCALAPPDATA%\\Programs\\MiniMax Agent\\MiniMax Agent.exe"
       ],
@@ -1016,6 +1069,7 @@
     "binary": "windsurf",
     "detectPaths": {
       "windows": [
+        "startapp:Windsurf",
         "%LOCALAPPDATA%\\Programs\\Windsurf\\Windsurf.exe"
       ],
       "macos": [
@@ -1061,6 +1115,8 @@
     "homepage": "https://www.workbuddy.ai/",
     "detectPaths": {
       "windows": [
+        "startapp:WorkBuddy",
+        "startapp:WorkBuddy AI",
         "%LOCALAPPDATA%\\Programs\\WorkBuddy\\WorkBuddy.exe",
         "%PROGRAMFILES%\\WorkBuddy\\WorkBuddy.exe"
       ],
@@ -1107,6 +1163,7 @@
     "homepage": "https://github.com/zai-org/ZCode",
     "detectPaths": {
       "windows": [
+        "startapp:ZCode",
         "%LOCALAPPDATA%\\Programs\\ZCode\\ZCode.exe"
       ],
       "macos": [

@@ -13,11 +13,12 @@ import {
   CheckCircle2,
   ShieldCheck,
 } from 'lucide-react'
-import { ipc, type EnvDoctorReport } from '@/lib/ipc'
+import { ipc, type AuthState, type EnvDoctorReport } from '@/lib/ipc'
 import { OfficialDownloadModal } from '@/components/OfficialDownloadModal'
 import type { ConfigSnapshot, DetectedAgentStatus, ProviderConfig } from '@codedeck/shared/types'
 
 interface AgentsPageProps {
+  auth?: AuthState | null
   agents: DetectedAgentStatus[]
   providers: ProviderConfig[]
   onLaunchCliInWorkspace: (agentId: string) => void
@@ -26,6 +27,7 @@ interface AgentsPageProps {
 }
 
 export const AgentsPage: React.FC<AgentsPageProps> = ({
+  auth,
   agents,
   providers,
   onLaunchCliInWorkspace,
@@ -100,25 +102,49 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   const handleLaunch = async (item: DetectedAgentStatus) => {
     setBusyId(item.adapter.id)
     try {
-      let cfgWarning: string | null = null
-      if (item.adapter.config.format !== 'none' && selectedProviderId) {
+      let configApplied = false
+      if (item.adapter.config.format !== 'none') {
+        let providerId = selectedProviderId
+        const selectedProv = providers.find((p) => p.id === providerId && p.enabled && Boolean(p.apiKeyMasked))
+        if (!selectedProv && auth?.loggedIn) {
+          try {
+            const keys = await ipc.list66codeKeys()
+            let picked = keys.find((k) => k.status === 'active' && k.key) || keys.find((k) => k.key)
+            if (!picked) {
+              const created = await ipc.create66codeKey({ name: 'CodeDeck 自动生成' })
+              if (created?.id && created?.key) picked = created
+            }
+            if (picked?.key) {
+              await ipc.selectActive66codeKey(picked.id, picked.key)
+              providerId = '66code-official'
+            }
+          } catch {
+            // fall through
+          }
+        }
+        if (!providerId) {
+          onToast('请先登录 66code 或在上方选择已绑定 Key 的供应商，再一键配通启动', 'error')
+          return
+        }
         try {
           await ipc.applyAgentConfig({
             agentId: item.adapter.id,
-            providerId: selectedProviderId,
+            providerId,
             useLocalProxy: false,
           })
+          configApplied = true
         } catch (cfgErr) {
-          cfgWarning = String(cfgErr)
+          onToast(`自动配置 Key 失败，已中止启动：${String(cfgErr)}`, 'error')
+          return
         }
       }
-      // Directly launch the real local desktop app or resolved native tool
       await ipc.launchAgentApp(item.adapter.id)
-      if (cfgWarning) {
-        onToast(`已启动 ${item.adapter.name}（沿用原配置；自动写入未成功：${cfgWarning}）`, 'info')
-      } else {
-        onToast(`已启动 ${item.adapter.name}`, 'success')
-      }
+      onToast(
+        configApplied
+          ? `已自动写好 Key 配置并启动 ${item.adapter.name}`
+          : `已注入环境并启动 ${item.adapter.name}`,
+        'success',
+      )
     } catch (err) {
       onToast(String(err), 'error')
     } finally {
