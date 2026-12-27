@@ -1701,68 +1701,87 @@ pub fn apply_agent_config(
     let mut snapshot_entries = vec![capture_file_entry(&cfg_path)?];
 
     // Companion files matching CC Switch & Cockpit Tools conventions (all captured losslessly in snapshot!)
-    let companion_path: Option<PathBuf> = match adapter.id.as_str() {
-        "gemini-cli" => cfg_path.parent().map(|p| p.join(".env")),
-        // CC Switch: write ~/.claude.json (hasCompletedOnboarding + customApiKeyResponses.approved)
-        "claude-code" | "claude-app" => dirs::home_dir().map(|h| h.join(".claude.json")),
+    let mut companion_paths: Vec<PathBuf> = Vec::new();
+    match adapter.id.as_str() {
+        "gemini-cli" => {
+            if let Some(p) = cfg_path.parent().map(|d| d.join(".env")) {
+                companion_paths.push(p);
+            }
+        }
+        // CC Switch full 3-file Claude stack:
+        // 1) ~/.claude/settings.json (primary)
+        // 2) ~/.claude.json (hasCompletedOnboarding + customApiKeyResponses.approved)
+        // 3) ~/.claude/config.json (primaryApiKey = "any", exact cc-switch claude_plugin.rs!)
+        "claude-code" | "claude-app" => {
+            if let Some(h) = dirs::home_dir() {
+                companion_paths.push(h.join(".claude.json"));
+            }
+            if let Some(p) = cfg_path.parent().map(|d| d.join("config.json")) {
+                companion_paths.push(p);
+            }
+        }
         // CC Switch + Cockpit Tools: write ~/.codex/auth.json (OPENAI_API_KEY + auth_mode: apikey)
-        "codex" | "chatgpt-app" => cfg_path.parent().map(|p| p.join("auth.json")),
+        "codex" | "chatgpt-app" => {
+            if let Some(p) = cfg_path.parent().map(|d| d.join("auth.json")) {
+                companion_paths.push(p);
+            }
+        }
         // CC Switch: write ~/.local/share/opencode/auth.json
-        "opencode" => dirs::home_dir().map(|h| h.join(".local").join("share").join("opencode").join("auth.json")),
+        "opencode" => {
+            if let Some(h) = dirs::home_dir() {
+                companion_paths.push(h.join(".local").join("share").join("opencode").join("auth.json"));
+            }
+        }
         // DeepSeek Harness: write real `~/.dsh/.credentials.yaml` (`@deepseek-ai/dsh-credentials-local`)
-        // alongside `~/.dsh/profiles/desktop/cordis.patch.yml`!
-        "dsh" => dirs::home_dir().map(|h| h.join(".dsh").join(".credentials.yaml")),
-        _ => None,
-    };
+        // alongside `~/.dsh/profiles/desktop/cordis.patch.yml` (and headless profile if installed!)
+        "dsh" => {
+            if let Some(h) = dirs::home_dir() {
+                companion_paths.push(h.join(".dsh").join(".credentials.yaml"));
+                let headless_dir = h.join(".dsh").join("profiles").join("headless");
+                if headless_dir.exists() {
+                    companion_paths.push(headless_dir.join("cordis.patch.yml"));
+                }
+            }
+        }
+        _ => {}
+    }
 
-    let existing_companion = if let Some(ref comp_p) = companion_path {
+    let mut existing_companions: Vec<(PathBuf, String)> = Vec::with_capacity(companion_paths.len());
+    for comp_p in &companion_paths {
         let comp_txt = read_optional_utf8_file(comp_p)?.unwrap_or_default();
         snapshot_entries.push(capture_file_entry(comp_p)?);
-        Some(comp_txt)
-    } else {
-        None
-    };
+        existing_companions.push((comp_p.clone(), comp_txt));
+    }
     let snapshot_payload = encode_multi_snapshot(&snapshot_entries)?;
 
-    let (next_content, companion_write): (String, Option<(PathBuf, String)>) = match adapter.id.as_str() {
+    let (next_content, companion_writes): (String, Vec<(PathBuf, String)>) = match adapter.id.as_str() {
         "claude-code" | "claude-app" => {
             let settings_out = build_claude_code_config(&previous, &effective_base, api_key, effective_model.as_deref())?;
-            let comp = if let Some(ref p) = companion_path {
-                let onboarding_out = build_claude_onboarding_json(
-                    existing_companion.as_deref().unwrap_or(""),
-                    api_key,
-                )?;
-                Some((p.clone(), onboarding_out))
-            } else {
-                None
-            };
-            (settings_out, comp)
+            let mut writes = Vec::new();
+            for (p, old_txt) in &existing_companions {
+                if p.file_name().and_then(|n| n.to_str()) == Some(".claude.json") {
+                    writes.push((p.clone(), build_claude_onboarding_json(old_txt, api_key)?));
+                } else {
+                    writes.push((p.clone(), build_claude_primary_api_key_config(old_txt)?));
+                }
+            }
+            (settings_out, writes)
         }
         "codex" | "chatgpt-app" => {
             let toml_out = build_codex_toml_config(&previous, &effective_base, api_key, effective_model.as_deref())?;
-            let comp = if let Some(ref p) = companion_path {
-                let auth_out = build_codex_auth_json(
-                    existing_companion.as_deref().unwrap_or(""),
-                    api_key,
-                )?;
-                Some((p.clone(), auth_out))
-            } else {
-                None
-            };
-            (toml_out, comp)
+            let mut writes = Vec::new();
+            for (p, old_txt) in &existing_companions {
+                writes.push((p.clone(), build_codex_auth_json(old_txt, api_key)?));
+            }
+            (toml_out, writes)
         }
         "opencode" => {
             let oc_out = build_generic_json_config(&previous, &adapter, &effective_base, api_key, effective_model.as_deref())?;
-            let comp = if let Some(ref p) = companion_path {
-                let auth_out = build_opencode_auth_json(
-                    existing_companion.as_deref().unwrap_or(""),
-                    api_key,
-                )?;
-                Some((p.clone(), auth_out))
-            } else {
-                None
-            };
-            (oc_out, comp)
+            let mut writes = Vec::new();
+            for (p, old_txt) in &existing_companions {
+                writes.push((p.clone(), build_opencode_auth_json(old_txt, api_key)?));
+            }
+            (oc_out, writes)
         }
         "dsh" => {
             let patch_out = build_dsh_cordis_patch_yml(
@@ -1770,20 +1789,24 @@ pub fn apply_agent_config(
                 &effective_base,
                 effective_model.as_deref(),
             );
-            let comp = if let Some(ref p) = companion_path {
-                let creds_out = build_dsh_credentials_yaml(
-                    existing_companion.as_deref().unwrap_or(""),
-                    api_key,
-                );
-                Some((p.clone(), creds_out))
-            } else {
-                None
-            };
-            (patch_out, comp)
+            let mut writes = Vec::new();
+            for (p, old_txt) in &existing_companions {
+                if p.file_name().and_then(|n| n.to_str()) == Some(".credentials.yaml") {
+                    writes.push((p.clone(), build_dsh_credentials_yaml(old_txt, api_key)));
+                } else {
+                    writes.push((
+                        p.clone(),
+                        build_dsh_cordis_patch_yml(old_txt, &effective_base, effective_model.as_deref()),
+                    ));
+                }
+            }
+            (patch_out, writes)
         }
         "gemini-cli" => {
-            let env_p = companion_path.clone().ok_or_else(|| "无法定位 Gemini .env 目录".to_string())?;
-            let existing_env = existing_companion.unwrap_or_default();
+            let (env_p, existing_env) = existing_companions
+                .first()
+                .cloned()
+                .ok_or_else(|| "无法定位 Gemini .env 目录".to_string())?;
             let (settings_out, env_out) = build_gemini_cli_config_bundle(
                 &previous,
                 &existing_env,
@@ -1791,28 +1814,28 @@ pub fn apply_agent_config(
                 api_key,
                 effective_model.as_deref(),
             )?;
-            (settings_out, Some((env_p, env_out)))
+            (settings_out, vec![(env_p, env_out)])
         }
         "kimi-code" => (
             build_kimi_toml_config(&previous, &effective_base, api_key, effective_model.as_deref())?,
-            None,
+            Vec::new(),
         ),
         "goose" => (
             build_goose_yaml_config(&effective_base, api_key, effective_model.as_deref()),
-            None,
+            Vec::new(),
         ),
         _ => match adapter.config.format.as_str() {
             "json" | "env-only" => (
                 build_generic_json_config(&previous, &adapter, &effective_base, api_key, effective_model.as_deref())?,
-                None,
+                Vec::new(),
             ),
             "toml" => (
                 build_generic_toml_config(&previous, &effective_base, api_key, effective_model.as_deref())?,
-                None,
+                Vec::new(),
             ),
             "yaml" => (
                 build_generic_yaml_config(&effective_base, api_key, effective_model.as_deref()),
-                None,
+                Vec::new(),
             ),
             _ => return Err(format!("不支持的配置格式: {}", adapter.config.format)),
         },
@@ -1825,13 +1848,22 @@ pub fn apply_agent_config(
         reason,
     )?;
 
-    if let Some((ref env_p, ref env_body)) = companion_write {
-        atomic_write(env_p, env_body)?;
+    let mut written_companions = 0usize;
+    for (comp_p, comp_body) in &companion_writes {
+        if let Err(err) = atomic_write(comp_p, comp_body) {
+            for idx in 1..=written_companions {
+                if let Some(entry) = snapshot_entries.get(idx) {
+                    let _ = restore_file_entry(entry);
+                }
+            }
+            return Err(err);
+        }
+        written_companions += 1;
     }
     if let Err(err) = atomic_write(&cfg_path, &next_content) {
-        if companion_write.is_some() {
-            if let Some(env_entry) = snapshot_entries.get(1) {
-                let _ = restore_file_entry(env_entry);
+        for idx in 1..=written_companions {
+            if let Some(entry) = snapshot_entries.get(idx) {
+                let _ = restore_file_entry(entry);
             }
         }
         return Err(err);
@@ -1971,8 +2003,27 @@ pub(crate) fn build_claude_onboarding_json(existing: &str, api_key: &str) -> Res
     serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
 }
 
+/// CC Switch `claude_plugin.rs` exact mechanism: write `~/.claude/config.json` with
+/// `"primaryApiKey": "any"` so Claude Code CLI / VS Code / Claude Desktop plugin honors custom API keys.
+pub(crate) fn build_claude_primary_api_key_config(existing: &str) -> Result<String, String> {
+    let mut root: Value = if existing.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(existing)
+            .map_err(|e| format!("原 ~/.claude/config.json 语法有误，为避免覆盖已中止写入: {e}"))?
+    };
+    if !root.is_object() {
+        return Err("原 ~/.claude/config.json 根节点不是 JSON 对象，已中止写入".into());
+    }
+    root.as_object_mut()
+        .unwrap()
+        .insert("primaryApiKey".into(), Value::String("any".into()));
+    serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
+}
+
 /// CC Switch + Cockpit Tools mechanism: write `~/.codex/auth.json` so both Codex CLI and Windows
-/// ChatGPT/Codex Desktop App authenticate immediately with the chosen API key.
+/// ChatGPT/Codex Desktop App authenticate immediately with the chosen API key (clearing stale OAuth
+/// tokens from the active copy while original auth.json is preserved losslessly in the rollback snapshot).
 pub(crate) fn build_codex_auth_json(existing: &str, api_key: &str) -> Result<String, String> {
     let mut root: Value = if existing.trim().is_empty() {
         json!({})
@@ -1986,6 +2037,7 @@ pub(crate) fn build_codex_auth_json(existing: &str, api_key: &str) -> Result<Str
     let obj = root.as_object_mut().unwrap();
     obj.insert("OPENAI_API_KEY".into(), Value::String(api_key.to_string()));
     obj.insert("auth_mode".into(), Value::String("apikey".into()));
+    obj.remove("tokens");
     serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
 }
 
