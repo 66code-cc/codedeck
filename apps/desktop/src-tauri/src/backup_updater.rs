@@ -517,14 +517,23 @@ pub(crate) fn parse_official_manifest(current_version: &str, body: &Value) -> Op
             None
         }
     });
-    let asset_name = os_node
+    let mut asset_name = os_node
         .and_then(|o| o.get("name"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let asset_url = os_node
+    let mut asset_url = os_node
         .and_then(|o| o.get("url"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
+    // Guarantee Windows direct silent-upgrade installer URL even if a manifest omits the os block
+    if os_key == "windows" && (asset_name.is_none() || asset_url.is_none()) {
+        let fallback_name = format!("CodeDeck_{raw_ver}_x64-setup.exe");
+        let fallback_url = format!(
+            "https://www.66code.cc/downloads/codedeck/{fallback_name}"
+        );
+        asset_name = Some(fallback_name);
+        asset_url = Some(fallback_url);
+    }
     let asset_size_bytes = os_node
         .and_then(|o| o.get("size").or_else(|| o.get("sizeBytes")))
         .and_then(|v| v.as_u64())
@@ -670,7 +679,9 @@ pub async fn download_and_install_update(
     std::fs::create_dir_all(&dl_dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
     let dest = dl_dir.join(&safe_name);
 
-    let resp = http
+    let dl_client = crate::system_settings::build_http_client(db, 180)
+        .unwrap_or_else(|_| http.clone());
+    let resp = dl_client
         .get(asset_url)
         .header("User-Agent", CODEDECK_UA)
         .send()

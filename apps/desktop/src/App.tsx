@@ -258,16 +258,31 @@ export const App: React.FC = () => {
   }, [checkingUpdate, pushToast])
 
   const handlePerformUpdate = useCallback(async () => {
-    if (!updateInfo || updatingApp) return
-    if (updateInfo.assetUrl && updateInfo.assetName) {
+    if (updatingApp) return
+    let target = updateInfo
+    if (!target || !target.assetUrl || !target.assetName) {
+      try {
+        const fresh = await ipc.checkAppUpdate()
+        setUpdateInfo(fresh)
+        target = fresh
+      } catch (err) {
+        pushToast(`获取最新更新包地址失败：${String(err)}`, 'error')
+        return
+      }
+    }
+    if (!target || !target.hasUpdate) {
+      pushToast(`当前已是最新版本 v${target?.currentVersion || '0.1.13'}`, 'success')
+      return
+    }
+    if (target.assetUrl && target.assetName) {
       setUpdatingApp(true)
       setUpdateProgress(0)
       try {
-        const res = await ipc.downloadInstallUpdate(updateInfo.assetUrl, updateInfo.assetName)
+        const res = await ipc.downloadInstallUpdate(target.assetUrl, target.assetName)
         if (res.startsWith('SILENT_UPGRADE:')) {
-          pushToast(`v${updateInfo.latestVersion} 下载完成，正在静默升级并自动重启...`, 'success')
+          pushToast(`v${target.latestVersion} 下载完成，正在静默升级并自动重启...`, 'success')
         } else {
-          pushToast(`v${updateInfo.latestVersion} 安装包已下载并拉起`, 'success')
+          pushToast(`v${target.latestVersion} 安装包已下载并拉起`, 'success')
         }
       } catch (err) {
         pushToast(`更新失败：${String(err)}`, 'error')
@@ -275,7 +290,7 @@ export const App: React.FC = () => {
         setUpdateProgress(null)
       }
     } else {
-      await ipc.openExternal(updateInfo.releaseUrl)
+      await ipc.openExternal(target.releaseUrl)
     }
   }, [updateInfo, updatingApp, pushToast])
 
