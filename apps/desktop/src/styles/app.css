@@ -273,3 +273,70 @@
   background: radial-gradient(circle, var(--ambient-orb-2) 0%, transparent 70%);
   animation: ambient-drift-b 28s var(--ease-subtle) infinite;
 }
+
+/* Curated single-accent theme presets (strict 4-tier restrained palette) */
+:root[data-accent="rams-orange"] {
+  --brand: #ff5500;
+  --accent-solid: #ff5500;
+  --accent-solid-hover: #e24b00;
+  --accent-text: #ff7a33;
+  --accent-soft: rgba(255, 85, 0, 0.12);
+  --accent-border: rgba(255, 85, 0, 0.34);
+  --select-bg: rgba(255, 85, 0, 0.14);
+}
+:root[data-theme="light"][data-accent="rams-orange"] {
+  --accent-text: #d94800;
+  --accent-soft: rgba(255, 85, 0, 0.09);
+  --accent-border: rgba(255, 85, 0, 0.28);
+  --select-bg: rgba(255, 85, 0, 0.10);
+}
+
+:root[data-accent="emerald"] {
+  --brand: #10b981;
+  --accent-solid: #059669;
+  --accent-solid-hover: #047857;
+  --accent-text: #34d399;
+  --accent-soft: rgba(16, 185, 129, 0.12);
+  --accent-border: rgba(16, 185, 129, 0.32);
+  --select-bg: rgba(16, 185, 129, 0.14);
+}
+:root[data-theme="light"][data-accent="emerald"] {
+  --accent-text: #047857;
+  --accent-soft: rgba(16, 185, 129, 0.10);
+  --accent-border: rgba(16, 185, 129, 0.28);
+  --select-bg: rgba(16, 185, 129, 0.11);
+}
+
+:root[data-accent="graphite"] {
+  --brand: #a1a1aa;
+  --accent-solid: #e4e4e7;
+  --accent-solid-hover: #ffffff;
+  --text-on-accent: #111113;
+  --accent-text: #e4e4e7;
+  --accent-soft: rgba(228, 228, 231, 0.10);
+  --accent-border: rgba(228, 228, 231, 0.24);
+  --select-bg: rgba(228, 228, 231, 0.12);
+}
+:root[data-theme="light"][data-accent="graphite"] {
+  --brand: #18181b;
+  --accent-solid: #18181b;
+  --accent-solid-hover: #27272a;
+  --text-on-accent: #ffffff;
+  --accent-text: #18181b;
+  --accent-soft: rgba(24, 24, 27, 0.07);
+  --accent-border: rgba(24, 24, 27, 0.20);
+  --select-bg: rgba(24, 24, 27, 0.08);
+}
+
+/* Subtle 1px divider for stacked rows inside cards */
+.divide-subtle > * + * {
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* UI density scaling */
+:root[data-scale="compact"] {
+  font-size: 13px;
+}
+:root[data-scale="comfortable"] {
+  font-size: 15px;
+}

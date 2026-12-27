@@ -17,13 +17,23 @@ import {
   MessageSquareWarning,
   ArrowUpCircle,
   Loader2,
+  Settings,
+  RefreshCw,
 } from 'lucide-react'
 import { BrandMark } from './BrandMark'
 import { t, type Locale } from '@/lib/i18n'
 import type { AuthState } from '@/lib/ipc'
 import type { AppUpdateInfo, ProxyStatus } from '@codedeck/shared/types'
 
-export type NavTab = 'quickstart' | 'workspace' | 'agents' | 'router' | 'plaza' | 'sessions' | 'account'
+export type NavTab =
+  | 'quickstart'
+  | 'workspace'
+  | 'agents'
+  | 'router'
+  | 'plaza'
+  | 'sessions'
+  | 'account'
+  | 'settings'
 
 interface SidebarProps {
   activeTab: NavTab
@@ -54,6 +64,7 @@ const NAV_ITEMS: Array<{ id: NavTab; icon: React.FC<{ size?: number }>; labelKey
   { id: 'plaza', icon: Store, labelKey: 'navPlaza' },
   { id: 'sessions', icon: Archive, labelKey: 'navSessions' },
   { id: 'account', icon: Wallet, labelKey: 'navAccount' },
+  { id: 'settings', icon: Settings, labelKey: 'navSettings' },
 ]
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -105,7 +116,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className="font-mono text-[11px] font-normal text-fg-tertiary hover:text-fg transition-colors cursor-pointer inline-flex items-center gap-1"
                 >
                   {checkingUpdate ? <Loader2 size={10} className="animate-spin" /> : null}
-                  <span>v0.1.8</span>
+                  <span>v0.1.9</span>
                 </button>
               </span>
               <span className="text-[11px] text-fg-tertiary">by 66code</span>
@@ -165,6 +176,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <Icon size={16} />
               {!collapsed && <span className="truncate">{t(locale, item.labelKey)}</span>}
+              {!collapsed && item.id === 'settings' && updateInfo?.hasUpdate && (
+                <span
+                  className="ml-auto w-2 h-2 rounded-full"
+                  style={{ background: 'var(--brand)' }}
+                />
+              )}
               {!collapsed && item.id === 'router' && proxy?.running && (
                 <span
                   className="ml-auto w-1.5 h-1.5 rounded-full"
@@ -187,8 +204,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         className="p-2.5 flex flex-col gap-2"
         style={{ borderTop: '1px solid var(--border-subtle)' }}
       >
-        {/* Lightweight 1-click in-app silent upgrade pill (always visible when new version exists) */}
-        {updateInfo?.hasUpdate && (
+        {/* Always-accessible lightweight in-app update button (1-click upgrade when available, 1-click check otherwise) */}
+        {updateInfo?.hasUpdate ? (
           <button
             type="button"
             onClick={() => onPerformUpdate?.()}
@@ -238,6 +255,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   background: 'var(--brand)',
                 }}
               />
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onCheckUpdate?.()}
+            disabled={checkingUpdate}
+            className="w-full flex items-center justify-between gap-2 px-2.5 h-8 rounded-[8px] text-[12px] font-medium cursor-pointer transition-colors"
+            style={{
+              background: 'var(--bg-2)',
+              border: '1px solid var(--border-subtle)',
+              color: 'var(--text-secondary)',
+              justifyContent: collapsed ? 'center' : 'space-between',
+            }}
+            title={locale === 'zh' ? '检查客户端新版本' : 'Check for updates'}
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <RefreshCw
+                size={13}
+                className={checkingUpdate ? 'animate-spin shrink-0' : 'shrink-0'}
+                style={{ color: 'var(--brand)' }}
+              />
+              {!collapsed && (
+                <span className="truncate">
+                  {checkingUpdate
+                    ? locale === 'zh'
+                      ? '检查更新中...'
+                      : 'Checking...'
+                    : locale === 'zh'
+                      ? '检查更新'
+                      : 'Check Update'}
+                </span>
+              )}
+            </span>
+            {!collapsed && (
+              <span className="font-mono text-[11px] text-fg-tertiary num shrink-0">v0.1.9</span>
             )}
           </button>
         )}

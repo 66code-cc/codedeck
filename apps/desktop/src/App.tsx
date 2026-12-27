@@ -10,7 +10,13 @@ import { RouterPage } from '@/pages/RouterPage'
 import { PlazaPage } from '@/pages/PlazaPage'
 import { SessionsPage } from '@/pages/SessionsPage'
 import { AccountPage } from '@/pages/AccountPage'
-import { ipc, type AuthState } from '@/lib/ipc'
+import { SettingsPage } from '@/pages/SettingsPage'
+import {
+  DEFAULT_SYSTEM_PREFS,
+  ipc,
+  type AuthState,
+  type SystemPreferences,
+} from '@/lib/ipc'
 import { INITIAL_BUILTIN_AGENTS } from '@/lib/builtinAdapters'
 import type { Locale } from '@/lib/i18n'
 import type { AppUpdateInfo, DetectedAgentStatus, ProviderConfig, ProxyStatus } from '@codedeck/shared/types'
@@ -24,15 +30,33 @@ interface ToastItem {
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     const hash = window.location.hash.replace('#', '') as NavTab
-    return ['quickstart', 'workspace', 'agents', 'router', 'plaza', 'sessions', 'account'].includes(hash)
+    return [
+      'quickstart',
+      'workspace',
+      'agents',
+      'router',
+      'plaza',
+      'sessions',
+      'account',
+      'settings',
+    ].includes(hash)
       ? hash
       : 'quickstart'
   })
   const [collapsed, setCollapsed] = useState(false)
-  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
-    new URLSearchParams(window.location.search).get('theme') === 'light' ? 'light' : 'dark',
+  const [prefs, setPrefs] = useState<SystemPreferences>(() => ({
+    ...DEFAULT_SYSTEM_PREFS,
+    themeMode:
+      new URLSearchParams(window.location.search).get('theme') === 'light' ? 'light' : 'dark',
+  }))
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : true,
   )
-  const [locale, setLocale] = useState<Locale>('zh')
+  const theme: 'dark' | 'light' =
+    prefs.themeMode === 'system' ? (systemDark ? 'dark' : 'light') : prefs.themeMode
+  const locale: Locale = prefs.locale
   const [cmdOpen, setCmdOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
 
@@ -91,22 +115,84 @@ export const App: React.FC = () => {
   }, [])
 
   useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
   }, [theme])
+
+  useEffect(() => {
+    if (prefs.accentPreset === 'cobalt') {
+      document.documentElement.removeAttribute('data-accent')
+    } else {
+      document.documentElement.setAttribute('data-accent', prefs.accentPreset)
+    }
+  }, [prefs.accentPreset])
+
+  useEffect(() => {
+    if (prefs.uiScale === 'default') {
+      document.documentElement.removeAttribute('data-scale')
+    } else {
+      document.documentElement.setAttribute('data-scale', prefs.uiScale)
+    }
+  }, [prefs.uiScale])
+
+  const updateSystemPrefs = useCallback(
+    async (patch: Partial<SystemPreferences>) => {
+      const next: SystemPreferences = { ...prefs, ...patch }
+      setPrefs(next)
+      try {
+        const saved = await ipc.saveSystemPreferences(next)
+        setPrefs(saved)
+      } catch (err) {
+        pushToast(`保存设置失败：${String(err)}`, 'error')
+      }
+    },
+    [prefs, pushToast],
+  )
+
+  const toggleThemeQuick = useCallback(() => {
+    const nextMode = theme === 'dark' ? 'light' : 'dark'
+    void updateSystemPrefs({ themeMode: nextMode })
+  }, [theme, updateSystemPrefs])
+
+  const toggleLocaleQuick = useCallback(() => {
+    const nextLocale = locale === 'zh' ? 'en' : 'zh'
+    void updateSystemPrefs({ locale: nextLocale })
+  }, [locale, updateSystemPrefs])
 
   useEffect(() => {
     window.location.hash = activeTab
   }, [activeTab])
 
   useEffect(() => {
-    // Fast boot: unblock UI immediately; fire local agent detection in parallel (no 60ms delay!)
+    // Fast boot: load preferences + lightweight local state immediately; detect agents in parallel!
+    let autoCheck = true
+    void ipc
+      .getSystemPreferences()
+      .then((loaded) => {
+        const urlTheme = new URLSearchParams(window.location.search).get('theme')
+        const effective = urlTheme === 'light' || urlTheme === 'dark'
+          ? { ...loaded, themeMode: urlTheme as 'light' | 'dark' }
+          : loaded
+        autoCheck = effective.autoCheckUpdates
+        setPrefs(effective)
+      })
+      .catch(() => {})
     void Promise.all([refreshAuth(), refreshProxy(), refreshProviders()]).finally(() => {
       setBootChecked(true)
     })
     void refreshAgents(false).catch(() => {})
     const updateTimer = setTimeout(() => {
-      void ipc.checkAppUpdate().then(setUpdateInfo).catch(() => {})
-    }, 2000)
+      if (autoCheck) {
+        void ipc.checkAppUpdate().then(setUpdateInfo).catch(() => {})
+      }
+    }, 1500)
     return () => {
       clearTimeout(updateTimer)
     }
@@ -250,7 +336,7 @@ export const App: React.FC = () => {
     }
     w.__codedeckAudit = {
       setTab: (t) => setActiveTab(t),
-      setTheme: (th) => setTheme(th),
+      setTheme: (th) => setPrefs((p) => ({ ...p, themeMode: th })),
     }
   }, [])
 
@@ -308,7 +394,7 @@ export const App: React.FC = () => {
       <>
         <LoginScreen
           theme={theme}
-          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onToggleTheme={toggleThemeQuick}
           onOpenFeedback={() => setFeedbackOpen(true)}
           onComplete={async (loginUser) => {
             if (loginUser) {
@@ -359,9 +445,9 @@ export const App: React.FC = () => {
         collapsed={collapsed}
         onToggleCollapse={() => setCollapsed((v) => !v)}
         theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onToggleTheme={toggleThemeQuick}
         locale={locale}
-        onToggleLocale={() => setLocale((l) => (l === 'zh' ? 'en' : 'zh'))}
+        onToggleLocale={toggleLocaleQuick}
         auth={auth}
         proxy={proxy}
         updateInfo={updateInfo}
@@ -450,13 +536,28 @@ export const App: React.FC = () => {
             onToast={pushToast}
           />
         )}
+        {activeTab === 'settings' && (
+          <SettingsPage
+            prefs={prefs}
+            updateInfo={updateInfo}
+            checkingUpdate={checkingUpdate}
+            updatingApp={updatingApp}
+            updateProgress={updateProgress}
+            onUpdatePrefs={updateSystemPrefs}
+            onCheckUpdate={handleCheckUpdate}
+            onPerformUpdate={handlePerformUpdate}
+            onRescanAgents={() => refreshAgents(true)}
+            onOpenFeedback={() => setFeedbackOpen(true)}
+            onToast={pushToast}
+          />
+        )}
       </main>
 
       <CommandPalette
         open={cmdOpen}
         onClose={() => setCmdOpen(false)}
         onNavigate={setActiveTab}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onToggleTheme={toggleThemeQuick}
         theme={theme}
       />
 

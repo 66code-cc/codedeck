@@ -1907,15 +1907,15 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.8',
-      latestVersion: mockUpgrade ? '0.1.9' : '0.1.8',
+      currentVersion: '0.1.9',
+      latestVersion: mockUpgrade ? '0.1.10' : '0.1.9',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck',
-      notes: 'CodeDeck v0.1.9',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.9_x64-setup.exe' : 'CodeDeck_0.1.8_x64-setup.exe',
+      notes: 'CodeDeck v0.1.10\n• 新增完整系统设置页（主题配色、开机自启、托盘行为、缓存目录与数据库压缩）\n• 侧边栏常驻检查更新与一键静默升级',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.10_x64-setup.exe' : 'CodeDeck_0.1.9_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.9_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.10_x64-setup.exe'
         : null,
       assetSizeBytes: mockUpgrade ? 8_500_000 : 0,
       publishedAt: new Date().toISOString(),
@@ -1926,4 +1926,158 @@ export const ipc = {
     if (isTauriRuntime()) return invoke('download_install_update_cmd', { assetUrl, assetName })
     return `~/Downloads/CodeDeck-Updates/${assetName}`
   },
+
+  // ---- System Settings, Auto-Launch & Cache / Storage ----
+  async getSystemPreferences(): Promise<SystemPreferences> {
+    if (isTauriRuntime()) return invoke('get_system_preferences_cmd')
+    try {
+      const saved = window.localStorage.getItem('codedeck.preview.prefs')
+      if (saved) return { ...DEFAULT_SYSTEM_PREFS, ...JSON.parse(saved) }
+    } catch {
+      // ignore
+    }
+    return { ...DEFAULT_SYSTEM_PREFS }
+  },
+
+  async saveSystemPreferences(prefs: SystemPreferences): Promise<SystemPreferences> {
+    if (isTauriRuntime()) return invoke('save_system_preferences_cmd', { prefs })
+    try {
+      window.localStorage.setItem('codedeck.preview.prefs', JSON.stringify(prefs))
+    } catch {
+      // ignore
+    }
+    return prefs
+  },
+
+  async getStorageOverview(): Promise<StorageOverview> {
+    if (isTauriRuntime()) return invoke('get_storage_overview_cmd')
+    return {
+      entries: [
+        {
+          id: 'data-root',
+          label: '主数据与本地数据库',
+          description: '账号配置、路由规则、快照备份与本地会话索引（vault.db）',
+          path: 'C:\\Users\\Pice\\.codedeck',
+          bytes: 58_757_120,
+          fileCount: 2,
+          cleanable: false,
+        },
+        {
+          id: 'updates-cache',
+          label: '版本更新缓存目录',
+          description: '应用内静默更新下载的临时安装包（可安全清理）',
+          path: 'C:\\Users\\Pice\\AppData\\Local\\Temp\\CodeDeck-Updates',
+          bytes: 9_106_509,
+          fileCount: 1,
+          cleanable: true,
+        },
+        {
+          id: 'installers-cache',
+          label: 'AI 工具安装包缓存',
+          description: '通过官方一键下载获取的各客户端安装包（安装完成后可清理）',
+          path: 'C:\\Users\\Pice\\Downloads\\CodeDeck-Installers',
+          bytes: 0,
+          fileCount: 0,
+          cleanable: true,
+        },
+        {
+          id: 'assets-store',
+          label: '本地技能与资产仓库',
+          description: '从广场安装并同步到本地工具的 Skills / Roles / MCP 副本',
+          path: 'C:\\Users\\Pice\\.codedeck\\assets',
+          bytes: 245_760,
+          fileCount: 6,
+          cleanable: false,
+        },
+        {
+          id: 'custom-adapters',
+          label: '自定义适配器目录',
+          description: '用户手动导入的第三方 Agent 适配器 JSON 清单',
+          path: 'C:\\Users\\Pice\\.codedeck\\custom-adapters',
+          bytes: 0,
+          fileCount: 0,
+          cleanable: false,
+        },
+      ],
+      totalBytes: 68_109_389,
+      cacheBytes: 9_106_509,
+      dbBytes: 42_000_000,
+      walBytes: 16_757_120,
+      effectiveCacheDir: 'C:\\Users\\Pice\\AppData\\Local\\Temp\\CodeDeck-Updates',
+      isCustomCacheDir: false,
+    }
+  },
+
+  async openLocalDirectory(path: string): Promise<string> {
+    if (isTauriRuntime()) return invoke('open_local_directory_cmd', { path })
+    return path
+  },
+
+  async clearLocalCache(): Promise<{ freedBytes: number; removedFiles: number }> {
+    if (isTauriRuntime()) return invoke('clear_local_cache_cmd')
+    return { freedBytes: 9_106_509, removedFiles: 1 }
+  },
+
+  async compactVaultDb(): Promise<{ beforeBytes: number; afterBytes: number; savedBytes: number }> {
+    if (isTauriRuntime()) return invoke('compact_vault_db_cmd')
+    return { beforeBytes: 58_757_120, afterBytes: 24_200_000, savedBytes: 34_557_120 }
+  },
+
+  async pickLocalDirectory(title = '选择目录'): Promise<string | null> {
+    if (!isTauriRuntime()) return null
+    const selected = await openDialog({ directory: true, multiple: false, title })
+    return typeof selected === 'string' ? selected : null
+  },
+}
+
+export type ThemeMode = 'dark' | 'light' | 'system'
+export type AccentPreset = 'cobalt' | 'rams-orange' | 'emerald' | 'graphite'
+export type UiScale = 'compact' | 'default' | 'comfortable'
+
+export interface SystemPreferences {
+  themeMode: ThemeMode
+  accentPreset: AccentPreset
+  locale: 'zh' | 'en'
+  uiScale: UiScale
+  autoLaunch: boolean
+  startMinimized: boolean
+  closeToTray: boolean
+  autoCheckUpdates: boolean
+  preferChinaMirror: boolean
+  customCacheDir: string | null
+  customHttpProxy: string | null
+}
+
+export interface StorageEntryInfo {
+  id: string
+  label: string
+  description: string
+  path: string
+  bytes: number
+  fileCount: number
+  cleanable: boolean
+}
+
+export interface StorageOverview {
+  entries: StorageEntryInfo[]
+  totalBytes: number
+  cacheBytes: number
+  dbBytes: number
+  walBytes: number
+  effectiveCacheDir: string
+  isCustomCacheDir: boolean
+}
+
+export const DEFAULT_SYSTEM_PREFS: SystemPreferences = {
+  themeMode: 'dark',
+  accentPreset: 'cobalt',
+  locale: 'zh',
+  uiScale: 'default',
+  autoLaunch: false,
+  startMinimized: false,
+  closeToTray: true,
+  autoCheckUpdates: true,
+  preferChinaMirror: true,
+  customCacheDir: null,
+  customHttpProxy: null,
 }

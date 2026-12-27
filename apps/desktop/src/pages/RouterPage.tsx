@@ -594,7 +594,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                     客户端版本更新
                   </div>
                   <p className="text-[12px] text-fg-secondary mt-1">
-                    当前版本 v0.1.8，支持检测 GitHub 最新版并应用内直下更新。
+                    当前版本 v0.1.9，支持检测官方高速源最新版并应用内一键静默升级。
                   </p>
                 </div>
                 {updateInfo?.hasUpdate ? (

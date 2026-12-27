@@ -559,10 +559,12 @@ pub(crate) fn parse_official_manifest(current_version: &str, body: &Value) -> Op
 pub async fn check_app_update(http: &reqwest::Client) -> Result<AppUpdateInfo, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
 
-    // 1. Primary: fast 66code official CDN manifest (mainland-accessible, zero GitHub rate-limits!)
+    // 1. Primary: fast 66code official CDN manifest with cache-busting query param so CDN never serves stale version!
+    let bust_url = format!("{OFFICIAL_UPDATE_MANIFEST_URL}?t={}", Utc::now().timestamp());
     if let Ok(resp) = http
-        .get(OFFICIAL_UPDATE_MANIFEST_URL)
+        .get(&bust_url)
         .header("User-Agent", CODEDECK_UA)
+        .header("Cache-Control", "no-cache")
         .timeout(std::time::Duration::from_secs(6))
         .send()
         .await
@@ -648,6 +650,7 @@ pub async fn check_app_update(http: &reqwest::Client) -> Result<AppUpdateInfo, S
 
 pub async fn download_and_install_update(
     app: &tauri::AppHandle,
+    db: &Database,
     http: &reqwest::Client,
     asset_url: &str,
     asset_name: &str,
@@ -656,8 +659,8 @@ pub async fn download_and_install_update(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
         .collect();
-    // Use temp directory so lightweight in-app updates never clutter the user's Downloads folder
-    let dl_dir = std::env::temp_dir().join("CodeDeck-Updates");
+    // Respect user's custom cache directory if configured, else clean temp directory
+    let dl_dir = crate::system_settings::effective_updates_cache_dir(db);
     std::fs::create_dir_all(&dl_dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
     let dest = dl_dir.join(&safe_name);
 
@@ -711,36 +714,68 @@ pub async fn download_and_install_update(
         }),
     );
 
-    // Lightweight silent self-upgrade on Windows NSIS (`installMode: currentUser`, zero UAC/wizard!)
+    // Precision silent self-upgrade on Windows NSIS: targets the EXACT current install folder
+    // (including custom directories like `D:\Program files\CodeDeck`) when writable, else opens UAC wizard cleanly!
     #[cfg(target_os = "windows")]
     {
         let lower_name = safe_name.to_ascii_lowercase();
         if lower_name.ends_with("-setup.exe") || lower_name.ends_with(".exe") {
-            let current_exe = std::env::current_exe()
-                .ok()
+            let current_exe_path = std::env::current_exe().ok();
+            let current_exe = current_exe_path
+                .as_ref()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let installer_str = dest.to_string_lossy().to_string();
-            let relaunch_cmd = if !current_exe.is_empty() && !current_exe.to_ascii_lowercase().contains("\\target\\") {
-                format!("start \"\" \"{current_exe}\"")
-            } else {
-                "start \"\" \"%LOCALAPPDATA%\\CodeDeck\\CodeDeck.exe\"".to_string()
-            };
-            let script = format!(
-                "timeout /t 1 /nobreak >nul & \"{installer_str}\" /S & {relaunch_cmd}"
-            );
-            let mut c = std::process::Command::new("cmd.exe");
-            c.args(["/C", &script]);
-            c.creation_flags(CREATE_NO_WINDOW);
-            c.spawn()
-                .map_err(|e| format!("启动静默更新失败: {e}"))?;
+            let install_dir = current_exe_path
+                .as_ref()
+                .and_then(|p| p.parent())
+                .filter(|p| !p.to_string_lossy().to_ascii_lowercase().contains("\\target\\"))
+                .map(|p| p.to_path_buf());
 
-            let app_handle = app.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                app_handle.exit(0);
-            });
-            return Ok(format!("SILENT_UPGRADE:{}", dest.display()));
+            let dir_is_writable = install_dir
+                .as_ref()
+                .map(|dir| {
+                    let probe = dir.join(".codedeck-upgrade-probe.tmp");
+                    let ok = std::fs::write(&probe, b"ok").is_ok();
+                    let _ = std::fs::remove_file(&probe);
+                    ok
+                })
+                .unwrap_or(false);
+
+            let installer_str = dest.to_string_lossy().to_string();
+            if dir_is_writable {
+                let target_dir = install_dir.unwrap();
+                let target_dir_str = target_dir.to_string_lossy().to_string();
+                let relaunch_exe = if !current_exe.is_empty() && !current_exe.to_ascii_lowercase().contains("\\target\\") {
+                    current_exe
+                } else {
+                    target_dir.join("codedeck.exe").to_string_lossy().to_string()
+                };
+                // Per NSIS spec: `/D=<dir>` MUST be the final argument with NO quotes around <dir>!
+                let script = format!(
+                    "timeout /t 1 /nobreak >nul & \"{installer_str}\" /S /D={target_dir_str} & start \"\" \"{relaunch_exe}\""
+                );
+                let mut c = std::process::Command::new("cmd.exe");
+                c.args(["/C", &script]);
+                c.creation_flags(CREATE_NO_WINDOW);
+                c.spawn()
+                    .map_err(|e| format!("启动静默更新失败: {e}"))?;
+
+                let app_handle = app.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    app_handle.exit(0);
+                });
+                return Ok(format!("SILENT_UPGRADE:{}", dest.display()));
+            } else {
+                // Non-writable install dir (e.g. UAC-protected C:\Program Files): launch interactive installer cleanly
+                launch_downloaded_file(&dest)?;
+                let app_handle = app.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    app_handle.exit(0);
+                });
+                return Ok(dest.to_string_lossy().to_string());
+            }
         }
         if lower_name.ends_with(".msi") {
             std::process::Command::new("msiexec.exe")

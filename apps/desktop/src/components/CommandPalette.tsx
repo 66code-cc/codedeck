@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react'
-import { Search, Sparkles, Terminal, Bot, Route, Store, Archive, Wallet, Sun, Moon } from 'lucide-react'
+import { Search, Sparkles, Terminal, Bot, Route, Store, Archive, Wallet, Sun, Moon, Settings } from 'lucide-react'
 import type { NavTab } from './Sidebar'
 
 interface CommandPaletteProps {
@@ -28,6 +28,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       { id: 'pl', label: '打开动态广场与可视化 MCP 管理（JSON + Codex TOML）', icon: Store, action: () => onNavigate('plaza') },
       { id: 'ss', label: '检索跨 Agent 本地对话档案（SQLite FTS5）', icon: Archive, action: () => onNavigate('sessions') },
       { id: 'ac', label: '66code 账户、余额充值、Key 管理与 8 题降智自测', icon: Wallet, action: () => onNavigate('account') },
+      { id: 'st', label: '打开系统设置（应用内更新、主题配色、开机自启与缓存目录）', icon: Settings, action: () => onNavigate('settings') },
       {
         id: 'th',
         label: theme === 'dark' ? '切换为浅色暖纸主题' : '切换为深色温润石墨主题',

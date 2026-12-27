@@ -7,6 +7,7 @@ pub mod local_proxy;
 pub mod protocol_bridge;
 pub mod security;
 pub mod session_vault;
+pub mod system_settings;
 pub mod workspace_pty;
 
 use account_vault::{AccountVault, AuthStateView};
@@ -24,6 +25,7 @@ use local_proxy::{LocalProxyState, ProxyBudgetConfig, ProxyStatusView};
 use security::SecurityScanReport;
 use serde_json::{json, Value};
 use session_vault::{HandoffPackage, ScanSessionsResult};
+use system_settings::{ClearCacheResult, CompactDbResult, StorageOverview, SystemPreferences};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -1000,8 +1002,65 @@ async fn download_install_update_cmd(
     asset_url: String,
     asset_name: String,
 ) -> Result<String, String> {
-    backup_updater::download_and_install_update(&app, &state.vault.http, &asset_url, &asset_name)
+    backup_updater::download_and_install_update(
+        &app,
+        &state.db,
+        &state.vault.http,
+        &asset_url,
+        &asset_name,
+    )
+    .await
+}
+
+// ==================== System Settings, Auto-Launch & Cache Management ====================
+
+#[tauri::command]
+fn get_system_preferences_cmd(state: State<'_, AppState>) -> SystemPreferences {
+    system_settings::load_preferences(&state.db)
+}
+
+#[tauri::command]
+fn save_system_preferences_cmd(
+    state: State<'_, AppState>,
+    prefs: SystemPreferences,
+) -> Result<SystemPreferences, String> {
+    system_settings::save_preferences(&state.db, prefs)
+}
+
+#[tauri::command]
+async fn get_storage_overview_cmd(state: State<'_, AppState>) -> Result<StorageOverview, String> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || system_settings::get_storage_overview(&db))
         .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_local_directory_cmd(path: String) -> Result<String, String> {
+    system_settings::open_directory_in_os(&path)
+}
+
+#[tauri::command]
+async fn clear_local_cache_cmd(state: State<'_, AppState>) -> Result<ClearCacheResult, String> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || system_settings::clear_download_caches(&db))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn compact_vault_db_cmd(state: State<'_, AppState>) -> Result<CompactDbResult, String> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let (before_bytes, after_bytes) = db.compact_and_checkpoint()?;
+        Ok(CompactDbResult {
+            before_bytes,
+            after_bytes,
+            saved_bytes: before_bytes.saturating_sub(after_bytes),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ==================== Asset Manager & Security Gate Commands ====================
@@ -1080,6 +1139,8 @@ pub fn run() {
     let proxy_for_boot = Arc::clone(&proxy);
     let proxy_for_exit = Arc::clone(&proxy);
     let db_for_archiver = Arc::clone(&db);
+    let db_for_boot = Arc::clone(&db);
+    let db_for_window = Arc::clone(&db);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -1110,6 +1171,15 @@ pub fn run() {
                     tokio::time::sleep(std::time::Duration::from_secs(300)).await;
                 }
             });
+
+            // Respect `--minimized` startup arg or `start_minimized` preference cleanly
+            let launch_minimized = std::env::args().any(|a| a == "--minimized")
+                || system_settings::load_preferences(&db_for_boot).start_minimized;
+            if launch_minimized {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
 
             // System Tray setup for lightweight always-on control tower
             let show_i = MenuItem::with_id(app, "show", "打开 CodeDeck", true, None::<&str>)?;
@@ -1151,6 +1221,15 @@ pub fn run() {
                 .build(app)?;
 
             Ok(())
+        })
+        .on_window_event(move |window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let prefs = system_settings::load_preferences(&db_for_window);
+                if prefs.close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_auth_state,
@@ -1229,6 +1308,12 @@ pub fn run() {
             import_config_bundle_cmd,
             check_app_update_cmd,
             download_install_update_cmd,
+            get_system_preferences_cmd,
+            save_system_preferences_cmd,
+            get_storage_overview_cmd,
+            open_local_directory_cmd,
+            clear_local_cache_cmd,
+            compact_vault_db_cmd,
             get_app_setting,
             set_app_setting,
             get_plaza_auth_token

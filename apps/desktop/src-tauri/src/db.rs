@@ -737,6 +737,29 @@ impl Database {
         Ok(results)
     }
 
+    pub fn compact_and_checkpoint(&self) -> Result<(u64, u64), String> {
+        let wal_path = self.db_path.with_file_name(format!(
+            "{}-wal",
+            self.db_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("vault.db")
+        ));
+        let size_now = || {
+            let db_sz = std::fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
+            let wal_sz = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+            db_sz + wal_sz
+        };
+        let before = size_now();
+        {
+            let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+                .map_err(|e| format!("压缩数据库失败: {e}"))?;
+        }
+        let after = size_now();
+        Ok((before, after))
+    }
+
     pub fn list_snapshot_agent_ids(&self) -> Result<std::collections::HashSet<String>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let mut stmt = conn
