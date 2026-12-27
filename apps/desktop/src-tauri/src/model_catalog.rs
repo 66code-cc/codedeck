@@ -53,6 +53,18 @@ const KNOWN_COMPAT_SUFFIXES: &[&str] = &[
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct OfficialModelSpec {
+    pub matched: bool,
+    pub family: String,
+    pub context_window: u64,
+    pub reasoning_levels: Vec<String>,
+    pub default_reasoning_level: String,
+    pub image_input: bool,
+    pub audio_input: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ProbedModelInfo {
     pub id: String,
     pub owned_by: Option<String>,
@@ -60,6 +72,10 @@ pub struct ProbedModelInfo {
     pub suggested_reasoning_levels: Vec<String>,
     pub suggested_default_reasoning: String,
     pub suggested_image_input: bool,
+    #[serde(default)]
+    pub suggested_audio_input: bool,
+    #[serde(default)]
+    pub official_spec_matched: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,6 +84,8 @@ pub struct ModelCatalogEntry {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub follow_official_defaults: bool,
     #[serde(default = "default_context_window")]
     pub context_window: u64,
     #[serde(default = "default_reasoning_levels")]
@@ -103,67 +121,159 @@ fn default_true() -> bool {
     true
 }
 
-/// Smart capability inference for probed models so users get accurate defaults out-of-the-box.
-pub fn infer_model_defaults(model_id: &str, api_context_window: Option<u64>) -> (u64, Vec<String>, String, bool) {
+/// Authoritative official capability table (context window, supported reasoning efforts,
+/// default reasoning effort, image & audio input) aligned with official vendor documentation
+/// and MIT CC Switch v4 model presets.
+pub fn resolve_official_model_spec(
+    model_id: &str,
+    api_context_window: Option<u64>,
+) -> OfficialModelSpec {
     let lower = model_id.trim().to_ascii_lowercase();
     let short = lower.rsplit('/').next().unwrap_or(&lower);
+    // Strip 66code relay tier suffixes (`-lite`, `-ent`, `-轻享`, `-默认`, `-企业`) for spec matching
+    let canonical = short
+        .trim_end_matches("-lite")
+        .trim_end_matches("-ent")
+        .trim_end_matches("-轻享")
+        .trim_end_matches("-默认")
+        .trim_end_matches("-企业");
 
-    let ctx = api_context_window.filter(|&v| v >= 4_096).unwrap_or_else(|| {
-        if short.starts_with("gemini-") {
-            1_000_000
-        } else if short.starts_with("gpt-6") || short.starts_with("gpt-5") {
-            272_000
-        } else if short.starts_with("claude-") {
-            200_000
-        } else if short.starts_with("grok-") {
-            256_000
-        } else if short.starts_with("deepseek-") || short.starts_with("glm-") || short.starts_with("kimi-") {
-            128_000
-        } else {
-            200_000
-        }
-    });
-
-    let (levels, def_level): (Vec<String>, String) = if short.starts_with("gpt-6") || short.starts_with("gpt-5") {
-        (
-            vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
-            "high".into(),
-        )
-    } else if short.starts_with("o1") || short.starts_with("o3") || short.starts_with("o4") {
-        (
-            vec!["low".into(), "medium".into(), "high".into()],
-            "high".into(),
-        )
-    } else if short.starts_with("claude-") {
-        (
-            vec!["none".into(), "low".into(), "medium".into(), "high".into(), "max".into()],
-            "high".into(),
-        )
-    } else if short.starts_with("gemini-") {
-        (
-            vec!["none".into(), "low".into(), "medium".into(), "high".into()],
-            "high".into(),
-        )
-    } else if short.starts_with("deepseek-") {
-        (
-            vec!["none".into(), "low".into(), "medium".into(), "high".into()],
-            "medium".into(),
-        )
-    } else {
-        (
-            vec!["none".into(), "low".into(), "medium".into(), "high".into()],
-            "high".into(),
-        )
+    let mk = |matched: bool,
+              family: &str,
+              ctx: u64,
+              levels: &[&str],
+              def: &str,
+              img: bool,
+              aud: bool| OfficialModelSpec {
+        matched,
+        family: family.into(),
+        context_window: api_context_window.filter(|&v| v >= 4_096).unwrap_or(ctx),
+        reasoning_levels: levels.iter().map(|s| (*s).to_string()).collect(),
+        default_reasoning_level: def.into(),
+        image_input: img,
+        audio_input: aud,
     };
 
-    // Known text-only coding/reasoning models default image_input = false; others fail open = true
-    let text_only = short.contains("deepseek-r1")
-        || short.contains("deepseek-chat")
-        || short.contains("deepseek-reasoner")
-        || short.contains("deepseek-v3")
-        || short.starts_with("qwen3-coder");
+    // OpenAI GPT-6 / GPT-5 / Codex series
+    if canonical.starts_with("gpt-6") || canonical.starts_with("gpt-5.6") {
+        return mk(true, "OpenAI GPT-6/5.6", 272_000, &["low", "medium", "high", "xhigh"], "high", true, false);
+    }
+    if canonical.starts_with("gpt-5.4") || canonical.starts_with("gpt-5.3") || canonical.starts_with("gpt-5.2") || canonical.starts_with("gpt-5.1") || canonical.starts_with("gpt-5") || canonical.starts_with("codex") {
+        let ctx = if canonical.starts_with("gpt-5.4") || canonical.starts_with("gpt-5.3") {
+            400_000
+        } else {
+            272_000
+        };
+        return mk(true, "OpenAI GPT-5 / Codex", ctx, &["low", "medium", "high", "xhigh"], "high", true, false);
+    }
+    if canonical.starts_with("gpt-4.1") {
+        return mk(true, "OpenAI GPT-4.1", 1_047_576, &["none"], "none", true, false);
+    }
+    if canonical.starts_with("gpt-4o-audio") {
+        return mk(true, "OpenAI GPT-4o Audio", 128_000, &["none"], "none", true, true);
+    }
+    if canonical.starts_with("gpt-4o") {
+        return mk(true, "OpenAI GPT-4o", 128_000, &["none"], "none", true, false);
+    }
+    if canonical.starts_with("o3") || canonical.starts_with("o4-mini") || canonical.starts_with("o1") {
+        let img = !canonical.starts_with("o1-mini");
+        return mk(true, "OpenAI o-series", 200_000, &["low", "medium", "high"], "high", img, false);
+    }
 
-    (ctx, levels, def_level, !text_only)
+    // Anthropic Claude series
+    if canonical.starts_with("claude-opus-5")
+        || canonical.starts_with("claude-sonnet-5")
+        || canonical.starts_with("claude-haiku-5")
+        || canonical.starts_with("claude-opus-4-6")
+        || canonical.starts_with("claude-sonnet-4-6")
+    {
+        let ctx = if canonical.contains("1m") { 1_000_000 } else { 200_000 };
+        return mk(true, "Anthropic Claude 4.6/5.5", ctx, &["none", "low", "medium", "high", "max"], "high", true, false);
+    }
+    if canonical.starts_with("claude-") {
+        let def = if canonical.contains("haiku") { "medium" } else { "high" };
+        return mk(true, "Anthropic Claude", 200_000, &["none", "low", "medium", "high"], def, true, false);
+    }
+
+    // Google Gemini series (native text + image + audio, 1M context)
+    if canonical.starts_with("gemini-") {
+        return mk(true, "Google Gemini", 1_048_576, &["none", "low", "medium", "high"], "high", true, true);
+    }
+
+    // DeepSeek series
+    if canonical.starts_with("deepseek-v4") || canonical == "deepseek-flash" {
+        let ctx = if canonical.contains("flash") { 1_000_000 } else { 256_000 };
+        return mk(true, "DeepSeek V4", ctx, &["none", "low", "medium", "high"], "high", true, false);
+    }
+    if canonical.starts_with("deepseek-r1") || canonical.starts_with("deepseek-reasoner") {
+        return mk(true, "DeepSeek R1", 128_000, &["low", "medium", "high"], "high", false, false);
+    }
+    if canonical.starts_with("deepseek-") {
+        return mk(true, "DeepSeek V3", 128_000, &["none", "low", "medium", "high"], "medium", false, false);
+    }
+
+    // xAI Grok series
+    if canonical.starts_with("grok-4") {
+        return mk(true, "xAI Grok 4", 256_000, &["none", "low", "medium", "high"], "high", true, false);
+    }
+    if canonical.starts_with("grok-") {
+        return mk(true, "xAI Grok 3", 131_072, &["none", "low", "medium", "high"], "high", false, false);
+    }
+
+    // Zhipu GLM series
+    if canonical.starts_with("glm-5") {
+        return mk(true, "Zhipu GLM-5", 200_000, &["none", "low", "medium", "high"], "high", true, false);
+    }
+    if canonical.starts_with("glm-4.7") || canonical.starts_with("glm-4.6") {
+        return mk(true, "Zhipu GLM-4.6/4.7", 200_000, &["none", "low", "medium", "high"], "high", canonical.contains('v'), false);
+    }
+    if canonical.starts_with("glm-") {
+        return mk(true, "Zhipu GLM", 128_000, &["none", "low", "medium", "high"], "medium", canonical.contains('v'), false);
+    }
+
+    // Moonshot Kimi series
+    if canonical.starts_with("kimi-k3") || canonical.starts_with("kimi-k2.5") {
+        return mk(true, "Moonshot Kimi K2.5/K3", 262_144, &["none", "low", "medium", "high"], "high", true, false);
+    }
+    if canonical.starts_with("kimi-") {
+        return mk(true, "Moonshot Kimi", 131_072, &["none", "low", "medium", "high"], "high", false, false);
+    }
+
+    // MiniMax series (aligned with MIT CC Switch presets)
+    if canonical.starts_with("minimax-m4") || canonical.starts_with("minimax-m3") {
+        return mk(true, "MiniMax M3/M4", 1_000_000, &["low", "medium", "high", "xhigh", "max"], "high", true, false);
+    }
+    if canonical.starts_with("minimax-") {
+        return mk(true, "MiniMax", 204_800, &["low", "medium", "high"], "high", false, false);
+    }
+
+    // Alibaba Qwen series
+    if canonical.starts_with("qwen3-coder") {
+        return mk(true, "Qwen3 Coder", 262_144, &["none", "low", "medium", "high"], "high", false, false);
+    }
+    if canonical.starts_with("qwen") && canonical.contains("vl") {
+        return mk(true, "Qwen VL", 262_144, &["none", "low", "medium", "high"], "medium", true, false);
+    }
+    if canonical.starts_with("qwen") {
+        return mk(true, "Qwen", 262_144, &["none", "low", "medium", "high"], "high", false, false);
+    }
+
+    // StepFun series
+    if canonical.starts_with("step-5") {
+        return mk(true, "StepFun Step 5", 1_000_000, &["low", "medium", "high", "xhigh", "max"], "high", true, false);
+    }
+    if canonical.starts_with("step-3") {
+        return mk(true, "StepFun Step 3", 262_144, &["low", "medium", "high"], "high", true, false);
+    }
+
+    // Unknown custom model fallback (still clean & conservative)
+    mk(false, "Custom", 128_000, &["none", "low", "medium", "high"], "high", true, false)
+}
+
+/// Smart capability inference for probed models so users get accurate defaults out-of-the-box.
+pub fn infer_model_defaults(model_id: &str, api_context_window: Option<u64>) -> (u64, Vec<String>, String, bool) {
+    let spec = resolve_official_model_spec(model_id, api_context_window);
+    (spec.context_window, spec.reasoning_levels, spec.default_reasoning_level, spec.image_input)
 }
 
 pub fn sanitize_catalog_entries(entries: Vec<ModelCatalogEntry>) -> Vec<ModelCatalogEntry> {
@@ -180,6 +290,16 @@ pub fn sanitize_catalog_entries(entries: Vec<ModelCatalogEntry>) -> Vec<ModelCat
             .display_name
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+
+        if e.follow_official_defaults {
+            let spec = resolve_official_model_spec(&e.model, None);
+            e.context_window = spec.context_window;
+            e.reasoning_levels = spec.reasoning_levels;
+            e.default_reasoning_level = spec.default_reasoning_level;
+            e.image_input = spec.image_input;
+            e.audio_input = spec.audio_input;
+        }
+
         if e.context_window < 4_096 {
             e.context_window = 128_000;
         } else if e.context_window > 4_000_000 {
@@ -456,14 +576,16 @@ fn parse_models_response(
                 continue;
             }
             let api_ctx = m.context_window.or(m.context_length).or(m.max_context_length);
-            let (ctx, levels, def_level, img) = infer_model_defaults(&id, api_ctx);
+            let spec = resolve_official_model_spec(&id, api_ctx);
             items.push(ProbedModelInfo {
                 id,
                 owned_by: m.owned_by,
-                suggested_context_window: ctx,
-                suggested_reasoning_levels: levels,
-                suggested_default_reasoning: def_level,
-                suggested_image_input: img,
+                suggested_context_window: spec.context_window,
+                suggested_reasoning_levels: spec.reasoning_levels,
+                suggested_default_reasoning: spec.default_reasoning_level,
+                suggested_image_input: spec.image_input,
+                suggested_audio_input: spec.audio_input,
+                official_spec_matched: spec.matched,
             });
         }
     } else if let Some(Value::Array(arr)) = resp.models {
@@ -488,14 +610,16 @@ fn parse_models_response(
                 .get("context_window")
                 .or_else(|| m.get("inputTokenLimit"))
                 .and_then(Value::as_u64);
-            let (ctx, levels, def_level, img) = infer_model_defaults(&id, api_ctx);
+            let spec = resolve_official_model_spec(&id, api_ctx);
             items.push(ProbedModelInfo {
                 id,
                 owned_by: m.get("owned_by").and_then(Value::as_str).map(str::to_string),
-                suggested_context_window: ctx,
-                suggested_reasoning_levels: levels,
-                suggested_default_reasoning: def_level,
-                suggested_image_input: img,
+                suggested_context_window: spec.context_window,
+                suggested_reasoning_levels: spec.reasoning_levels,
+                suggested_default_reasoning: spec.default_reasoning_level,
+                suggested_image_input: spec.image_input,
+                suggested_audio_input: spec.audio_input,
+                official_spec_matched: spec.matched,
             });
         }
     }
@@ -709,6 +833,7 @@ mod tests {
                 ModelCatalogEntry {
                     model: "gpt-6.1-sol".into(),
                     display_name: Some("GPT-6.1 Sol".into()),
+                    follow_official_defaults: false,
                     context_window: 400_000,
                     reasoning_levels: vec!["xhigh".into(), "low".into(), "bogus".into(), "high".into()],
                     default_reasoning_level: "high".into(),
@@ -719,6 +844,7 @@ mod tests {
                 ModelCatalogEntry {
                     model: "deepseek-v4.1-flash".into(),
                     display_name: None,
+                    follow_official_defaults: false,
                     context_window: 128_000,
                     reasoning_levels: vec!["none".into(), "medium".into()],
                     default_reasoning_level: "invalid-level".into(),
@@ -766,5 +892,40 @@ mod tests {
         assert_eq!(chat_only.len(), 2);
         assert_eq!(chat_only[0].id, "claude-sonnet-5-5");
         assert_eq!(chat_only[1].id, "gpt-6.1-sol");
+    }
+
+    #[test]
+    fn follow_official_defaults_applies_accurate_vendor_specs() {
+        let entries = sanitize_catalog_entries(vec![
+            ModelCatalogEntry {
+                model: "gemini-2.5-pro".into(),
+                display_name: None,
+                follow_official_defaults: true,
+                context_window: 32_000,
+                reasoning_levels: vec!["none".into()],
+                default_reasoning_level: "none".into(),
+                image_input: false,
+                audio_input: false,
+                is_default: true,
+            },
+            ModelCatalogEntry {
+                model: "deepseek-r1".into(),
+                display_name: None,
+                follow_official_defaults: true,
+                context_window: 999_999,
+                reasoning_levels: vec!["none".into()],
+                default_reasoning_level: "none".into(),
+                image_input: true,
+                audio_input: true,
+                is_default: false,
+            },
+        ]);
+        assert_eq!(entries[0].context_window, 1_048_576);
+        assert!(entries[0].image_input);
+        assert!(entries[0].audio_input);
+        assert_eq!(entries[1].context_window, 128_000);
+        assert!(!entries[1].image_input);
+        assert!(!entries[1].audio_input);
+        assert_eq!(entries[1].reasoning_levels, vec!["low", "medium", "high"]);
     }
 }

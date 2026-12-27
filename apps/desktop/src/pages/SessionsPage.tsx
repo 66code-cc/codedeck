@@ -12,6 +12,7 @@ import {
   Play,
 } from 'lucide-react'
 import { ipc, type HandoffPackage } from '@/lib/ipc'
+import { useI18n } from '@/lib/i18n'
 import type { ArchivedMessage, ArchivedSessionSummary, DetectedAgentStatus } from '@codedeck/shared/types'
 
 interface SessionsPageProps {
@@ -25,6 +26,7 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
   onLaunchHandoff,
   onToast,
 }) => {
+  const { pick } = useI18n()
   const [query, setQuery] = useState('')
   const [agentFilter, setAgentFilter] = useState('all')
   const [sessions, setSessions] = useState<ArchivedSessionSummary[]>([])
@@ -123,10 +125,10 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
       >
         <div className="p-3.5 flex flex-col gap-2.5" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
           <div className="flex items-center justify-between">
-            <h1 className="text-[14px] font-semibold text-fg">历史对话记录</h1>
+            <h1 className="text-[14px] font-semibold text-fg">{pick('历史对话记录', 'Session Archive')}</h1>
             <button onClick={handleScanDisk} disabled={scanning} className="btn-secondary !h-7 !px-2.5 text-[12px]">
               <RefreshCw size={12} className={scanning ? 'animate-spin' : ''} />
-              <span>{scanning ? '同步中' : '刷新记录'}</span>
+              <span>{scanning ? pick('同步中', 'Syncing') : pick('刷新记录', 'Rescan')}</span>
             </button>
           </div>
 
@@ -135,7 +137,7 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索历史对话内容..."
+              placeholder={pick('搜索历史对话内容...', 'Search conversations...')}
               className="input-field !h-8 !pl-8"
             />
           </div>
@@ -146,7 +148,7 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
               onChange={(e) => setAgentFilter(e.target.value)}
               className="input-field !h-7 text-[12px]"
             >
-              <option value="all">全部 Agent ({sessions.length})</option>
+              <option value="all">{pick(`全部 Agent (${sessions.length})`, `All Agents (${sessions.length})`)}</option>
               <option value="claude-code">Claude Code</option>
               <option value="codex">Codex CLI</option>
               <option value="opencode">OpenCode</option>
@@ -156,10 +158,10 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
             <span
               className="badge-pill shrink-0"
               style={{ background: 'var(--success-soft)', color: 'var(--success-text)' }}
-              title="所有对话正文 100% 留存本机 SQLite，绝不上传（已预留 V2 加密云同步结构）"
+              title={pick('所有对话正文 100% 留存本机 SQLite，绝不上传', 'All transcripts stay 100% local in SQLite')}
             >
               <Lock size={10} />
-              仅本机
+              {pick('仅本机', 'Local Only')}
             </span>
           </div>
         </div>
@@ -192,7 +194,10 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
           })}
           {sessions.length === 0 && (
             <div className="py-12 px-4 text-center text-[12.5px] text-fg-tertiary">
-              点击上方「扫描本机日志」自动归档 Claude Code / Codex / OpenCode / Kimi Code 历史会话，永久防 30 天清理。
+              {pick(
+                '点击上方「刷新记录」自动归档 Claude Code / Codex / OpenCode / Kimi Code 历史会话，永久防 30 天清理。',
+                'Click "Rescan" above to archive local Claude Code, Codex, OpenCode & Kimi Code sessions permanently.',
+              )}
             </div>
           )}
         </div>
@@ -215,7 +220,7 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
                       style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }}
                     >
                       <Shield size={10} />
-                      永久留档
+                      {pick('永久留档', 'Archived')}
                     </span>
                   )}
                 </div>
@@ -235,11 +240,11 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
                 </button>
                 <button onClick={handleResumeNative} className="btn-secondary !h-8 text-[12px]">
                   <Play size={13} />
-                  <span>继续原会话</span>
+                  <span>{pick('继续原会话', 'Resume')}</span>
                 </button>
                 <button onClick={handlePrepareHandoff} className="btn-primary !h-8 text-[12px]">
                   <ArrowRightLeft size={13} />
-                  <span>跨 Agent 接力</span>
+                  <span>{pick('跨 Agent 接力', 'Handoff')}</span>
                 </button>
               </div>
             </div>
@@ -299,7 +304,10 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
           </>
         ) : (
           <div className="flex-1 flex items-center justify-center text-[13px] text-fg-tertiary">
-            在左侧选择一条历史会话查看详情或发起跨 Agent 接力
+            {pick(
+              '在左侧选择一条历史会话查看详情或发起跨 Agent 接力',
+              'Select a conversation on the left to inspect or hand off to another agent',
+            )}
           </div>
         )}
       </div>

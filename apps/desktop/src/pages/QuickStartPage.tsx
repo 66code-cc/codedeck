@@ -13,15 +13,18 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { ipc, type AuthState } from '@/lib/ipc'
+import { useI18n } from '@/lib/i18n'
 import { OfficialDownloadModal } from '@/components/OfficialDownloadModal'
 import type { NavTab } from '@/components/Sidebar'
-import type { AppUpdateInfo, DetectedAgentStatus, ProviderConfig } from '@codedeck/shared/types'
+import type { AppUpdateInfo, DetectedAgentStatus, ProviderConfig, ProxyStatus } from '@codedeck/shared/types'
 
 interface QuickStartPageProps {
   auth: AuthState | null
   agents: DetectedAgentStatus[]
   agentsDetecting?: boolean
   providers: ProviderConfig[]
+  activeProviderId?: string
+  proxy?: ProxyStatus | null
   updateInfo: AppUpdateInfo | null
   updatingApp?: boolean
   updateProgress?: number | null
@@ -41,6 +44,8 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   agents,
   agentsDetecting = false,
   providers,
+  activeProviderId,
+  proxy,
   updateInfo,
   updatingApp = false,
   updateProgress = null,
@@ -51,6 +56,7 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   onRefreshAll,
   onToast,
 }) => {
+  const { pick } = useI18n()
   const usableProviders = useMemo(
     () => providers.filter((p) => p.enabled && Boolean(p.apiKeyMasked)),
     [providers],
@@ -153,7 +159,11 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   }
 
   const ensureActiveProviderId = async (): Promise<string | null> => {
+    const preferred = activeProviderId
+      ? usableProviders.find((p) => p.id === activeProviderId)
+      : null
     const existing =
+      preferred ||
       (auth?.loggedIn ? usableProviders.find((p) => p.id === '66code-official') : null) ||
       usableProviders[0] ||
       null
@@ -203,13 +213,13 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
           await ipc.applyAgentConfig({
             agentId: item.adapter.id,
             providerId,
-            useLocalProxy: false,
+            useLocalProxy: Boolean(proxy?.globalTakeoverEnabled),
           })
           configApplied = true
         } catch (cfgErr) {
           const errMsg = String(cfgErr)
           setConfigWarningItem({ item, error: errMsg })
-          onToast(`自动配置未完成：${errMsg}`, 'error')
+          onToast(pick(`自动配置未完成：${errMsg}`, `Auto-config failed: ${errMsg}`), 'error')
           return
         }
       }
@@ -220,8 +230,14 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
       setStep(3)
       onToast(
         configApplied
-          ? `已自动写好 Key 配置并启动 ${item.adapter.name}`
-          : `已注入环境并启动 ${item.adapter.name}`,
+          ? pick(
+              `已自动写好 Key 配置并启动 ${item.adapter.name}`,
+              `Configured key & launched ${item.adapter.name}`,
+            )
+          : pick(
+              `已注入环境并启动 ${item.adapter.name}`,
+              `Injected environment & launched ${item.adapter.name}`,
+            ),
         'success',
       )
     } catch (err) {
@@ -268,9 +284,9 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   }
 
   const stepItems: Array<{ num: 1 | 2 | 3; label: string; done: boolean }> = [
-    { num: 1, label: '填写密钥', done: hasKey },
-    { num: 2, label: '选择工具', done: Boolean(launchedToolName) },
-    { num: 3, label: '开始使用', done: step === 3 },
+    { num: 1, label: pick('填写密钥', 'Connect Key'), done: hasKey },
+    { num: 2, label: pick('选择工具', 'Pick Tool'), done: Boolean(launchedToolName) },
+    { num: 3, label: pick('开始使用', 'Ready'), done: step === 3 },
   ]
 
   return (
@@ -356,10 +372,13 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
         {step === 1 && (
           <section key="stage-1" className="w-full max-w-[540px] flex flex-col items-center step-stage-enter">
             <h1 className="text-[26px] font-semibold tracking-tight text-fg text-center">
-              先准备你的 API 密钥
+              {pick('先准备你的 API 密钥', 'Connect Your API Key First')}
             </h1>
             <p className="text-[13.5px] text-fg-secondary text-center mt-2">
-              选择一种方式接入，后续工具会自动配置好，不用再手改任何文件
+              {pick(
+                '选择一种方式接入，后续工具会自动配置好，不用再手改任何文件',
+                'Choose one option below. CodeDeck configures your local tools automatically.',
+              )}
             </p>
 
             <div className="mt-8 w-full grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -380,17 +399,19 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
                     className="badge-pill"
                     style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }}
                   >
-                    推荐
+                    {pick('推荐', 'Recommended')}
                   </span>
                 </div>
                 <div>
-                  <div className="text-[15px] font-semibold text-fg">登录 66code 账号</div>
+                  <div className="text-[15px] font-semibold text-fg">
+                    {pick('登录 66code 账号', 'Sign in to 66code')}
+                  </div>
                   <div className="text-[12.5px] text-fg-secondary mt-1">
-                    自动同步 Key、余额与全系主流模型
+                    {pick('自动同步 Key、余额与全系主流模型', 'Auto-sync keys, balance & all flagship models')}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 text-[12.5px] font-medium" style={{ color: 'var(--accent-text)' }}>
-                  <span>立即登录</span>
+                  <span>{pick('立即登录', 'Sign In')}</span>
                   <ArrowRight size={13} />
                 </div>
               </button>
@@ -407,13 +428,15 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
                   <KeyRound size={18} />
                 </span>
                 <div>
-                  <div className="text-[15px] font-semibold text-fg">使用自定义 Key</div>
+                  <div className="text-[15px] font-semibold text-fg">
+                    {pick('使用自定义 Key', 'Use Custom API Key')}
+                  </div>
                   <div className="text-[12.5px] text-fg-secondary mt-1">
-                    填入任意官方或第三方 Base URL + API Key
+                    {pick('填入任意官方或第三方 Base URL + API Key', 'Enter any official or third-party Base URL + Key')}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 text-[12.5px] font-medium text-fg-secondary">
-                  <span>填写密钥</span>
+                  <span>{pick('填写密钥', 'Enter Key')}</span>
                   <ArrowRight size={13} />
                 </div>
               </button>
@@ -462,10 +485,13 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
         {step === 2 && (
           <section key="stage-2" className="w-full flex flex-col items-center step-stage-enter">
             <h1 className="text-[24px] font-semibold tracking-tight text-fg text-center">
-              选择你想使用的 AI 工具
+              {pick('选择你想使用的 AI 工具', 'Choose Your AI Tool')}
             </h1>
             <p className="text-[13px] text-fg-secondary text-center mt-1.5">
-              本机已安装的工具可直接一键启动；未安装的提供官方正版渠道下载
+              {pick(
+                '本机已安装的工具可直接一键启动；未安装的提供官方正版渠道下载',
+                'Launch installed tools in one click with auto-configured keys, or download official builds.',
+              )}
             </p>
 
             {/* P1-4: Explicit non-silent warning banner if auto-config failed */}
@@ -540,7 +566,11 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
                               : 'var(--text-tertiary)',
                           }}
                         >
-                          {item.installed ? '已安装' : agentsDetecting ? '检测中...' : '官方下载'}
+                          {item.installed
+                            ? pick('已安装', 'Installed')
+                            : agentsDetecting
+                              ? pick('检测中...', 'Scanning...')
+                              : pick('官方下载', 'Official')}
                         </span>
                       </div>
                       <p className="text-[12px] text-fg-secondary mt-2 line-clamp-2">
@@ -564,7 +594,9 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
                                 : 'var(--text-tertiary)',
                           }}
                         >
-                          {item.adapter.config.format !== 'none' ? '自动配 Key' : '环境注入'}
+                          {item.adapter.config.format !== 'none'
+                            ? pick('自动配 Key', 'Auto Key')
+                            : pick('环境注入', 'Env Inject')}
                         </span>
                       </span>
                       {item.installed ? (
@@ -578,9 +610,9 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
                           <span>
                             {isLaunching
                               ? item.adapter.config.format !== 'none'
-                                ? '配通启动...'
-                                : '启动中...'
-                              : '一键启动'}
+                                ? pick('配通启动...', 'Launching...')
+                                : pick('启动中...', 'Starting...')
+                              : pick('一键启动', 'Launch')}
                           </span>
                         </button>
                       ) : (
@@ -590,7 +622,7 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
                           className="btn-secondary !h-8 !px-3 text-[12.5px]"
                         >
                           <Download size={12} />
-                          <span>官方下载</span>
+                          <span>{pick('官方下载', 'Download')}</span>
                         </button>
                       )}
                     </div>
@@ -609,8 +641,11 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
                 {showAllTools ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                 <span>
                   {showAllTools
-                    ? '收起列表'
-                    : `更多工具（含 Google Gemini、Grok Build、Cursor 等共 ${agents.length} 款）`}
+                    ? pick('收起列表', 'Show Less')
+                    : pick(
+                        `更多工具（含 Google Gemini、Grok Build、Cursor 等共 ${agents.length} 款）`,
+                        `More Tools (${agents.length} total incl. Gemini, Grok Build, Cursor)`,
+                      )}
                 </span>
               </button>
             </div>
@@ -626,23 +661,31 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
               <Check size={24} />
             </div>
             <h1 className="text-[24px] font-semibold tracking-tight text-fg">
-              {launchedToolName ? `${launchedToolName} 已就绪` : '一切准备就绪'}
+              {launchedToolName
+                ? pick(`${launchedToolName} 已就绪`, `${launchedToolName} Ready`)
+                : pick('一切准备就绪', 'All Set')}
             </h1>
             <p className="text-[13.5px] text-fg-secondary mt-2">
               {launchedConfigApplied
-                ? '密钥与工具已经配通，你可以直接使用，或随时切换其它 AI 工具与广场技能'
-                : '已直接启动本地应用（沿用该工具原有配置），你可以随时切换其它 AI 工具或逛逛技能广场'}
+                ? pick(
+                    '密钥与工具已经配通，你可以直接使用，或随时切换其它 AI 工具与广场技能',
+                    'Your key is configured and the app is running. Switch tools or browse skills anytime.',
+                  )
+                : pick(
+                    '已直接启动本地应用（沿用该工具原有配置），你可以随时切换其它 AI 工具或逛逛技能广场',
+                    'Local app launched with its existing profile. Switch tools or browse the Plaza anytime.',
+                  )}
             </p>
             <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
               <button type="button" onClick={() => setStep(2)} className="btn-secondary">
-                <span>切换 / 启动其它工具</span>
+                <span>{pick('切换 / 启动其它工具', 'Launch Another Tool')}</span>
               </button>
               <button type="button" onClick={() => onNavigate('workspace')} className="btn-primary">
-                <span>进入工作台</span>
+                <span>{pick('进入工作台', 'Open Workspace')}</span>
                 <ArrowRight size={14} />
               </button>
               <button type="button" onClick={() => onNavigate('plaza')} className="btn-ghost">
-                <span>逛逛技能广场</span>
+                <span>{pick('逛逛技能广场', 'Browse Plaza')}</span>
               </button>
             </div>
           </section>

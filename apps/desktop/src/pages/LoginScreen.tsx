@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { KeyRound, ArrowRight, Sun, Moon, Github, Globe, ShieldCheck, ArrowLeft, Loader2, MessageSquareWarning } from 'lucide-react'
 import { BrandMark } from '@/components/BrandMark'
 import { ipc } from '@/lib/ipc'
+import { useI18n } from '@/lib/i18n'
 import type { SixSixCodeUser } from '@codedeck/shared/types'
 
 interface LoginScreenProps {
@@ -21,6 +22,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onSkip,
   onToast,
 }) => {
+  const { pick } = useI18n()
   const [mode, setMode] = useState<'66code' | 'custom'>('66code')
 
   // 66code email + 2FA login
@@ -198,11 +200,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         <div className="flex items-center gap-1.5">
           <button onClick={onOpenFeedback} className="btn-ghost !h-8 text-[12px]">
             <MessageSquareWarning size={14} style={{ color: 'var(--brand)' }} />
-            <span>问题反馈</span>
+            <span>{pick('问题反馈', 'Feedback')}</span>
           </button>
           <button onClick={onToggleTheme} className="btn-ghost !h-8 text-[12px]">
             {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-            <span>{theme === 'dark' ? '浅色' : '深色'}</span>
+            <span>{theme === 'dark' ? pick('浅色', 'Light') : pick('深色', 'Dark')}</span>
           </button>
         </div>
       </header>
@@ -214,10 +216,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <BrandMark size={44} />
           </div>
           <h1 className="text-[26px] font-semibold tracking-tight text-fg text-center">
-            欢迎使用 CodeDeck
+            {pick('欢迎使用 CodeDeck', 'Welcome to CodeDeck')}
           </h1>
           <p className="text-[13.5px] text-fg-secondary text-center mt-1.5">
-            连接账号或填入密钥，一键启动你的全部 AI 工具
+            {pick('连接账号或填入密钥，一键启动你的全部 AI 工具', 'Connect your account or API key to launch all AI tools in one click')}
           </p>
 
           {/* Clean Mode Segmented Switcher */}
@@ -237,7 +239,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 color: mode === '66code' ? 'var(--text-primary)' : 'var(--text-secondary)',
               }}
             >
-              66code 账号登录
+              {pick('66code 账号登录', '66code Account')}
             </button>
             <button
               type="button"
@@ -251,7 +253,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 color: mode === 'custom' ? 'var(--text-primary)' : 'var(--text-secondary)',
               }}
             >
-              自定义 Key + Base URL
+              {pick('自定义 Key + Base URL', 'Custom Key + URL')}
             </button>
           </div>
 
@@ -301,7 +303,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               ) : (
                 <form onSubmit={handle66codeLogin} className="flex flex-col gap-3.5">
                   <div>
-                    <label className="text-[12px] text-fg-secondary block mb-1.5">邮箱</label>
+                    <label className="text-[12px] text-fg-secondary block mb-1.5">{pick('邮箱', 'Email')}</label>
                     <input
                       type="email"
                       value={email}
@@ -312,23 +314,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="text-[12px] text-fg-secondary block mb-1.5">密码</label>
+                    <label className="text-[12px] text-fg-secondary block mb-1.5">{pick('密码', 'Password')}</label>
                     <input
                       type="password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="输入 66code 登录密码"
+                      placeholder={pick('输入 66code 登录密码', 'Enter your 66code password')}
                       className="input-field !h-10"
                     />
                   </div>
                   <button type="submit" disabled={submitting} className="btn-primary !h-10 w-full mt-1">
-                    <span>{submitting ? '正在登录...' : '登录 66code'}</span>
+                    <span>{submitting ? pick('正在登录...', 'Signing in...') : pick('登录 66code', 'Sign in to 66code')}</span>
                     <ArrowRight size={15} />
                   </button>
 
                   <div className="flex items-center gap-3 my-1">
                     <div className="h-px flex-1" style={{ background: 'var(--border-subtle)' }} />
-                    <span className="text-[11.5px] text-fg-tertiary">或第三方一键登录</span>
+                    <span className="text-[11.5px] text-fg-tertiary">{pick('或第三方一键登录', 'Or continue with')}</span>
                     <div className="h-px flex-1" style={{ background: 'var(--border-subtle)' }} />
                   </div>
 

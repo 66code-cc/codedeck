@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { Sidebar, type NavTab } from '@/components/Sidebar'
 import { CommandPalette } from '@/components/CommandPalette'
 import { FeedbackModal } from '@/components/FeedbackModal'
+import { RechargeModal } from '@/components/RechargeModal'
 import { LoginScreen } from '@/pages/LoginScreen'
 import { QuickStartPage } from '@/pages/QuickStartPage'
 import { WorkspacePage } from '@/pages/WorkspacePage'
@@ -18,7 +19,7 @@ import {
   type SystemPreferences,
 } from '@/lib/ipc'
 import { INITIAL_BUILTIN_AGENTS } from '@/lib/builtinAdapters'
-import type { Locale } from '@/lib/i18n'
+import { I18nProvider, type Locale } from '@/lib/i18n'
 import type { AppUpdateInfo, DetectedAgentStatus, ProviderConfig, ProxyStatus } from '@codedeck/shared/types'
 
 interface ToastItem {
@@ -44,11 +45,15 @@ export const App: React.FC = () => {
       : 'quickstart'
   })
   const [collapsed, setCollapsed] = useState(false)
-  const [prefs, setPrefs] = useState<SystemPreferences>(() => ({
-    ...DEFAULT_SYSTEM_PREFS,
-    themeMode:
-      new URLSearchParams(window.location.search).get('theme') === 'light' ? 'light' : 'dark',
-  }))
+  const [prefs, setPrefs] = useState<SystemPreferences>(() => {
+    const params = new URLSearchParams(window.location.search)
+    const urlLang = params.get('lang')
+    return {
+      ...DEFAULT_SYSTEM_PREFS,
+      themeMode: params.get('theme') === 'light' ? 'light' : 'dark',
+      locale: urlLang === 'en' ? 'en' : 'zh',
+    }
+  })
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -59,6 +64,8 @@ export const App: React.FC = () => {
   const locale: Locale = prefs.locale
   const [cmdOpen, setCmdOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const [rechargeOpen, setRechargeOpen] = useState(false)
+  const [activeProviderId, setActiveProviderId] = useState<string>('66code-official')
 
   const [bootChecked, setBootChecked] = useState(false)
   const [forceLoginScreen, setForceLoginScreen] = useState(
@@ -111,8 +118,22 @@ export const App: React.FC = () => {
   }, [])
 
   const refreshProviders = useCallback(async () => {
-    setProviders(await ipc.listProviders())
+    const [list, activeId] = await Promise.all([
+      ipc.listProviders(),
+      ipc.getActiveProvider().catch(() => '66code-official'),
+    ])
+    setProviders(list)
+    setActiveProviderId(activeId)
   }, [])
+
+  const handleSelectActiveProvider = useCallback(
+    async (providerId: string) => {
+      const next = await ipc.setActiveProvider(providerId)
+      setActiveProviderId(next)
+      await refreshProviders()
+    },
+    [refreshProviders],
+  )
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return
@@ -176,10 +197,16 @@ export const App: React.FC = () => {
     void ipc
       .getSystemPreferences()
       .then((loaded) => {
-        const urlTheme = new URLSearchParams(window.location.search).get('theme')
-        const effective = urlTheme === 'light' || urlTheme === 'dark'
-          ? { ...loaded, themeMode: urlTheme as 'light' | 'dark' }
-          : loaded
+        const params = new URLSearchParams(window.location.search)
+        const urlTheme = params.get('theme')
+        const urlLang = params.get('lang')
+        let effective =
+          urlTheme === 'light' || urlTheme === 'dark'
+            ? { ...loaded, themeMode: urlTheme as 'light' | 'dark' }
+            : loaded
+        if (urlLang === 'en' || urlLang === 'zh') {
+          effective = { ...effective, locale: urlLang }
+        }
         autoCheck = effective.autoCheckUpdates
         setPrefs(effective)
       })
@@ -391,7 +418,7 @@ export const App: React.FC = () => {
 
   if (showLoginGate) {
     return (
-      <>
+      <I18nProvider locale={locale}>
         <LoginScreen
           theme={theme}
           onToggleTheme={toggleThemeQuick}
@@ -433,143 +460,162 @@ export const App: React.FC = () => {
           onToast={pushToast}
         />
         {toastPortal}
-      </>
+      </I18nProvider>
     )
   }
 
   return (
-    <div className="h-full w-full flex overflow-hidden bg-surface-0 text-fg">
-      <Sidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        collapsed={collapsed}
-        onToggleCollapse={() => setCollapsed((v) => !v)}
-        theme={theme}
-        onToggleTheme={toggleThemeQuick}
-        locale={locale}
-        onToggleLocale={toggleLocaleQuick}
-        auth={auth}
-        proxy={proxy}
-        updateInfo={updateInfo}
-        checkingUpdate={checkingUpdate}
-        updatingApp={updatingApp}
-        updateProgress={updateProgress}
-        onCheckUpdate={handleCheckUpdate}
-        onPerformUpdate={handlePerformUpdate}
-        onOpenCommand={() => setCmdOpen(true)}
-        onOpenFeedback={() => setFeedbackOpen(true)}
-      />
+    <I18nProvider locale={locale}>
+      <div className="h-full w-full flex overflow-hidden bg-surface-0 text-fg">
+        <Sidebar
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          collapsed={collapsed}
+          onToggleCollapse={() => setCollapsed((v) => !v)}
+          theme={theme}
+          onToggleTheme={toggleThemeQuick}
+          locale={locale}
+          onToggleLocale={toggleLocaleQuick}
+          auth={auth}
+          proxy={proxy}
+          updateInfo={updateInfo}
+          checkingUpdate={checkingUpdate}
+          updatingApp={updatingApp}
+          updateProgress={updateProgress}
+          onCheckUpdate={handleCheckUpdate}
+          onPerformUpdate={handlePerformUpdate}
+          onOpenCommand={() => setCmdOpen(true)}
+          onOpenFeedback={() => setFeedbackOpen(true)}
+          onOpenRecharge={() => setRechargeOpen(true)}
+        />
 
-      <main className="flex-1 min-w-0 h-full overflow-hidden">
-        {activeTab === 'quickstart' && (
-          <QuickStartPage
-            auth={auth}
-            agents={agents}
-            agentsDetecting={agentsDetecting}
-            providers={providers}
-            updateInfo={updateInfo}
-            updatingApp={updatingApp}
-            updateProgress={updateProgress}
-            onPerformUpdate={handlePerformUpdate}
-            onNavigate={setActiveTab}
-            onOpenLogin={() => setForceLoginScreen(true)}
-            onLaunchCliInWorkspace={handleLaunchCliInWorkspace}
-            onRefreshAll={async () => {
-              await Promise.all([refreshAuth(), refreshProxy(), refreshAgents(true), refreshProviders()])
-            }}
-            onToast={pushToast}
-          />
-        )}
-        {activeTab === 'workspace' && (
-          <WorkspacePage
-            auth={auth}
-            agents={agents}
-            providers={providers}
-            pendingHandoff={pendingHandoff}
-            onConsumeHandoff={() => setPendingHandoff(null)}
-            onToast={pushToast}
-          />
-        )}
-        {activeTab === 'agents' && (
-          <AgentsPage
-            auth={auth}
-            agents={agents}
-            providers={providers}
-            onLaunchCliInWorkspace={handleLaunchCliInWorkspace}
-            onRefreshAgents={() => refreshAgents(true)}
-            onToast={pushToast}
-          />
-        )}
-        {activeTab === 'router' && (
-          <RouterPage
-            proxy={proxy}
-            providers={providers}
-            onRefreshProxy={refreshProxy}
-            onToast={pushToast}
-          />
-        )}
-        {activeTab === 'plaza' && (
-          <PlazaPage
-            auth={auth}
-            agents={agents}
-            onOpenLogin={() => setForceLoginScreen(true)}
-            onToast={pushToast}
-          />
-        )}
-        {activeTab === 'sessions' && (
-          <SessionsPage
-            agents={agents}
-            onLaunchHandoff={(handoff) => {
-              setPendingHandoff(handoff)
-              setActiveTab('workspace')
-            }}
-            onToast={pushToast}
-          />
-        )}
-        {activeTab === 'account' && (
-          <AccountPage
-            auth={auth}
-            providers={providers}
-            onOpenLogin={() => setForceLoginScreen(true)}
-            onRefreshAuth={refreshAuth}
-            onRefreshProviders={refreshProviders}
-            onToast={pushToast}
-          />
-        )}
-        {activeTab === 'settings' && (
-          <SettingsPage
-            prefs={prefs}
-            updateInfo={updateInfo}
-            checkingUpdate={checkingUpdate}
-            updatingApp={updatingApp}
-            updateProgress={updateProgress}
-            onUpdatePrefs={updateSystemPrefs}
-            onCheckUpdate={handleCheckUpdate}
-            onPerformUpdate={handlePerformUpdate}
-            onRescanAgents={() => refreshAgents(true)}
-            onOpenFeedback={() => setFeedbackOpen(true)}
-            onToast={pushToast}
-          />
-        )}
-      </main>
+        <main className="flex-1 min-w-0 h-full overflow-hidden">
+          {activeTab === 'quickstart' && (
+            <QuickStartPage
+              auth={auth}
+              agents={agents}
+              agentsDetecting={agentsDetecting}
+              providers={providers}
+              activeProviderId={activeProviderId}
+              proxy={proxy}
+              updateInfo={updateInfo}
+              updatingApp={updatingApp}
+              updateProgress={updateProgress}
+              onPerformUpdate={handlePerformUpdate}
+              onNavigate={setActiveTab}
+              onOpenLogin={() => setForceLoginScreen(true)}
+              onLaunchCliInWorkspace={handleLaunchCliInWorkspace}
+              onRefreshAll={async () => {
+                await Promise.all([refreshAuth(), refreshProxy(), refreshAgents(true), refreshProviders()])
+              }}
+              onToast={pushToast}
+            />
+          )}
+          {activeTab === 'workspace' && (
+            <WorkspacePage
+              auth={auth}
+              agents={agents}
+              providers={providers}
+              pendingHandoff={pendingHandoff}
+              onConsumeHandoff={() => setPendingHandoff(null)}
+              onToast={pushToast}
+            />
+          )}
+          {activeTab === 'agents' && (
+            <AgentsPage
+              auth={auth}
+              agents={agents}
+              providers={providers}
+              activeProviderId={activeProviderId}
+              proxy={proxy}
+              onLaunchCliInWorkspace={handleLaunchCliInWorkspace}
+              onRefreshAgents={() => refreshAgents(true)}
+              onToast={pushToast}
+            />
+          )}
+          {activeTab === 'router' && (
+            <RouterPage
+              proxy={proxy}
+              providers={providers}
+              onRefreshProxy={refreshProxy}
+              onToast={pushToast}
+            />
+          )}
+          {activeTab === 'plaza' && (
+            <PlazaPage
+              auth={auth}
+              agents={agents}
+              onOpenLogin={() => setForceLoginScreen(true)}
+              onToast={pushToast}
+            />
+          )}
+          {activeTab === 'sessions' && (
+            <SessionsPage
+              agents={agents}
+              onLaunchHandoff={(handoff) => {
+                setPendingHandoff(handoff)
+                setActiveTab('workspace')
+              }}
+              onToast={pushToast}
+            />
+          )}
+          {activeTab === 'account' && (
+            <AccountPage
+              auth={auth}
+              providers={providers}
+              activeProviderId={activeProviderId}
+              onOpenLogin={() => setForceLoginScreen(true)}
+              onOpenRecharge={() => setRechargeOpen(true)}
+              onSelectActiveProvider={handleSelectActiveProvider}
+              onRefreshAuth={refreshAuth}
+              onRefreshProviders={refreshProviders}
+              onToast={pushToast}
+            />
+          )}
+          {activeTab === 'settings' && (
+            <SettingsPage
+              prefs={prefs}
+              updateInfo={updateInfo}
+              checkingUpdate={checkingUpdate}
+              updatingApp={updatingApp}
+              updateProgress={updateProgress}
+              onUpdatePrefs={updateSystemPrefs}
+              onCheckUpdate={handleCheckUpdate}
+              onPerformUpdate={handlePerformUpdate}
+              onRescanAgents={() => refreshAgents(true)}
+              onOpenFeedback={() => setFeedbackOpen(true)}
+              onToast={pushToast}
+            />
+          )}
+        </main>
 
-      <CommandPalette
-        open={cmdOpen}
-        onClose={() => setCmdOpen(false)}
-        onNavigate={setActiveTab}
-        onToggleTheme={toggleThemeQuick}
-        theme={theme}
-      />
+        <CommandPalette
+          open={cmdOpen}
+          onClose={() => setCmdOpen(false)}
+          onNavigate={setActiveTab}
+          onToggleTheme={toggleThemeQuick}
+          theme={theme}
+        />
 
-      <FeedbackModal
-        open={feedbackOpen}
-        currentPage={activeTab}
-        auth={auth}
-        onClose={() => setFeedbackOpen(false)}
-        onToast={pushToast}
-      />
+        <FeedbackModal
+          open={feedbackOpen}
+          currentPage={activeTab}
+          auth={auth}
+          onClose={() => setFeedbackOpen(false)}
+          onToast={pushToast}
+        />
 
-      {toastPortal}
-    </div>
+        <RechargeModal
+          open={rechargeOpen}
+          auth={auth}
+          onClose={() => setRechargeOpen(false)}
+          onRefreshAuth={refreshAuth}
+          onOpenLogin={() => setForceLoginScreen(true)}
+          onToast={pushToast}
+        />
+
+        {toastPortal}
+      </div>
+    </I18nProvider>
   )
 }

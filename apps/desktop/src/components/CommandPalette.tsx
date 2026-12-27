@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { Search, Sparkles, Terminal, Bot, Route, Store, Archive, Wallet, Sun, Moon, Settings } from 'lucide-react'
+import { useI18n } from '@/lib/i18n'
 import type { NavTab } from './Sidebar'
 
 interface CommandPaletteProps {
@@ -17,26 +18,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onToggleTheme,
   theme,
 }) => {
+  const { pick } = useI18n()
   const [query, setQuery] = useState('')
 
   const items = useMemo(
     () => [
-      { id: 'qs', label: '打开新手 3 步快速开始向导', icon: Sparkles, action: () => onNavigate('quickstart') },
-      { id: 'ws', label: '打开多终端 Worktree 工作台（支持双栏分屏与 Diff 批注）', icon: Terminal, action: () => onNavigate('workspace') },
-      { id: 'ag', label: '打开工具与下载中心（官方一键安装 / 防踩坑配置）', icon: Bot, action: () => onNavigate('agents') },
-      { id: 'rt', label: '打开本地路由、跨协议桥接、真实 Token 账单与整包迁移', icon: Route, action: () => onNavigate('router') },
-      { id: 'pl', label: '打开动态广场与可视化 MCP 管理（JSON + Codex TOML）', icon: Store, action: () => onNavigate('plaza') },
-      { id: 'ss', label: '检索跨 Agent 本地对话档案（SQLite FTS5）', icon: Archive, action: () => onNavigate('sessions') },
-      { id: 'ac', label: '66code 账户、余额充值、Key 管理与 8 题降智自测', icon: Wallet, action: () => onNavigate('account') },
-      { id: 'st', label: '打开系统设置（应用内更新、主题配色、开机自启与缓存目录）', icon: Settings, action: () => onNavigate('settings') },
+      { id: 'qs', label: pick('打开 3 步快速开始向导', 'Open Quick Start'), icon: Sparkles, action: () => onNavigate('quickstart') },
+      { id: 'ws', label: pick('打开多终端 Worktree 工作台', 'Open Multi-Agent Workspace'), icon: Terminal, action: () => onNavigate('workspace') },
+      { id: 'ag', label: pick('打开工具与官方下载中心', 'Open Agents & Official Downloads'), icon: Bot, action: () => onNavigate('agents') },
+      { id: 'rt', label: pick('打开用量统计与智能路由', 'Open Usage & Smart Routing'), icon: Route, action: () => onNavigate('router') },
+      { id: 'pl', label: pick('打开技能广场与 MCP 管理', 'Open Skills Plaza & MCP'), icon: Store, action: () => onNavigate('plaza') },
+      { id: 'ss', label: pick('检索跨 Agent 本地对话档案', 'Search Local Session Archive'), icon: Archive, action: () => onNavigate('sessions') },
+      { id: 'ac', label: pick('账号、余额充值与 API Keys 管理', 'Account, Top-Up & API Keys'), icon: Wallet, action: () => onNavigate('account') },
+      { id: 'st', label: pick('打开系统设置（更新、主题、自启与缓存）', 'Open Settings (Updates, Theme, Cache)'), icon: Settings, action: () => onNavigate('settings') },
       {
         id: 'th',
-        label: theme === 'dark' ? '切换为浅色暖纸主题' : '切换为深色温润石墨主题',
+        label:
+          theme === 'dark'
+            ? pick('切换为浅色暖纸主题', 'Switch to Warm Paper Light Theme')
+            : pick('切换为深色温润石墨主题', 'Switch to Dark Graphite Theme'),
         icon: theme === 'dark' ? Sun : Moon,
         action: onToggleTheme,
       },
     ],
-    [onNavigate, onToggleTheme, theme],
+    [onNavigate, onToggleTheme, theme, pick],
   )
 
   if (!open) return null
@@ -55,7 +60,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="输入命令或页面名称..."
+            placeholder={pick('输入命令或页面名称...', 'Type a command or page...')}
             className="w-full bg-transparent outline-none text-[13px] text-fg"
           />
           <kbd className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-3 text-fg-tertiary">ESC</kbd>
@@ -79,7 +84,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             )
           })}
           {filtered.length === 0 && (
-            <div className="py-8 text-center text-[12px] text-fg-tertiary">未匹配到快捷命令</div>
+            <div className="py-8 text-center text-[12px] text-fg-tertiary">
+              {pick('未匹配到快捷命令', 'No matching commands')}
+            </div>
           )}
         </div>
       </div>

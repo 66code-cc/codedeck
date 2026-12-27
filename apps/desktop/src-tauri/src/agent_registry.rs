@@ -2957,16 +2957,13 @@ pub fn translate_http_error(status: u16, model: &str, raw_body: &str) -> String 
 
 async fn download_official_binary(
     app: &tauri::AppHandle,
+    db: &Database,
     agent_id: &str,
     download_url: &str,
     suggested_name: &str,
 ) -> Result<String, String> {
     use futures_util::StreamExt;
-    let client = reqwest::Client::builder()
-        .user_agent(CODEDECK_UA)
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .map_err(|e| format!("初始化下载器失败: {e}"))?;
+    let client = crate::system_settings::build_http_client(db, 300)?;
 
     let _ = app.emit(
         "agent:install-log",
@@ -2998,10 +2995,7 @@ async fn download_official_binary(
         .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
         .collect();
 
-    let dl_dir = dirs::download_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("CodeDeck-Installers");
+    let dl_dir = crate::system_settings::effective_installers_cache_dir(db);
     std::fs::create_dir_all(&dl_dir).map_err(|e| format!("创建下载目录失败: {e}"))?;
     let dest = dl_dir.join(&safe_name);
 
@@ -3209,6 +3203,7 @@ pub async fn install_prerequisite(app: tauri::AppHandle, runtime: &str) -> Resul
 
 pub async fn install_agent_official(
     app: tauri::AppHandle,
+    db: &Database,
     agent_id: &str,
     use_china_mirror: bool,
 ) -> Result<String, String> {
@@ -3234,7 +3229,7 @@ pub async fn install_agent_official(
         } else {
             format!("{}.AppImage", adapter.id)
         };
-        if let Ok(res) = download_official_binary(&app, agent_id, dl_url, &suggested).await {
+        if let Ok(res) = download_official_binary(&app, db, agent_id, dl_url, &suggested).await {
             return Ok(res);
         }
     }
@@ -3243,7 +3238,7 @@ pub async fn install_agent_official(
     if adapter.install.kind == "github-release" && adapter.tier == "tier2-gui" {
         if let Some(ref repo) = adapter.install.repo {
             if let Some((name, dl_url)) = resolve_github_release_asset(repo).await {
-                if let Ok(res) = download_official_binary(&app, agent_id, &dl_url, &name).await {
+                if let Ok(res) = download_official_binary(&app, db, agent_id, &dl_url, &name).await {
                     return Ok(res);
                 }
             }
@@ -3274,7 +3269,7 @@ pub async fn install_agent_official(
     // 4. GitHub Release binary fallback for CLI adapters without a shell command (e.g. Goose on Windows)
     if let Some(ref repo) = adapter.install.repo {
         if let Some((name, dl_url)) = resolve_github_release_asset(repo).await {
-            if let Ok(res) = download_official_binary(&app, agent_id, &dl_url, &name).await {
+            if let Ok(res) = download_official_binary(&app, db, agent_id, &dl_url, &name).await {
                 return Ok(res);
             }
         }

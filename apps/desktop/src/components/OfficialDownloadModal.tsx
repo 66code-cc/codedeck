@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { ShieldCheck, Download, ExternalLink, Copy, Check, X } from 'lucide-react'
 import { ipc } from '@/lib/ipc'
+import { useI18n } from '@/lib/i18n'
 import type { DetectedAgentStatus } from '@codedeck/shared/types'
 
 interface OfficialDownloadModalProps {
@@ -44,6 +45,7 @@ export const OfficialDownloadModal: React.FC<OfficialDownloadModalProps> = ({
   onStartDirectInstall,
   onToast,
 }) => {
+  const { pick } = useI18n()
   const [useMirror, setUseMirror] = useState(true)
   const [copied, setCopied] = useState(false)
 
@@ -70,17 +72,22 @@ export const OfficialDownloadModal: React.FC<OfficialDownloadModalProps> = ({
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="text-[16px] font-semibold text-fg">下载 {agent.adapter.name}</h3>
+              <h3 className="text-[16px] font-semibold text-fg">
+                {pick(`下载 ${agent.adapter.name}`, `Download ${agent.adapter.name}`)}
+              </h3>
               <span
                 className="badge-pill"
                 style={{ background: 'var(--success-soft)', color: 'var(--success-text)' }}
               >
                 <ShieldCheck size={11} />
-                官方正版
+                {pick('官方正版', 'Official')}
               </span>
             </div>
             <p className="text-[12.5px] text-fg-secondary mt-1">
-              由 {agent.adapter.vendor} 官方渠道直接提供，CodeDeck 不做任何二次打包。
+              {pick(
+                `由 ${agent.adapter.vendor} 官方渠道直接提供，CodeDeck 不做任何二次打包。`,
+                `Directly from ${agent.adapter.vendor}. Never repackaged by CodeDeck.`,
+              )}
             </p>
           </div>
           <button onClick={onClose} className="btn-ghost !h-7 !w-7 !p-0">
@@ -97,9 +104,14 @@ export const OfficialDownloadModal: React.FC<OfficialDownloadModalProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <div className="text-[13.5px] font-medium text-fg">方式一 · 应用内直接下载安装</div>
+                  <div className="text-[13.5px] font-medium text-fg">
+                    {pick('方式一 · 应用内直接下载安装', 'Option 1 · Direct In-App Install')}
+                  </div>
                   <div className="text-[12px] text-fg-secondary mt-0.5">
-                    自动从官方源获取最新版并完成安装，无需手动操作。
+                    {pick(
+                      '自动从官方源获取最新版并完成安装，无需手动操作。',
+                      'Automatically downloads and installs the latest official build.',
+                    )}
                   </div>
                 </div>
               </div>
@@ -134,9 +146,9 @@ export const OfficialDownloadModal: React.FC<OfficialDownloadModalProps> = ({
                 <span>
                   {installing
                     ? progressPct !== undefined && progressPct > 0
-                      ? `正在官方直连下载 ${progressPct}%`
-                      : '正在下载安装...'
-                    : `立即官方下载 ${agent.adapter.name}`}
+                      ? pick(`正在官方直连下载 ${progressPct}%`, `Downloading ${progressPct}%`)
+                      : pick('正在下载安装...', 'Installing...')
+                    : pick(`立即官方下载 ${agent.adapter.name}`, `Download ${agent.adapter.name}`)}
                 </span>
               </button>
             </div>
@@ -148,7 +160,9 @@ export const OfficialDownloadModal: React.FC<OfficialDownloadModalProps> = ({
             style={{ background: 'var(--bg-2)', border: '1px solid var(--border-subtle)' }}
           >
             <div className="text-[13.5px] font-medium text-fg">
-              {canInApp ? '方式二 · 复制官方地址自行下载' : '前往官方网站下载'}
+              {canInApp
+                ? pick('方式二 · 复制官方地址自行下载', 'Option 2 · Download Manually')
+                : pick('前往官方网站下载', 'Download from Official Site')}
             </div>
             <div
               className="flex items-center justify-between gap-2 px-3 py-2 rounded-[8px]"
@@ -160,18 +174,21 @@ export const OfficialDownloadModal: React.FC<OfficialDownloadModalProps> = ({
                 className="btn-ghost !h-7 !px-2 text-[12px] shrink-0"
               >
                 {copied ? <Check size={13} style={{ color: 'var(--success-text)' }} /> : <Copy size={13} />}
-                <span>{copied ? '已复制' : '复制'}</span>
+                <span>{copied ? pick('已复制', 'Copied') : pick('复制', 'Copy')}</span>
               </button>
             </div>
             <button
               onClick={async () => {
                 await ipc.openExternal(officialUrl)
-                onToast(`已在浏览器打开 ${agent.adapter.name} 官方下载页`, 'info')
+                onToast(
+                  pick(`已在浏览器打开 ${agent.adapter.name} 官方下载页`, `Opened ${agent.adapter.name} download page`),
+                  'info',
+                )
               }}
               className={canInApp ? 'btn-secondary w-full' : 'btn-primary w-full'}
             >
               <ExternalLink size={14} />
-              <span>浏览器打开官方下载页</span>
+              <span>{pick('浏览器打开官方下载页', 'Open Official Download Page')}</span>
             </button>
           </div>
         </div>

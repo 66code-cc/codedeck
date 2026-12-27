@@ -15,14 +15,17 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 import { ipc, type AuthState, type EnvDoctorReport } from '@/lib/ipc'
+import { useI18n } from '@/lib/i18n'
 import { OfficialDownloadModal } from '@/components/OfficialDownloadModal'
 import { KeyModelCatalogModal } from '@/components/KeyModelCatalogModal'
-import type { ConfigSnapshot, DetectedAgentStatus, ProviderConfig } from '@codedeck/shared/types'
+import type { ConfigSnapshot, DetectedAgentStatus, ProviderConfig, ProxyStatus } from '@codedeck/shared/types'
 
 interface AgentsPageProps {
   auth?: AuthState | null
   agents: DetectedAgentStatus[]
   providers: ProviderConfig[]
+  activeProviderId?: string
+  proxy?: ProxyStatus | null
   onLaunchCliInWorkspace: (agentId: string) => void
   onRefreshAgents: () => Promise<void>
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
@@ -32,13 +35,16 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   auth,
   agents,
   providers,
+  activeProviderId,
+  proxy,
   onLaunchCliInWorkspace,
   onRefreshAgents,
   onToast,
 }) => {
+  const { pick } = useI18n()
   const [filter, setFilter] = useState<'all' | 'gui' | 'cli'>('all')
   const [search, setSearch] = useState('')
-  const [selectedProviderId, setSelectedProviderId] = useState('66code-official')
+  const [selectedProviderId, setSelectedProviderId] = useState(activeProviderId || '66code-official')
 
   const [downloadTarget, setDownloadTarget] = useState<DetectedAgentStatus | null>(null)
   const [installingId, setInstallingId] = useState<string | null>(null)
@@ -54,10 +60,12 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   const [catalogModalOpen, setCatalogModalOpen] = useState(false)
 
   useEffect(() => {
-    if (providers.length > 0 && !providers.some((p) => p.id === selectedProviderId)) {
+    if (activeProviderId && providers.some((p) => p.id === activeProviderId)) {
+      setSelectedProviderId(activeProviderId)
+    } else if (providers.length > 0 && !providers.some((p) => p.id === selectedProviderId)) {
       setSelectedProviderId(providers[0].id)
     }
-  }, [providers, selectedProviderId])
+  }, [providers, activeProviderId])
 
   useEffect(() => {
     let unlisten: (() => void) | null = null
@@ -133,19 +141,19 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
           await ipc.applyAgentConfig({
             agentId: item.adapter.id,
             providerId,
-            useLocalProxy: false,
+            useLocalProxy: Boolean(proxy?.globalTakeoverEnabled),
           })
           configApplied = true
         } catch (cfgErr) {
-          onToast(`自动配置 Key 失败，已中止启动：${String(cfgErr)}`, 'error')
+          onToast(pick(`自动配置 Key 失败，已中止启动：${String(cfgErr)}`, `Auto-config failed: ${String(cfgErr)}`), 'error')
           return
         }
       }
       await ipc.launchAgentApp(item.adapter.id)
       onToast(
         configApplied
-          ? `已自动写好 Key 配置并启动 ${item.adapter.name}`
-          : `已注入环境并启动 ${item.adapter.name}`,
+          ? pick(`已自动写好 Key 配置并启动 ${item.adapter.name}`, `Configured key & launched ${item.adapter.name}`)
+          : pick(`已注入环境并启动 ${item.adapter.name}`, `Launched ${item.adapter.name}`),
         'success',
       )
     } catch (err) {
@@ -161,9 +169,12 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
       await ipc.applyAgentConfig({
         agentId: item.adapter.id,
         providerId: selectedProviderId,
-        useLocalProxy: false,
+        useLocalProxy: Boolean(proxy?.globalTakeoverEnabled),
       })
-      onToast(`已为 ${item.adapter.name} 写入配置（原配置已自动备份）`, 'success')
+      onToast(
+        pick(`已为 ${item.adapter.name} 写入配置（原配置已自动备份）`, `Config synced for ${item.adapter.name} (backup saved)`),
+        'success',
+      )
       await onRefreshAgents()
     } catch (err) {
       onToast(String(err), 'error')
@@ -229,29 +240,34 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
     <div className="h-full overflow-y-auto p-6">
       <div className="max-w-[1180px] mx-auto flex flex-col gap-5">
         {/* Clean Minimal Header */}
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex items-start justify-between gap-4 flex-wrap">
           <div>
-            <h1 className="text-[20px] font-semibold tracking-tight text-fg">工具与官方下载</h1>
+            <h1 className="text-[20px] font-semibold tracking-tight text-fg">
+              {pick('工具与官方下载', 'Agents & Official Apps')}
+            </h1>
             <p className="text-[13px] text-fg-secondary mt-0.5">
-              主流 AI 桌面应用与终端工具统一管理，支持官方正版下载与一键启动。
+              {pick(
+                '主流 AI 桌面应用与终端工具统一管理，支持官方正版下载与一键启动。',
+                'Manage desktop AI apps and CLI agents with official downloads and one-click launch.',
+              )}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
             <button onClick={() => setCatalogModalOpen(true)} className="btn-secondary !h-8 text-[12.5px]">
               <SlidersHorizontal size={13} />
-              <span>Key 模型与能力</span>
+              <span>{pick('Key 模型与能力', 'Key Models')}</span>
             </button>
             <button onClick={() => void openEnvModal()} className="btn-ghost !h-8 text-[12.5px]">
               <Wrench size={13} />
-              <span>运行环境</span>
+              <span>{pick('运行环境', 'Runtimes')}</span>
             </button>
             <button onClick={() => void openSnapshots()} className="btn-ghost !h-8 text-[12.5px]">
               <History size={13} />
-              <span>配置备份</span>
+              <span>{pick('配置备份', 'Backups')}</span>
             </button>
             <button onClick={() => void onRefreshAgents()} className="btn-secondary !h-8 text-[12.5px]">
               <RefreshCw size={13} />
-              <span>刷新状态</span>
+              <span>{pick('刷新状态', 'Refresh')}</span>
             </button>
           </div>
         </div>
@@ -261,9 +277,9 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
           <div className="flex items-center gap-1 p-1 rounded-[10px]" style={{ background: 'var(--bg-2)' }}>
             {(
               [
-                ['all', `全部 (${agents.length})`],
-                ['gui', `桌面应用 (${guiCount})`],
-                ['cli', `终端工具 (${cliCount})`],
+                ['all', pick(`全部 (${agents.length})`, `All (${agents.length})`)],
+                ['gui', pick(`桌面应用 (${guiCount})`, `Desktop Apps (${guiCount})`)],
+                ['cli', pick(`终端工具 (${cliCount})`, `CLI Agents (${cliCount})`)],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -286,11 +302,11 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                 value={selectedProviderId}
                 onChange={(e) => setSelectedProviderId(e.target.value)}
                 className="input-field !h-8 !w-auto text-[12px]"
-                title="配置注入源"
+                title={pick('配置注入源', 'Key Provider')}
               >
                 {providers.map((p) => (
                   <option key={p.id} value={p.id}>
-                    密钥源：{p.name}
+                    {pick('密钥源：', 'Key: ')}{p.name}
                   </option>
                 ))}
               </select>
@@ -300,7 +316,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索工具名称..."
+                placeholder={pick('搜索工具名称...', 'Search tools...')}
                 className="input-field !h-8 !pl-8 text-[12.5px]"
               />
             </div>
@@ -331,7 +347,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                           {item.adapter.name}
                         </div>
                         <div className="text-[11.5px] text-fg-tertiary truncate">
-                          {item.adapter.vendor} · {isGui ? '桌面应用' : '终端工具'}
+                          {item.adapter.vendor} · {isGui ? pick('桌面应用', 'Desktop App') : pick('终端工具', 'CLI Agent')}
                         </div>
                       </div>
                     </div>
@@ -343,7 +359,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                         color: item.installed ? 'var(--success-text)' : 'var(--text-tertiary)',
                       }}
                     >
-                      {item.installed ? '已安装' : '未安装'}
+                      {item.installed ? pick('已安装', 'Installed') : pick('未安装', 'Not Installed')}
                     </span>
                   </div>
 
@@ -355,7 +371,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                 <div className="flex items-center justify-between gap-2 pt-2" style={{ borderTop: '1px solid var(--border-subtle)' }}>
                   <div className="flex items-center gap-1.5 text-[11.5px] text-fg-tertiary">
                     <ShieldCheck size={12} style={{ color: 'var(--success-text)' }} />
-                    <span>官方正版</span>
+                    <span>{pick('官方正版', 'Official')}</span>
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -365,7 +381,9 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                         disabled={busyId === `cfg-${item.adapter.id}`}
                         className="btn-ghost !h-8 !px-2 text-[12px]"
                       >
-                        {busyId === `cfg-${item.adapter.id}` ? '写入中...' : '同步配置'}
+                        {busyId === `cfg-${item.adapter.id}`
+                          ? pick('写入中...', 'Syncing...')
+                          : pick('同步配置', 'Sync Config')}
                       </button>
                     )}
 
@@ -373,9 +391,9 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                       <button
                         onClick={() => onLaunchCliInWorkspace(item.adapter.id)}
                         className="btn-ghost !h-8 !px-2 text-[12px]"
-                        title="在内嵌工作台终端中打开"
+                        title={pick('在内嵌工作台终端中打开', 'Open in embedded workspace')}
                       >
-                        工作台
+                        {pick('工作台', 'Terminal')}
                       </button>
                     )}
 
@@ -386,7 +404,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                         className="btn-primary !h-8 !px-3.5 text-[12.5px]"
                       >
                         <Play size={12} />
-                        <span>{busyId === item.adapter.id ? '启动中...' : '一键启动'}</span>
+                        <span>{busyId === item.adapter.id ? pick('启动中...', 'Launching...') : pick('一键启动', 'Launch')}</span>
                       </button>
                     ) : (
                       <button
@@ -394,7 +412,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                         className="btn-secondary !h-8 !px-3 text-[12.5px]"
                       >
                         <Download size={12} />
-                        <span>官方下载</span>
+                        <span>{pick('官方下载', 'Download')}</span>
                       </button>
                     )}
                   </div>

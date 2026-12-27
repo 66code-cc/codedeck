@@ -64,6 +64,16 @@ export interface SixSixCodeGroup {
   is_default?: boolean
 }
 
+export interface OfficialModelSpec {
+  matched: boolean
+  family: string
+  contextWindow: number
+  reasoningLevels: string[]
+  defaultReasoningLevel: string
+  imageInput: boolean
+  audioInput: boolean
+}
+
 export interface ProbedModelInfo {
   id: string
   ownedBy: string | null
@@ -71,17 +81,36 @@ export interface ProbedModelInfo {
   suggestedReasoningLevels: string[]
   suggestedDefaultReasoning: string
   suggestedImageInput: boolean
+  suggestedAudioInput?: boolean
+  officialSpecMatched?: boolean
 }
 
 export interface ModelCatalogEntry {
   model: string
   displayName?: string | null
+  followOfficialDefaults?: boolean
   contextWindow: number
   reasoningLevels: string[]
   defaultReasoningLevel: string
   imageInput: boolean
   audioInput: boolean
   isDefault: boolean
+}
+
+export interface ProxyRoutingTestResult {
+  proxyRunning: boolean
+  proxyBaseUrl: string
+  globalTakeoverEnabled: boolean
+  requestedModel: string
+  intent: string
+  matched: boolean
+  matchedRuleId: string | null
+  matchedRuleName: string | null
+  routedModel: string
+  targetProviderId: string
+  targetBaseUrl: string
+  hasUpstreamKey: boolean
+  estimatedSavingsPct: number
 }
 
 export interface EnvDoctorReport {
@@ -339,6 +368,7 @@ const previewState = {
     status: 'active',
   } as SixSixCodeUser,
   selectedKeyId: 101,
+  activeProviderId: '66code-official',
   keys: [
     {
       id: 101,
@@ -882,24 +912,37 @@ export const ipc = {
         suggestedReasoningLevels: ['none', 'low', 'medium', 'high', 'max'],
         suggestedDefaultReasoning: 'high',
         suggestedImageInput: true,
+        suggestedAudioInput: false,
+        officialSpecMatched: true,
       },
       {
         id: 'gemini-4-hydrogen',
         ownedBy: 'google',
-        suggestedContextWindow: 1000000,
+        suggestedContextWindow: 1048576,
         suggestedReasoningLevels: ['none', 'low', 'medium', 'high'],
         suggestedDefaultReasoning: 'high',
         suggestedImageInput: true,
+        suggestedAudioInput: true,
+        officialSpecMatched: true,
       },
       {
         id: 'deepseek-v4.1-flash',
         ownedBy: 'deepseek',
-        suggestedContextWindow: 128000,
+        suggestedContextWindow: 1000000,
         suggestedReasoningLevels: ['none', 'low', 'medium', 'high'],
-        suggestedDefaultReasoning: 'medium',
-        suggestedImageInput: false,
+        suggestedDefaultReasoning: 'high',
+        suggestedImageInput: true,
+        suggestedAudioInput: false,
+        officialSpecMatched: true,
       },
     ]
+  },
+
+  async getOfficialModelSpec(modelId: string): Promise<OfficialModelSpec> {
+    if (isTauriRuntime()) {
+      return invoke('get_official_model_spec_cmd', { modelId })
+    }
+    return inferOfficialSpecLocal(modelId)
   },
 
   async getModelCatalog(scopeId: string): Promise<ModelCatalogEntry[]> {
@@ -916,6 +959,7 @@ export const ipc = {
       {
         model: 'gpt-6.1-sol',
         displayName: 'GPT-6.1 Sol',
+        followOfficialDefaults: true,
         contextWindow: 272000,
         reasoningLevels: ['low', 'medium', 'high', 'xhigh'],
         defaultReasoningLevel: 'high',
@@ -926,6 +970,7 @@ export const ipc = {
       {
         model: 'claude-sonnet-5-5',
         displayName: 'Claude Sonnet 5.5',
+        followOfficialDefaults: true,
         contextWindow: 200000,
         reasoningLevels: ['none', 'low', 'medium', 'high', 'max'],
         defaultReasoningLevel: 'high',
@@ -959,6 +1004,26 @@ export const ipc = {
   async selectActive66codeKey(keyId: number, rawKey: string): Promise<void> {
     if (isTauriRuntime()) return invoke('select_active_66code_key', { keyId, rawKey })
     previewState.selectedKeyId = keyId
+    previewState.activeProviderId = '66code-official'
+  },
+
+  async getActiveProvider(): Promise<string> {
+    if (isTauriRuntime()) return invoke('get_active_provider_cmd')
+    return previewState.activeProviderId
+  },
+
+  async setActiveProvider(providerId: string): Promise<string> {
+    if (isTauriRuntime()) return invoke('set_active_provider_cmd', { providerId })
+    previewState.activeProviderId = providerId
+    return providerId
+  },
+
+  async getProviderRawKey(providerId: string): Promise<string> {
+    if (isTauriRuntime()) return invoke('get_provider_raw_key_cmd', { providerId })
+    if (providerId === '66code-official') {
+      return previewState.keys.find((k) => k.id === previewState.selectedKeyId)?.key || 'sk-66code-preview'
+    }
+    return `sk-custom-${providerId}-preview-key`
   },
 
   async get66codeCheckoutInfo(): Promise<Record<string, unknown>> {
@@ -1283,9 +1348,37 @@ export const ipc = {
     return previewState.budget
   },
 
-  async listProxyLogs(limit = 60): Promise<ProxyRequestLog[]> {
-    if (isTauriRuntime()) return invoke('list_proxy_logs', { limit })
+  async listProxyLogs(limit = 60, sinceTs?: number, untilTs?: number): Promise<ProxyRequestLog[]> {
+    if (isTauriRuntime()) {
+      return invoke('list_proxy_logs', {
+        limit,
+        sinceTs: sinceTs ?? null,
+        untilTs: untilTs ?? null,
+      })
+    }
     return previewState.proxyLogs
+  },
+
+  async testProxyRouting(requestedModel: string, intent = 'subagent'): Promise<ProxyRoutingTestResult> {
+    if (isTauriRuntime()) {
+      return invoke('test_proxy_routing_cmd', { requestedModel, intent })
+    }
+    const matched = previewState.routingRules.find((r) => r.enabled && (r.matchIntent === intent || r.matchIntent === 'model-alias'))
+    return {
+      proxyRunning: true,
+      proxyBaseUrl: 'http://127.0.0.1:16660',
+      globalTakeoverEnabled: previewState.globalTakeover,
+      requestedModel,
+      intent,
+      matched: Boolean(matched),
+      matchedRuleId: matched?.id ?? null,
+      matchedRuleName: matched?.name ?? null,
+      routedModel: matched?.targetModel ?? requestedModel,
+      targetProviderId: matched?.targetProviderId ?? previewState.activeProviderId,
+      targetBaseUrl: 'https://api.66code.cc',
+      hasUpstreamKey: true,
+      estimatedSavingsPct: matched?.estimatedSavingsPct ?? 0,
+    }
   },
 
   // ---- Workspace PTY + Worktree + Diff ----
@@ -1924,8 +2017,43 @@ export const ipc = {
   },
 
   // ---- Real Local Token Analytics ----
-  async getProxyAnalytics(days = 14): Promise<ProxyAnalytics> {
-    if (isTauriRuntime()) return invoke('get_proxy_analytics', { days })
+  async getProxyAnalytics(
+    rangeOrDays: number | { days?: number; sinceTs?: number; untilTs?: number } = 14,
+  ): Promise<ProxyAnalytics> {
+    const opts = typeof rangeOrDays === 'number' ? { days: rangeOrDays } : rangeOrDays
+    if (isTauriRuntime()) {
+      return invoke('get_proxy_analytics', {
+        days: opts.days ?? 14,
+        sinceTs: opts.sinceTs ?? null,
+        untilTs: opts.untilTs ?? null,
+      })
+    }
+    const span = opts.sinceTs && opts.untilTs ? opts.untilTs - opts.sinceTs : (opts.days ?? 14) * 86400
+    if (span <= 48 * 3600) {
+      return {
+        totalRequests: 38,
+        totalInputTokens: 184200,
+        totalOutputTokens: 31400,
+        totalCacheReadTokens: 64000,
+        totalCostYuan: 1.42,
+        daily: [
+          { day: '12-27 09:00', requests: 6, inputTokens: 28000, outputTokens: 4800, costYuan: 0.21 },
+          { day: '12-27 11:00', requests: 9, inputTokens: 42000, outputTokens: 7100, costYuan: 0.34 },
+          { day: '12-27 14:00', requests: 11, inputTokens: 54000, outputTokens: 9200, costYuan: 0.42 },
+          { day: '12-27 17:00', requests: 7, inputTokens: 35200, outputTokens: 5900, costYuan: 0.27 },
+          { day: '12-27 21:00', requests: 5, inputTokens: 25000, outputTokens: 4400, costYuan: 0.18 },
+        ],
+        byModel: [
+          { model: 'claude-sonnet-5-5', requests: 15, inputTokens: 82000, outputTokens: 14200, costYuan: 0.68 },
+          { model: 'gpt-6.2-sol', requests: 13, inputTokens: 61200, outputTokens: 10200, costYuan: 0.49 },
+          { model: 'claude-sonnet-5-轻享', requests: 10, inputTokens: 41000, outputTokens: 7000, costYuan: 0.25 },
+        ],
+        byAgent: [
+          { agentId: 'claude-code', requests: 22, inputTokens: 110200, outputTokens: 18400, costYuan: 0.84 },
+          { agentId: 'codex', requests: 16, inputTokens: 74000, outputTokens: 13000, costYuan: 0.58 },
+        ],
+      }
+    }
     return {
       totalRequests: 142,
       totalInputTokens: 648200,
@@ -1933,12 +2061,12 @@ export const ipc = {
       totalCacheReadTokens: 218000,
       totalCostYuan: 4.86,
       daily: [
-        { day: '12-16', requests: 18, inputTokens: 82000, outputTokens: 14200, costYuan: 0.62 },
-        { day: '12-17', requests: 26, inputTokens: 114000, outputTokens: 19800, costYuan: 0.88 },
-        { day: '12-18', requests: 22, inputTokens: 96000, outputTokens: 16400, costYuan: 0.71 },
-        { day: '12-19', requests: 31, inputTokens: 148000, outputTokens: 26200, costYuan: 1.12 },
-        { day: '12-20', requests: 27, inputTokens: 121200, outputTokens: 21100, costYuan: 0.91 },
-        { day: '12-21', requests: 18, inputTokens: 87000, outputTokens: 14700, costYuan: 0.62 },
+        { day: '12-22', requests: 18, inputTokens: 82000, outputTokens: 14200, costYuan: 0.62 },
+        { day: '12-23', requests: 26, inputTokens: 114000, outputTokens: 19800, costYuan: 0.88 },
+        { day: '12-24', requests: 22, inputTokens: 96000, outputTokens: 16400, costYuan: 0.71 },
+        { day: '12-25', requests: 31, inputTokens: 148000, outputTokens: 26200, costYuan: 1.12 },
+        { day: '12-26', requests: 27, inputTokens: 121200, outputTokens: 21100, costYuan: 0.91 },
+        { day: '12-27', requests: 18, inputTokens: 87000, outputTokens: 14700, costYuan: 0.62 },
       ],
       byModel: [
         { model: 'claude-sonnet-5-5', requests: 54, inputTokens: 290000, outputTokens: 52000, costYuan: 2.38 },
@@ -2094,15 +2222,15 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.12',
-      latestVersion: mockUpgrade ? '0.1.13' : '0.1.12',
+      currentVersion: '0.1.13',
+      latestVersion: mockUpgrade ? '0.1.14' : '0.1.13',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck',
-      notes: 'CodeDeck v0.1.13\n• 持续优化应用内一键静默升级体验',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.13_x64-setup.exe' : 'CodeDeck_0.1.12_x64-setup.exe',
+      notes: 'CodeDeck v0.1.14\n• 持续优化应用内一键静默升级体验',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.14_x64-setup.exe' : 'CodeDeck_0.1.13_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.13_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.14_x64-setup.exe'
         : null,
       assetSizeBytes: mockUpgrade ? 9_600_000 : 0,
       publishedAt: new Date().toISOString(),
@@ -2267,4 +2395,69 @@ export const DEFAULT_SYSTEM_PREFS: SystemPreferences = {
   preferChinaMirror: true,
   customCacheDir: null,
   customHttpProxy: null,
+}
+
+export function inferOfficialSpecLocal(modelId: string): OfficialModelSpec {
+  const lower = modelId.trim().toLowerCase()
+  const short = lower.split('/').pop() || lower
+  const canonical = short
+    .replace(/-(lite|ent|轻享|默认|企业)$/i, '')
+  if (canonical.startsWith('gpt-6') || canonical.startsWith('gpt-5.6')) {
+    return { matched: true, family: 'OpenAI GPT-6/5.6', contextWindow: 272000, reasoningLevels: ['low', 'medium', 'high', 'xhigh'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+  }
+  if (canonical.startsWith('gpt-5.4') || canonical.startsWith('gpt-5.3')) {
+    return { matched: true, family: 'OpenAI GPT-5', contextWindow: 400000, reasoningLevels: ['low', 'medium', 'high', 'xhigh'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+  }
+  if (canonical.startsWith('gpt-5') || canonical.startsWith('codex')) {
+    return { matched: true, family: 'OpenAI GPT-5 / Codex', contextWindow: 272000, reasoningLevels: ['low', 'medium', 'high', 'xhigh'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+  }
+  if (canonical.startsWith('gpt-4.1')) {
+    return { matched: true, family: 'OpenAI GPT-4.1', contextWindow: 1047576, reasoningLevels: ['none'], defaultReasoningLevel: 'none', imageInput: true, audioInput: false }
+  }
+  if (canonical.startsWith('gpt-4o')) {
+    return { matched: true, family: 'OpenAI GPT-4o', contextWindow: 128000, reasoningLevels: ['none'], defaultReasoningLevel: 'none', imageInput: true, audioInput: canonical.includes('audio') }
+  }
+  if (canonical.startsWith('o3') || canonical.startsWith('o4-mini') || canonical.startsWith('o1')) {
+    return { matched: true, family: 'OpenAI o-series', contextWindow: 200000, reasoningLevels: ['low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: !canonical.startsWith('o1-mini'), audioInput: false }
+  }
+  if (canonical.startsWith('claude-opus-5') || canonical.startsWith('claude-sonnet-5') || canonical.startsWith('claude-haiku-5') || canonical.startsWith('claude-opus-4-6') || canonical.startsWith('claude-sonnet-4-6')) {
+    return { matched: true, family: 'Anthropic Claude 4.6/5.5', contextWindow: canonical.includes('1m') ? 1000000 : 200000, reasoningLevels: ['none', 'low', 'medium', 'high', 'max'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+  }
+  if (canonical.startsWith('claude-')) {
+    return { matched: true, family: 'Anthropic Claude', contextWindow: 200000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: canonical.includes('haiku') ? 'medium' : 'high', imageInput: true, audioInput: false }
+  }
+  if (canonical.startsWith('gemini-')) {
+    return { matched: true, family: 'Google Gemini', contextWindow: 1048576, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: true, audioInput: true }
+  }
+  if (canonical.startsWith('deepseek-v4') || canonical === 'deepseek-flash') {
+    return { matched: true, family: 'DeepSeek V4', contextWindow: canonical.includes('flash') ? 1000000 : 256000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+  }
+  if (canonical.startsWith('deepseek-r1') || canonical.startsWith('deepseek-reasoner')) {
+    return { matched: true, family: 'DeepSeek R1', contextWindow: 128000, reasoningLevels: ['low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: false, audioInput: false }
+  }
+  if (canonical.startsWith('deepseek-')) {
+    return { matched: true, family: 'DeepSeek V3', contextWindow: 128000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'medium', imageInput: false, audioInput: false }
+  }
+  if (canonical.startsWith('grok-4')) {
+    return { matched: true, family: 'xAI Grok 4', contextWindow: 256000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+  }
+  if (canonical.startsWith('grok-')) {
+    return { matched: true, family: 'xAI Grok 3', contextWindow: 131072, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: false, audioInput: false }
+  }
+  if (canonical.startsWith('glm-5') || canonical.startsWith('glm-4.7') || canonical.startsWith('glm-4.6')) {
+    return { matched: true, family: 'Zhipu GLM', contextWindow: 200000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: canonical.startsWith('glm-5') || canonical.includes('v'), audioInput: false }
+  }
+  if (canonical.startsWith('kimi-k3') || canonical.startsWith('kimi-k2.5')) {
+    return { matched: true, family: 'Moonshot Kimi', contextWindow: 262144, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+  }
+  if (canonical.startsWith('minimax-m4') || canonical.startsWith('minimax-m3')) {
+    return { matched: true, family: 'MiniMax M3/M4', contextWindow: 1000000, reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+  }
+  if (canonical.startsWith('qwen3-coder')) {
+    return { matched: true, family: 'Qwen3 Coder', contextWindow: 262144, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: false, audioInput: false }
+  }
+  if (canonical.startsWith('step-5')) {
+    return { matched: true, family: 'StepFun Step 5', contextWindow: 1000000, reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+  }
+  return { matched: false, family: 'Custom', contextWindow: 128000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
 }

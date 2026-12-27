@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { Bug, Lightbulb, HelpCircle, Send, X, ShieldCheck, CheckCircle2, ExternalLink } from 'lucide-react'
 import { ipc, type AuthState } from '@/lib/ipc'
+import { useI18n } from '@/lib/i18n'
 
 interface FeedbackModalProps {
   open: boolean
@@ -10,7 +11,7 @@ interface FeedbackModalProps {
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
-const APP_VERSION = '0.1.12'
+const APP_VERSION = '0.1.13'
 
 export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   open,
@@ -19,6 +20,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   onClose,
   onToast,
 }) => {
+  const { pick } = useI18n()
   const [category, setCategory] = useState<'bug' | 'feature' | 'question'>('bug')
   const [description, setDescription] = useState('')
   const [contact, setContact] = useState('')
@@ -79,9 +81,9 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   }
 
   const categories = [
-    { id: 'bug' as const, label: 'Bug 报错', icon: Bug },
-    { id: 'feature' as const, label: '功能建议', icon: Lightbulb },
-    { id: 'question' as const, label: '使用咨询', icon: HelpCircle },
+    { id: 'bug' as const, label: pick('Bug 报错', 'Bug Report'), icon: Bug },
+    { id: 'feature' as const, label: pick('功能建议', 'Feature Request'), icon: Lightbulb },
+    { id: 'question' as const, label: pick('使用咨询', 'Question'), icon: HelpCircle },
   ]
 
   return (
@@ -99,11 +101,15 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
               <Bug size={14} />
             </span>
             <div>
-              <h3 className="text-[15px] font-semibold text-fg leading-tight">问题反馈</h3>
-              <p className="text-[11.5px] text-fg-tertiary">直达 66code 运营与研发团队，无需跳转外部网页</p>
+              <h3 className="text-[15px] font-semibold text-fg leading-tight">
+                {pick('问题反馈', 'Report an Issue')}
+              </h3>
+              <p className="text-[11.5px] text-fg-tertiary">
+                {pick('直达 66code 运营与研发团队，无需跳转外部网页', 'Sent directly to the 66code team')}
+              </p>
             </div>
           </div>
-          <button onClick={handleClose} className="btn-ghost !h-7 !w-7 !p-0" aria-label="关闭">
+          <button onClick={handleClose} className="btn-ghost !h-7 !w-7 !p-0" aria-label={pick('关闭', 'Close')}>
             <X size={15} />
           </button>
         </div>
@@ -163,26 +169,33 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
 
             <div>
               <label className="text-[12px] text-fg-secondary block mb-1.5">
-                遇到的问题或建议 <span style={{ color: 'var(--danger-text)' }}>*</span>
+                {pick('遇到的问题或建议', 'Description')} <span style={{ color: 'var(--danger-text)' }}>*</span>
               </label>
               <textarea
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 rows={4}
                 autoFocus
-                placeholder="请描述你做了什么操作、期望结果和实际提示（例如：点一键启动某个工具没有反应 / 报错信息...）"
+                placeholder={pick(
+                  '请描述你做了什么操作、期望结果和实际提示...',
+                  'Describe what happened, expected behavior, and any error message...',
+                )}
                 className="input-field !h-auto py-2.5 text-[12.5px] leading-relaxed"
               />
             </div>
 
             <div>
               <label className="text-[12px] text-fg-secondary block mb-1.5">
-                联系方式（可选，方便运营回访）
+                {pick('联系方式（可选，方便运营回访）', 'Contact (optional)')}
               </label>
               <input
                 value={contact}
                 onChange={(e) => setContact(e.target.value)}
-                placeholder={auth?.user?.email ? `默认关联当前账号：${auth.user.email}` : '邮箱 / 微信 / QQ'}
+                placeholder={
+                  auth?.user?.email
+                    ? pick(`默认关联当前账号：${auth.user.email}`, `Default: ${auth.user.email}`)
+                    : pick('邮箱 / 微信 / QQ', 'Email or handle')
+                }
                 className="input-field !h-9 text-[12.5px]"
               />
             </div>
@@ -199,11 +212,14 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
               />
               <div className="min-w-0">
                 <div className="text-fg font-medium">
-                  附带基础环境信息（v{APP_VERSION} · 页面 {currentPage}）
+                  {pick(
+                    `附带基础环境信息（v${APP_VERSION} · 页面 ${currentPage}）`,
+                    `Include basic diagnostics (v${APP_VERSION} · ${currentPage})`,
+                  )}
                 </div>
                 <div className="text-[11px] text-fg-tertiary mt-0.5 flex items-center gap-1">
                   <ShieldCheck size={11} style={{ color: 'var(--success-text)' }} />
-                  绝不包含任何 API Key、对话内容或本地隐私配置
+                  {pick('绝不包含任何 API Key、对话内容或本地隐私配置', 'Never includes API keys, transcripts, or secrets')}
                 </div>
               </div>
             </label>
@@ -219,7 +235,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
               </button>
               <div className="flex items-center gap-2">
                 <button type="button" onClick={handleClose} className="btn-secondary !h-9">
-                  取消
+                  {pick('取消', 'Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -227,7 +243,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   className="btn-primary !h-9"
                 >
                   <Send size={13} />
-                  <span>{submitting ? '提交中...' : '提交反馈'}</span>
+                  <span>{submitting ? pick('提交中...', 'Sending...') : pick('提交反馈', 'Submit')}</span>
                 </button>
               </div>
             </div>

@@ -1,5 +1,5 @@
 use crate::account_vault::{AccountVault, CODEDECK_UA};
-use crate::agent_registry::{apply_agent_config, restore_config_snapshot, translate_http_error};
+use crate::agent_registry::{restore_config_snapshot, translate_http_error};
 use crate::db::{Database, ProxyLogRow, RoutingRuleRow};
 use crate::protocol_bridge::{
     anthropic_sse_to_openai_sse_stream, anthropic_to_openai_request, anthropic_to_openai_response,
@@ -404,18 +404,27 @@ impl LocalProxyState {
             let mut succeeded_count = active_map.len();
             let mut failed: Vec<String> = Vec::new();
 
+            let active_scope = self
+                .db
+                .get_setting("active_provider_id")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "66code-official".into());
+
             for aid in agent_ids {
                 // P0-3: If this agent already has an active pre-takeover snapshot, NEVER overwrite it!
                 if active_map.contains_key(aid) {
                     continue;
                 }
-                match apply_agent_config(
+                match crate::agent_registry::apply_agent_config_with_catalog(
                     &self.db,
                     aid,
                     &proxy_base,
                     "codedeck-local-proxy",
                     None,
                     "global-proxy-takeover",
+                    Some(active_scope.as_str()),
                 ) {
                     Ok(res) => {
                         active_map.insert(aid.clone(), res.snapshot.id);
@@ -1202,6 +1211,20 @@ pub(crate) fn resolve_upstream(
                 .map(|p| (p.kind.clone(), p.api_format.clone()))
                 .unwrap_or_else(|| ("66code".into(), "auto".into()));
             return (b.provider_id.clone(), kind, fmt, b.base_url.clone(), b.api_key.clone());
+        }
+    }
+
+    // 2.5. User's explicitly selected active provider (supports both 66code official & Custom BYOK keys!)
+    if let Ok(Some(active_pid)) = state.db.get_setting("active_provider_id") {
+        let active_pid = active_pid.trim();
+        if !active_pid.is_empty() && !state.is_circuit_open(active_pid) {
+            if let Some(p) = providers.iter().find(|p| p.id == active_pid && p.enabled) {
+                if let Some(key) = state.vault.resolve_provider_key(&state.db, &p.id) {
+                    if !key.is_empty() {
+                        return (p.id.clone(), p.kind.clone(), p.api_format.clone(), p.base_url.clone(), key);
+                    }
+                }
+            }
         }
     }
 

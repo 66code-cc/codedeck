@@ -279,10 +279,7 @@ async fn probe_provider_models_cmd(
         resolved_url = state.vault.api_base(&state.db);
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = system_settings::build_http_client(&state.db, 20)?;
 
     model_catalog::probe_provider_models(
         &client,
@@ -292,6 +289,11 @@ async fn probe_provider_models_cmd(
         include_non_chat.unwrap_or(false),
     )
     .await
+}
+
+#[tauri::command]
+fn get_official_model_spec_cmd(model_id: String) -> model_catalog::OfficialModelSpec {
+    model_catalog::resolve_official_model_spec(&model_id, None)
 }
 
 #[tauri::command]
@@ -357,7 +359,69 @@ fn select_active_66code_key(
         1,
         true,
     );
+    let _ = state.db.set_setting("active_provider_id", "66code-official");
     Ok(())
+}
+
+#[tauri::command]
+fn get_active_provider_cmd(state: State<'_, AppState>) -> Result<String, String> {
+    let saved = state
+        .db
+        .get_setting("active_provider_id")?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let providers = state.db.list_providers()?;
+    if let Some(pid) = saved {
+        if providers.iter().any(|p| p.id == pid && p.enabled && !p.api_key_masked.is_empty()) {
+            return Ok(pid);
+        }
+    }
+    let logged_in = state.vault.get_access_token().is_some();
+    if logged_in {
+        if let Some(p) = providers
+            .iter()
+            .find(|p| p.id == "66code-official" && p.enabled && !p.api_key_masked.is_empty())
+        {
+            return Ok(p.id.clone());
+        }
+    }
+    if let Some(p) = providers
+        .iter()
+        .find(|p| !p.is_builtin_66code && p.enabled && !p.api_key_masked.is_empty())
+    {
+        return Ok(p.id.clone());
+    }
+    Ok(providers
+        .first()
+        .map(|p| p.id.clone())
+        .unwrap_or_else(|| "66code-official".into()))
+}
+
+#[tauri::command]
+fn set_active_provider_cmd(state: State<'_, AppState>, provider_id: String) -> Result<String, String> {
+    let pid = provider_id.trim().to_string();
+    let providers = state.db.list_providers()?;
+    let target = providers
+        .into_iter()
+        .find(|p| p.id == pid)
+        .ok_or_else(|| "未找到该密钥供应商".to_string())?;
+    let key = state
+        .vault
+        .resolve_provider_key(&state.db, &target.id)
+        .filter(|k| !k.trim().is_empty())
+        .ok_or_else(|| "该供应商尚未填写有效的 API Key".to_string())?;
+    let _ = key;
+    state.db.set_setting("active_provider_id", &target.id)?;
+    Ok(target.id)
+}
+
+#[tauri::command]
+fn get_provider_raw_key_cmd(state: State<'_, AppState>, provider_id: String) -> Result<String, String> {
+    state
+        .vault
+        .resolve_provider_key(&state.db, provider_id.trim())
+        .filter(|k| !k.trim().is_empty())
+        .ok_or_else(|| "未找到该接口的 API Key".to_string())
 }
 
 #[tauri::command]
@@ -518,22 +582,47 @@ async fn launch_agent_app_cmd(
     // Resolve active API Key + Base URL so EVERY launched CLI / GUI process receives
     // full environment variables (ANTHROPIC_*, OPENAI_*, DEEPSEEK_*, GEMINI_*) automatically!
     let env_ctx = (|| -> Option<agent_registry::LaunchEnvContext> {
+        let proxy_status = state.proxy.status();
+        if proxy_status.global_takeover_enabled && proxy_status.running {
+            return Some(agent_registry::LaunchEnvContext {
+                base_url: proxy_status.base_url,
+                api_key: "codedeck-local-proxy".into(),
+                model: None,
+            });
+        }
+
         let providers = state.db.list_providers().ok()?;
+        let active_pid = state
+            .db
+            .get_setting("active_provider_id")
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let logged_in = state.vault.get_access_token().is_some();
-        let chosen = if logged_in {
-            providers
-                .iter()
-                .find(|p| p.id == "66code-official" && p.enabled && !p.api_key_masked.is_empty())
-                .or_else(|| {
+        let chosen = active_pid
+            .as_deref()
+            .and_then(|pid| {
+                providers
+                    .iter()
+                    .find(|p| p.id == pid && p.enabled && !p.api_key_masked.is_empty())
+            })
+            .or_else(|| {
+                if logged_in {
+                    providers
+                        .iter()
+                        .find(|p| p.id == "66code-official" && p.enabled && !p.api_key_masked.is_empty())
+                        .or_else(|| {
+                            providers
+                                .iter()
+                                .find(|p| !p.is_builtin_66code && p.enabled && !p.api_key_masked.is_empty())
+                        })
+                } else {
                     providers
                         .iter()
                         .find(|p| !p.is_builtin_66code && p.enabled && !p.api_key_masked.is_empty())
-                })
-        } else {
-            providers
-                .iter()
-                .find(|p| !p.is_builtin_66code && p.enabled && !p.api_key_masked.is_empty())
-        }?;
+                }
+            })?;
         let key = state.vault.resolve_provider_key(&state.db, &chosen.id)?;
         if key.trim().is_empty() {
             return None;
@@ -644,6 +733,17 @@ fn save_provider(
 #[tauri::command]
 fn delete_provider(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.vault.delete_secret(&format!("provider:{id}"));
+    state.proxy.invalidate_provider_sessions(&id);
+    if state
+        .db
+        .get_setting("active_provider_id")
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(id.as_str())
+    {
+        let _ = state.db.set_setting("active_provider_id", "66code-official");
+    }
     state.db.delete_provider(&id)
 }
 
@@ -687,10 +787,12 @@ async fn get_env_doctor() -> Result<EnvDoctorReport, String> {
 #[tauri::command]
 async fn install_agent_official(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     agent_id: String,
     use_china_mirror: bool,
 ) -> Result<String, String> {
-    let res = agent_registry::install_agent_official(app, &agent_id, use_china_mirror).await;
+    let res =
+        agent_registry::install_agent_official(app, &state.db, &agent_id, use_china_mirror).await;
     agent_registry::invalidate_agent_caches();
     res
 }
@@ -836,13 +938,63 @@ fn resume_proxy_budget(
 }
 
 #[tauri::command]
-fn list_proxy_logs(state: State<'_, AppState>, limit: i64) -> Result<Vec<ProxyLogRow>, String> {
-    state.db.list_recent_proxy_logs(limit.clamp(1, 200))
+fn list_proxy_logs(
+    state: State<'_, AppState>,
+    limit: i64,
+    since_ts: Option<i64>,
+    until_ts: Option<i64>,
+) -> Result<Vec<ProxyLogRow>, String> {
+    state
+        .db
+        .list_recent_proxy_logs_range(limit.clamp(1, 200), since_ts, until_ts)
 }
 
 #[tauri::command]
-fn get_proxy_analytics(state: State<'_, AppState>, days: Option<i64>) -> Result<ProxyAnalytics, String> {
-    state.db.get_proxy_analytics(days.unwrap_or(14))
+fn get_proxy_analytics(
+    state: State<'_, AppState>,
+    days: Option<i64>,
+    since_ts: Option<i64>,
+    until_ts: Option<i64>,
+) -> Result<ProxyAnalytics, String> {
+    state
+        .db
+        .get_proxy_analytics_range(days.unwrap_or(14), since_ts, until_ts)
+}
+
+#[tauri::command]
+fn test_proxy_routing_cmd(
+    state: State<'_, AppState>,
+    requested_model: String,
+    intent: Option<String>,
+) -> Result<Value, String> {
+    let rules = state.db.list_routing_rules()?;
+    let eff_intent = intent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    let matched = local_proxy::match_routing_rule(&rules, eff_intent, &requested_model);
+    let rule_pid = matched
+        .map(|r| r.target_provider_id.as_str())
+        .filter(|s| !s.is_empty());
+    let (up_pid, _kind, _fmt, up_base, up_key) =
+        local_proxy::resolve_upstream(&state.proxy, None, rule_pid);
+    let status = state.proxy.status();
+    Ok(json!({
+        "proxyRunning": status.running,
+        "proxyBaseUrl": status.base_url,
+        "globalTakeoverEnabled": status.global_takeover_enabled,
+        "requestedModel": requested_model,
+        "intent": eff_intent,
+        "matched": matched.is_some(),
+        "matchedRuleId": matched.map(|r| r.id.clone()),
+        "matchedRuleName": matched.map(|r| r.name.clone()),
+        "routedModel": matched.map(|r| r.target_model.clone()).unwrap_or_else(|| requested_model.clone()),
+        "targetProviderId": up_pid,
+        "targetBaseUrl": up_base,
+        "hasUpstreamKey": !up_key.is_empty(),
+        "estimatedSavingsPct": matched.map(|r| r.estimated_savings_pct).unwrap_or(0.0)
+    }))
 }
 
 // ==================== Workspace PTY + Worktree + Diff Commands ====================
@@ -1364,10 +1516,14 @@ pub fn run() {
             create_66code_key,
             update_66code_key,
             probe_provider_models_cmd,
+            get_official_model_spec_cmd,
             get_model_catalog_cmd,
             save_model_catalog_cmd,
             delete_66code_key,
             select_active_66code_key,
+            get_active_provider_cmd,
+            set_active_provider_cmd,
+            get_provider_raw_key_cmd,
             get_66code_checkout_info,
             create_66code_order,
             verify_66code_order,
@@ -1401,6 +1557,7 @@ pub fn run() {
             resume_proxy_budget,
             list_proxy_logs,
             get_proxy_analytics,
+            test_proxy_routing_cmd,
             list_workspaces,
             add_workspace,
             remove_workspace,
@@ -1841,5 +1998,116 @@ mod regression_v014_tests {
         let restored_body = std::fs::read_to_string(&cfg_p).unwrap();
         assert!(restored_body.contains("https://original.example.com"));
         assert!(!restored_body.contains("127.0.0.1"));
+    }
+
+    #[test]
+    fn v0113_active_byok_routing_time_range_analytics_and_custom_cache_dir() {
+        let dir = tempdir().unwrap();
+        let db = Arc::new(Database::open_at(&dir.path().join("v0113.db")).unwrap());
+        let vault = Arc::new(AccountVault::new_isolated(dir.path()).unwrap());
+        let proxy = LocalProxyState::new(Arc::clone(&db), Arc::clone(&vault));
+
+        // 1. Both 66code-official (priority 1) and custom BYOK (priority 2) exist;
+        //    activating BYOK must make resolve_upstream pick BYOK!
+        vault
+            .save_byok_provider(
+                &db,
+                "66code-official".into(),
+                "66code".into(),
+                "66code".into(),
+                "https://api.66code.cc".into(),
+                Some("sk-66code-main".into()),
+                1,
+                true,
+            )
+            .unwrap();
+        vault
+            .save_byok_provider(
+                &db,
+                "byok-custom-1".into(),
+                "My Custom API".into(),
+                "openai".into(),
+                "https://custom.example.com/v1".into(),
+                Some("sk-custom-key-999".into()),
+                2,
+                false,
+            )
+            .unwrap();
+        db.set_setting("active_provider_id", "byok-custom-1").unwrap();
+        let (pid, _, _, url, key) = local_proxy::resolve_upstream(&proxy, None, None);
+        assert_eq!(pid, "byok-custom-1");
+        assert_eq!(url, "https://custom.example.com/v1");
+        assert_eq!(key, "sk-custom-key-999");
+
+        // 2. Time-range analytics: insert logs 2h ago and 10 days ago, verify 24h vs 30d & hourly buckets
+        let now = chrono::Utc::now().timestamp();
+        db.insert_proxy_log(&db::ProxyLogRow {
+            id: "log-recent".into(),
+            ts: now - 3600,
+            session_token: None,
+            agent_id: "codex".into(),
+            requested_model: "gpt-6.2-sol".into(),
+            routed_model: "gpt-6.2-sol".into(),
+            provider_id: "byok-custom-1".into(),
+            status_code: 200,
+            ttft_ms: 120,
+            duration_ms: 500,
+            input_tokens: 1000,
+            output_tokens: 200,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            translated_protocol: None,
+            estimated_cost_yuan: 0.42,
+            route_reason: "direct".into(),
+            error_hint: None,
+        })
+        .unwrap();
+        db.insert_proxy_log(&db::ProxyLogRow {
+            id: "log-old".into(),
+            ts: now - 10 * 86400,
+            session_token: None,
+            agent_id: "claude-code".into(),
+            requested_model: "claude-sonnet-5-5".into(),
+            routed_model: "claude-sonnet-5-5".into(),
+            provider_id: "66code-official".into(),
+            status_code: 200,
+            ttft_ms: 140,
+            duration_ms: 600,
+            input_tokens: 2000,
+            output_tokens: 500,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            translated_protocol: None,
+            estimated_cost_yuan: 1.50,
+            route_reason: "direct".into(),
+            error_hint: None,
+        })
+        .unwrap();
+
+        let last_24h = db
+            .get_proxy_analytics_range(1, Some(now - 86400), Some(now))
+            .unwrap();
+        assert_eq!(last_24h.total_requests, 1);
+        assert!((last_24h.total_cost_yuan - 0.42).abs() < 1e-6);
+        // Hourly bucket format includes ":00"
+        assert!(last_24h.daily[0].day.ends_with(":00"));
+
+        let last_30d = db
+            .get_proxy_analytics_range(30, Some(now - 30 * 86400), Some(now))
+            .unwrap();
+        assert_eq!(last_30d.total_requests, 2);
+        assert!((last_30d.total_cost_yuan - 1.92).abs() < 1e-6);
+
+        // 3. Custom cache dir routes installers_cache_dir to <custom>/installers
+        let custom_cache = dir.path().join("custom-cache-root");
+        let mut prefs = system_settings::SystemPreferences::default();
+        prefs.custom_cache_dir = Some(custom_cache.to_string_lossy().to_string());
+        system_settings::save_preferences(&db, prefs).unwrap();
+        assert_eq!(
+            system_settings::effective_installers_cache_dir(&db),
+            custom_cache.join("installers")
+        );
+        assert!(custom_cache.join("installers").exists());
+        assert!(custom_cache.join("updates").exists());
     }
 }

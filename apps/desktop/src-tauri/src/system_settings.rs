@@ -149,8 +149,11 @@ pub fn save_preferences(db: &Database, mut prefs: SystemPreferences) -> Result<S
         .filter(|s| !s.is_empty());
 
     if let Some(ref dir) = prefs.custom_cache_dir {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("无法创建自定义缓存目录 ({dir}): {e}"))?;
+        let base = PathBuf::from(dir);
+        std::fs::create_dir_all(base.join("updates"))
+            .map_err(|e| format!("无法创建自定义更新缓存目录 ({dir}): {e}"))?;
+        std::fs::create_dir_all(base.join("installers"))
+            .map_err(|e| format!("无法创建自定义安装包缓存目录 ({dir}): {e}"))?;
     }
 
     apply_os_auto_launch(prefs.auto_launch, prefs.start_minimized)?;
@@ -158,6 +161,19 @@ pub fn save_preferences(db: &Database, mut prefs: SystemPreferences) -> Result<S
     let serialized = serde_json::to_string(&prefs).map_err(|e| e.to_string())?;
     db.set_setting(PREFS_SETTING_KEY, &serialized)?;
     Ok(prefs)
+}
+
+pub fn build_http_client(db: &Database, timeout_secs: u64) -> Result<reqwest::Client, String> {
+    let prefs = load_preferences(db);
+    let mut builder = reqwest::Client::builder()
+        .user_agent(crate::account_vault::CODEDECK_UA)
+        .timeout(std::time::Duration::from_secs(timeout_secs));
+    if let Some(ref proxy_url) = prefs.custom_http_proxy {
+        if let Ok(proxy) = reqwest::Proxy::all(proxy_url) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build().map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))
 }
 
 pub fn effective_updates_cache_dir(db: &Database) -> PathBuf {
@@ -412,10 +428,15 @@ pub fn get_storage_overview(db: &Database) -> StorageOverview {
 }
 
 pub fn clear_download_caches(db: &Database) -> Result<ClearCacheResult, String> {
+    let default_installers = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("CodeDeck-Installers");
     let dirs_to_clean = [
         effective_updates_cache_dir(db),
         effective_installers_cache_dir(db),
         std::env::temp_dir().join("CodeDeck-Updates"),
+        default_installers,
     ];
     let mut freed_bytes = 0u64;
     let mut removed_files = 0usize;

@@ -917,12 +917,23 @@ impl Database {
     }
 
     pub fn list_recent_proxy_logs(&self, limit: i64) -> Result<Vec<ProxyLogRow>, String> {
+        self.list_recent_proxy_logs_range(limit, None, None)
+    }
+
+    pub fn list_recent_proxy_logs_range(
+        &self,
+        limit: i64,
+        since_ts: Option<i64>,
+        until_ts: Option<i64>,
+    ) -> Result<Vec<ProxyLogRow>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let min_ts = since_ts.unwrap_or(0);
+        let max_ts = until_ts.unwrap_or(i64::MAX);
         let mut stmt = conn
-            .prepare("SELECT id, ts, session_token, agent_id, requested_model, routed_model, provider_id, status_code, ttft_ms, duration_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, translated_protocol, estimated_cost_yuan, route_reason, error_hint FROM proxy_usage_logs ORDER BY ts DESC LIMIT ?1")
+            .prepare("SELECT id, ts, session_token, agent_id, requested_model, routed_model, provider_id, status_code, ttft_ms, duration_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, translated_protocol, estimated_cost_yuan, route_reason, error_hint FROM proxy_usage_logs WHERE ts >= ?1 AND ts <= ?2 ORDER BY ts DESC LIMIT ?3")
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(params![limit], |r| {
+            .query_map(params![min_ts, max_ts, limit], |r| {
                 Ok(ProxyLogRow {
                     id: r.get(0)?,
                     ts: r.get(1)?,
@@ -951,27 +962,43 @@ impl Database {
     }
 
     pub fn get_proxy_analytics(&self, days: i64) -> Result<ProxyAnalytics, String> {
+        self.get_proxy_analytics_range(days, None, None)
+    }
+
+    pub fn get_proxy_analytics_range(
+        &self,
+        days: i64,
+        since_ts: Option<i64>,
+        until_ts: Option<i64>,
+    ) -> Result<ProxyAnalytics, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let since = Utc::now().timestamp() - days.clamp(1, 90) * 86400;
+        let now = Utc::now().timestamp();
+        let until = until_ts.unwrap_or(now);
+        let since = since_ts.unwrap_or_else(|| now - days.clamp(1, 365) * 86400);
+        let use_hourly = (until - since) <= 48 * 3600;
 
         let (total_requests, total_input_tokens, total_output_tokens, total_cache_read_tokens, total_cost_yuan): (i64, i64, i64, i64, f64) =
             conn.query_row(
                 "SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(estimated_cost_yuan),0.0)
-                 FROM proxy_usage_logs WHERE ts >= ?1",
-                params![since],
+                 FROM proxy_usage_logs WHERE ts >= ?1 AND ts <= ?2",
+                params![since, until],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .map_err(|e| e.to_string())?;
 
-        let mut daily_stmt = conn
-            .prepare(
-                "SELECT strftime('%Y-%m-%d', ts, 'unixepoch', 'localtime') AS d, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(estimated_cost_yuan),0.0)
-                 FROM proxy_usage_logs WHERE ts >= ?1
-                 GROUP BY d ORDER BY d ASC",
-            )
-            .map_err(|e| e.to_string())?;
+        let bucket_sql = if use_hourly {
+            "SELECT strftime('%m-%d %H:00', ts, 'unixepoch', 'localtime') AS d, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(estimated_cost_yuan),0.0)
+             FROM proxy_usage_logs WHERE ts >= ?1 AND ts <= ?2
+             GROUP BY d ORDER BY d ASC"
+        } else {
+            "SELECT strftime('%Y-%m-%d', ts, 'unixepoch', 'localtime') AS d, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(estimated_cost_yuan),0.0)
+             FROM proxy_usage_logs WHERE ts >= ?1 AND ts <= ?2
+             GROUP BY d ORDER BY d ASC"
+        };
+
+        let mut daily_stmt = conn.prepare(bucket_sql).map_err(|e| e.to_string())?;
         let daily = daily_stmt
-            .query_map(params![since], |r| {
+            .query_map(params![since, until], |r| {
                 Ok(ProxyAnalyticsDaily {
                     day: r.get(0)?,
                     requests: r.get(1)?,
@@ -987,12 +1014,12 @@ impl Database {
         let mut model_stmt = conn
             .prepare(
                 "SELECT routed_model, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(estimated_cost_yuan),0.0)
-                 FROM proxy_usage_logs WHERE ts >= ?1 AND routed_model != ''
+                 FROM proxy_usage_logs WHERE ts >= ?1 AND ts <= ?2 AND routed_model != ''
                  GROUP BY routed_model ORDER BY SUM(estimated_cost_yuan) DESC LIMIT 12",
             )
             .map_err(|e| e.to_string())?;
         let by_model = model_stmt
-            .query_map(params![since], |r| {
+            .query_map(params![since, until], |r| {
                 Ok(ProxyAnalyticsModel {
                     model: r.get(0)?,
                     requests: r.get(1)?,
@@ -1008,12 +1035,12 @@ impl Database {
         let mut agent_stmt = conn
             .prepare(
                 "SELECT agent_id, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(estimated_cost_yuan),0.0)
-                 FROM proxy_usage_logs WHERE ts >= ?1
+                 FROM proxy_usage_logs WHERE ts >= ?1 AND ts <= ?2
                  GROUP BY agent_id ORDER BY COUNT(*) DESC LIMIT 12",
             )
             .map_err(|e| e.to_string())?;
         let by_agent = agent_stmt
-            .query_map(params![since], |r| {
+            .query_map(params![since, until], |r| {
                 Ok(ProxyAnalyticsAgent {
                     agent_id: r.get(0)?,
                     requests: r.get(1)?,

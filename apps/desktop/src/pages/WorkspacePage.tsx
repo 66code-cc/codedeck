@@ -18,6 +18,7 @@ import {
   Lock,
 } from 'lucide-react'
 import { ipc, type AuthState } from '@/lib/ipc'
+import { useI18n } from '@/lib/i18n'
 import { TerminalPane } from '@/components/TerminalPane'
 import {
   DEFAULT_UNLIMITED_MODELS,
@@ -52,6 +53,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   onConsumeHandoff,
   onToast,
 }) => {
+  const { pick } = useI18n()
   const [projects, setProjects] = useState<WorkspaceProject[]>([])
   const [selectedProject, setSelectedProject] = useState<WorkspaceProject | null>(null)
   const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([])
@@ -368,10 +370,16 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           className="px-3.5 h-12 flex items-center justify-between"
           style={{ borderBottom: '1px solid var(--border-subtle)' }}
         >
-          <span className="text-[13px] font-semibold text-fg">项目与 Worktree</span>
-          <button onClick={handleAddProject} className="btn-ghost !h-7 !px-2 text-[12px]" title="添加项目">
+          <span className="text-[13px] font-semibold text-fg">
+            {pick('项目与 Worktree', 'Projects & Worktrees')}
+          </span>
+          <button
+            onClick={handleAddProject}
+            className="btn-ghost !h-7 !px-2 text-[12px]"
+            title={pick('添加项目', 'Add project')}
+          >
             <FolderPlus size={14} />
-            <span>添加</span>
+            <span>{pick('添加', 'Add')}</span>
           </button>
         </div>
 
@@ -444,7 +452,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
           {projects.length === 0 && (
             <div className="p-4 text-center text-[12px] text-fg-tertiary">
-              点击右上角添加本地 Git 仓库，即可创建隔离 Worktree 并行启动多个 Agent。
+              {pick(
+                '点击右上角添加本地 Git 仓库，即可创建隔离 Worktree 并行启动多个 Agent。',
+                'Add a local Git repository above to run isolated Worktree agents in parallel.',
+              )}
             </div>
           )}
         </div>
@@ -452,7 +463,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         <div className="p-2.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
           <button onClick={() => setNewModalOpen(true)} className="btn-primary w-full">
             <Plus size={14} />
-            <span>新建 Agent 终端</span>
+            <span>{pick('新建 Agent 终端', 'New Agent Terminal')}</span>
           </button>
         </div>
       </div>
@@ -505,7 +516,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             })}
             <button onClick={() => setNewModalOpen(true)} className="btn-ghost !h-8 !px-2 text-[12px]">
               <Plus size={14} />
-              <span>启动</span>
+              <span>{pick('启动', 'Launch')}</span>
             </button>
           </div>
 
@@ -515,7 +526,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 <button
                   onClick={() => void ipc.openExternalTool('vscode', activeSession?.worktreePath || selectedWorktree.path)}
                   className="btn-ghost !h-8 text-[12px]"
-                  title="在 VS Code 中打开当前 Worktree"
+                  title={pick('在 VS Code 中打开当前 Worktree', 'Open in VS Code')}
                 >
                   <ExternalLink size={13} />
                   <span>VS Code</span>
@@ -523,10 +534,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 <button
                   onClick={() => void ipc.openExternalTool('terminal', activeSession?.worktreePath || selectedWorktree.path)}
                   className="btn-ghost !h-8 text-[12px]"
-                  title="在外部系统终端打开"
+                  title={pick('在外部系统终端打开', 'Open in external terminal')}
                 >
                   <Terminal size={13} />
-                  <span>外部终端</span>
+                  <span>{pick('外部终端', 'Terminal')}</span>
                 </button>
               </>
             )}
@@ -542,10 +553,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 }}
                 className="btn-secondary !h-8 text-[12px]"
                 style={splitMode ? { borderColor: 'var(--accent-border)', color: 'var(--accent-text)' } : undefined}
-                title="左右双终端分屏并行观察"
+                title={pick('左右双终端分屏并行观察', 'Toggle split terminal view')}
               >
                 <Columns2 size={13} />
-                <span>{splitMode ? '取消分屏' : '双栏分屏'}</span>
+                <span>{splitMode ? pick('取消分屏', 'Unsplit') : pick('双栏分屏', 'Split View')}</span>
               </button>
             )}
             <button

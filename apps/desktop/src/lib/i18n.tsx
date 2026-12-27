@@ -1,3 +1,5 @@
+import React, { createContext, useContext } from 'react'
+
 export type Locale = 'zh' | 'en'
 
 const dict = {
@@ -24,7 +26,7 @@ const dict = {
   en: {
     navQuickStart: 'Quick Start',
     navWorkspace: 'Workspace',
-    navAgents: 'Agents',
+    navAgents: 'Agents & Apps',
     navRouter: 'Router & Usage',
     navPlaza: 'Plaza & MCP',
     navSessions: 'Sessions',
@@ -47,4 +49,29 @@ export type I18nKey = keyof typeof dict.zh
 
 export function t(locale: Locale, key: I18nKey): string {
   return dict[locale][key]
+}
+
+export interface I18nContextValue {
+  locale: Locale
+  pick: (zh: string, en: string) => string
+}
+
+const I18nContext = createContext<I18nContextValue>({
+  locale: 'zh',
+  pick: (zh) => zh,
+})
+
+export const I18nProvider: React.FC<{ locale: Locale; children: React.ReactNode }> = ({
+  locale,
+  children,
+}) => {
+  const value: I18nContextValue = {
+    locale,
+    pick: (zh, en) => (locale === 'en' ? en : zh),
+  }
+  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
+}
+
+export function useI18n(): I18nContextValue {
+  return useContext(I18nContext)
 }

@@ -30,6 +30,7 @@ import {
   type ThemeMode,
   type UiScale,
 } from '@/lib/ipc'
+import { useI18n } from '@/lib/i18n'
 import type { AppUpdateInfo } from '@codedeck/shared/types'
 
 type SettingsSection = 'update' | 'appearance' | 'general' | 'storage' | 'migration'
@@ -50,14 +51,16 @@ interface SettingsPageProps {
 
 const ACCENT_OPTIONS: Array<{
   id: AccentPreset
-  name: string
-  desc: string
+  nameZh: string
+  nameEn: string
+  descZh: string
+  descEn: string
   swatch: string
 }> = [
-  { id: 'cobalt', name: '66code 钴蓝', desc: '默认主站同源强调色', swatch: '#3B82F6' },
-  { id: 'rams-orange', name: '信号橙', desc: 'Braun 工业仪器克制橙', swatch: '#FF5500' },
-  { id: 'emerald', name: '静谧翡翠', desc: '低疲劳终端工作室绿', swatch: '#10B981' },
-  { id: 'graphite', name: '极简石墨', desc: '纯黑白画廊单色方案', swatch: '#71717A' },
+  { id: 'cobalt', nameZh: '66code 钴蓝', nameEn: '66code Cobalt', descZh: '默认主站同源强调色', descEn: 'Default 66code brand accent', swatch: '#3B82F6' },
+  { id: 'rams-orange', nameZh: '信号橙', nameEn: 'Signal Orange', descZh: 'Braun 工业仪器克制橙', descEn: 'Braun Dieter Rams orange', swatch: '#FF5500' },
+  { id: 'emerald', nameZh: '静谧翡翠', nameEn: 'Calm Emerald', descZh: '低疲劳终端工作室绿', descEn: 'Low-fatigue studio green', swatch: '#10B981' },
+  { id: 'graphite', nameZh: '极简石墨', nameEn: 'Minimal Graphite', descZh: '纯黑白画廊单色方案', descEn: 'Monochrome gallery theme', swatch: '#71717A' },
 ]
 
 function formatBytes(bytes: number): string {
@@ -116,6 +119,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onOpenFeedback,
   onToast,
 }) => {
+  const { locale, pick } = useI18n()
   const [section, setSection] = useState<SettingsSection>(() => {
     const q = new URLSearchParams(window.location.search).get('section') as SettingsSection | null
     return q && ['update', 'appearance', 'general', 'storage', 'migration'].includes(q)
@@ -270,14 +274,31 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     icon: React.FC<{ size?: number }>
     dot?: boolean
   }> = [
-    { id: 'update', label: '版本与更新', icon: ArrowUpCircle, dot: Boolean(updateInfo?.hasUpdate) },
-    { id: 'appearance', label: '外观与主题', icon: Palette },
-    { id: 'general', label: '常规与自启', icon: Power },
-    { id: 'storage', label: '存储与缓存', icon: HardDrive },
-    { id: 'migration', label: '备份与迁移', icon: ShieldCheck },
+    { id: 'update', label: pick('版本与更新', 'Updates'), icon: ArrowUpCircle, dot: Boolean(updateInfo?.hasUpdate) },
+    { id: 'appearance', label: pick('外观与主题', 'Appearance'), icon: Palette },
+    { id: 'general', label: pick('常规与自启', 'General'), icon: Power },
+    { id: 'storage', label: pick('存储与缓存', 'Storage & Cache'), icon: HardDrive },
+    { id: 'migration', label: pick('备份与迁移', 'Backup & Sync'), icon: ShieldCheck },
   ]
 
-  const currentVersion = updateInfo?.currentVersion || '0.1.12'
+  const storageLabel = (id: string, fallback: string) => {
+    switch (id) {
+      case 'data-root':
+        return pick('主数据与本地数据库', 'Main Data & SQLite Vault')
+      case 'updates-cache':
+        return pick('版本更新缓存目录', 'App Update Cache')
+      case 'installers-cache':
+        return pick('AI 工具安装包缓存', 'Official Installer Cache')
+      case 'assets-store':
+        return pick('本地技能与资产仓库', 'Local Skills & Assets')
+      case 'custom-adapters':
+        return pick('自定义适配器目录', 'Custom Adapters')
+      default:
+        return fallback
+    }
+  }
+
+  const currentVersion = updateInfo?.currentVersion || '0.1.13'
 
   return (
     <div className="h-full flex flex-col overflow-hidden bg-surface-0">
@@ -288,7 +309,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       >
         <div className="flex items-center gap-2.5">
           <SlidersHorizontal size={16} style={{ color: 'var(--brand)' }} />
-          <h1 className="text-[15px] font-semibold tracking-tight text-fg">系统设置</h1>
+          <h1 className="text-[15px] font-semibold tracking-tight text-fg">
+            {pick('系统设置', 'Settings')}
+          </h1>
           <span className="font-mono text-[12px] text-fg-tertiary num">v{currentVersion}</span>
         </div>
         <div className="flex items-center gap-2">
@@ -299,7 +322,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             className="btn-secondary !h-8 text-[12.5px]"
           >
             <RefreshCw size={13} className={checkingUpdate ? 'animate-spin' : ''} />
-            <span>{checkingUpdate ? '检查中...' : '检查更新'}</span>
+            <span>{checkingUpdate ? pick('检查中...', 'Checking...') : pick('检查更新', 'Check Update')}</span>
           </button>
           {updateInfo?.hasUpdate && (
             <button
@@ -310,7 +333,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             >
               {updatingApp ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
               <span className="num">
-                {updatingApp ? `升级中 ${updateProgress ?? 0}%` : `升级到 v${updateInfo.latestVersion}`}
+                {updatingApp
+                  ? pick(`升级中 ${updateProgress ?? 0}%`, `Updating ${updateProgress ?? 0}%`)
+                  : pick(`升级到 v${updateInfo.latestVersion}`, `Update to v${updateInfo.latestVersion}`)}
               </span>
             </button>
           )}
@@ -361,7 +386,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
                       <div className="flex items-center gap-2.5">
-                        <h2 className="text-[17px] font-semibold text-fg">CodeDeck 客户端版本</h2>
+                        <h2 className="text-[17px] font-semibold text-fg">
+                          {pick('CodeDeck 客户端版本', 'CodeDeck App Version')}
+                        </h2>
                         <span
                           className="badge-pill font-mono num"
                           style={{
@@ -370,12 +397,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           }}
                         >
                           {updateInfo?.hasUpdate
-                            ? `可升级 v${updateInfo.latestVersion}`
-                            : `v${currentVersion} · 已是最新`}
+                            ? pick(`可升级 v${updateInfo.latestVersion}`, `v${updateInfo.latestVersion} available`)
+                            : pick(`v${currentVersion} · 已是最新`, `v${currentVersion} · Up to date`)}
                         </span>
                       </div>
                       <p className="text-[12.5px] text-fg-secondary mt-1.5">
-                        优先直连 66code 官方高速源校验最新版本，下载完成后支持静默覆盖原安装目录并自动重启，保留全部本地配置与密钥。
+                        {pick(
+                          '优先直连 66code 官方高速源校验最新版本，下载完成后支持静默覆盖原安装目录并自动重启，保留全部本地配置与密钥。',
+                          'Verifies latest releases via 66code official CDN with silent in-place upgrades that preserve all local configs and keys.',
+                        )}
                       </p>
                     </div>
                   </div>
@@ -386,8 +416,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       <div className="flex items-center justify-between text-[12px] text-fg-secondary mb-1.5 num">
                         <span>
                           {updateProgress != null && updateProgress >= 100
-                            ? '下载完成，正在静默替换并重启 CodeDeck...'
-                            : `正在高速下载 v${updateInfo?.latestVersion} 安装包...`}
+                            ? pick('下载完成，正在静默替换并重启 CodeDeck...', 'Downloaded. Installing and restarting...')
+                            : pick(`正在高速下载 v${updateInfo?.latestVersion} 安装包...`, `Downloading v${updateInfo?.latestVersion}...`)}
                         </span>
                         <span className="font-mono font-medium text-fg">{updateProgress ?? 0}%</span>
                       </div>
@@ -413,7 +443,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       style={{ background: 'var(--bg-2)', border: '1px solid var(--border-subtle)' }}
                     >
                       <div className="text-[11.5px] font-medium text-fg-tertiary mb-1">
-                        v{updateInfo.latestVersion} 更新说明
+                        {pick(`v${updateInfo.latestVersion} 更新说明`, `v${updateInfo.latestVersion} Release Notes`)}
                         {updateInfo.assetSizeBytes > 0 && (
                           <span className="ml-2 font-mono num">
                             ({formatBytes(updateInfo.assetSizeBytes)})
@@ -435,8 +465,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         {updatingApp ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
                         <span>
                           {updatingApp
-                            ? `正在升级 (${updateProgress ?? 0}%)`
-                            : `一键静默升级至 v${updateInfo.latestVersion}`}
+                            ? pick(`正在升级 (${updateProgress ?? 0}%)`, `Updating (${updateProgress ?? 0}%)`)
+                            : pick(`一键静默升级至 v${updateInfo.latestVersion}`, `Upgrade to v${updateInfo.latestVersion}`)}
                         </span>
                       </button>
                     ) : (
@@ -447,7 +477,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         className="btn-primary"
                       >
                         <RefreshCw size={14} className={checkingUpdate ? 'animate-spin' : ''} />
-                        <span>{checkingUpdate ? '正在检查...' : '立即检查更新'}</span>
+                        <span>{checkingUpdate ? pick('正在检查...', 'Checking...') : pick('立即检查更新', 'Check for Updates')}</span>
                       </button>
                     )}
 
@@ -457,7 +487,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       className="btn-secondary"
                     >
                       <ExternalLink size={13} />
-                      <span>官网下载页</span>
+                      <span>{pick('官网下载页', 'Download Page')}</span>
                     </button>
 
                     <button
@@ -466,23 +496,29 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       className="btn-ghost"
                     >
                       <MessageSquareWarning size={13} style={{ color: 'var(--brand)' }} />
-                      <span>反馈问题</span>
+                      <span>{pick('反馈问题', 'Report Issue')}</span>
                     </button>
                   </div>
                 </section>
 
                 <section className="surface-card px-6 py-2 divide-subtle">
                   <ToggleRow
-                    title="启动时自动检查新版本"
-                    desc="后台静默查询 66code 官方发布清单，有新版本时在侧栏提示一键更新"
+                    title={pick('启动时自动检查新版本', 'Check updates on startup')}
+                    desc={pick(
+                      '后台静默查询 66code 官方发布清单，有新版本时在侧栏提示一键更新',
+                      'Silently check 66code releases in the background and show a sidebar update badge',
+                    )}
                     checked={prefs.autoCheckUpdates}
                     onChange={(v) => void onUpdatePrefs({ autoCheckUpdates: v })}
                   />
                   <div className="flex items-center justify-between py-3.5 text-[12.5px]">
                     <div>
-                      <div className="font-medium text-fg">开源协议与项目仓库</div>
+                      <div className="font-medium text-fg">{pick('开源协议与项目仓库', 'Open Source & Repository')}</div>
                       <div className="text-[12px] text-fg-secondary mt-0.5">
-                        MIT License · 密钥仅存于本机系统钥匙串，不上传任何私密凭据
+                        {pick(
+                          'MIT License · 密钥仅存于本机系统钥匙串，不上传任何私密凭据',
+                          'MIT License · API keys stay strictly in your local OS keychain',
+                        )}
                       </div>
                     </div>
                     <button
@@ -490,7 +526,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       onClick={() => void ipc.openExternal('https://github.com/66code-cc/codedeck')}
                       className="btn-ghost text-[12px]"
                     >
-                      <span>GitHub 仓库</span>
+                      <span>{pick('GitHub 仓库', 'GitHub')}</span>
                       <ExternalLink size={12} />
                     </button>
                   </div>
@@ -502,16 +538,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             {section === 'appearance' && (
               <>
                 <section className="surface-card p-6">
-                  <h2 className="text-[15.5px] font-semibold text-fg">主题模式</h2>
+                  <h2 className="text-[15.5px] font-semibold text-fg">{pick('主题模式', 'Theme Mode')}</h2>
                   <p className="text-[12.5px] text-fg-secondary mt-1">
-                    在深色温润石墨、浅色暖纸画廊或跟随操作系统外观之间自由切换
+                    {pick(
+                      '在深色温润石墨、浅色暖纸画廊或跟随操作系统外观之间自由切换',
+                      'Switch between dark graphite, warm paper light, or follow your OS theme',
+                    )}
                   </p>
                   <div className="mt-4 grid grid-cols-3 gap-3">
                     {(
                       [
-                        { id: 'dark', label: '深色石墨', desc: '低眩光 OLED 暗色', icon: Moon },
-                        { id: 'light', label: '浅色暖纸', desc: '日光画廊极简浅色', icon: Sun },
-                        { id: 'system', label: '跟随系统', desc: '自动同步系统深浅色', icon: Monitor },
+                        { id: 'dark', label: pick('深色石墨', 'Dark Graphite'), desc: pick('低眩光 OLED 暗色', 'Low-glare dark mode'), icon: Moon },
+                        { id: 'light', label: pick('浅色暖纸', 'Warm Paper'), desc: pick('日光画廊极简浅色', 'Clean daylight light mode'), icon: Sun },
+                        { id: 'system', label: pick('跟随系统', 'System'), desc: pick('自动同步系统深浅色', 'Sync with OS setting'), icon: Monitor },
                       ] as Array<{ id: ThemeMode; label: string; desc: string; icon: React.FC<{ size?: number }> }>
                     ).map((opt) => {
                       const Icon = opt.icon
@@ -540,9 +579,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </section>
 
                 <section className="surface-card p-6">
-                  <h2 className="text-[15.5px] font-semibold text-fg">主题强调色管理</h2>
+                  <h2 className="text-[15.5px] font-semibold text-fg">{pick('主题强调色管理', 'Accent Color')}</h2>
                   <p className="text-[12.5px] text-fg-secondary mt-1">
-                    全局严格保持单一克制强调色，即时生效并持久保存
+                    {pick('全局严格保持单一克制强调色，即时生效并持久保存', 'Single restrained accent applied globally')}
                   </p>
                   <div className="mt-4 grid grid-cols-2 gap-3">
                     {ACCENT_OPTIONS.map((opt) => {
@@ -565,8 +604,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                             {active && <Check size={13} color="#ffffff" />}
                           </span>
                           <div className="min-w-0">
-                            <div className="text-[13px] font-medium text-fg">{opt.name}</div>
-                            <div className="text-[11.5px] text-fg-tertiary truncate">{opt.desc}</div>
+                            <div className="text-[13px] font-medium text-fg">
+                              {locale === 'en' ? opt.nameEn : opt.nameZh}
+                            </div>
+                            <div className="text-[11.5px] text-fg-tertiary truncate">
+                              {locale === 'en' ? opt.descEn : opt.descZh}
+                            </div>
                           </div>
                         </button>
                       )
@@ -577,8 +620,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <section className="surface-card p-6 flex flex-col gap-5">
                   <div className="flex items-center justify-between gap-4">
                     <div>
-                      <div className="text-[13.5px] font-medium text-fg">界面语言</div>
-                      <div className="text-[12px] text-fg-secondary mt-0.5">切换客户端导航与操作提示语言</div>
+                      <div className="text-[13.5px] font-medium text-fg">{pick('界面语言', 'Interface Language')}</div>
+                      <div className="text-[12px] text-fg-secondary mt-0.5">
+                        {pick('切换客户端导航与全部功能区显示语言', 'Switch full UI language across all pages')}
+                      </div>
                     </div>
                     <div
                       className="inline-flex p-1 rounded-[9px]"
@@ -611,8 +656,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     style={{ borderTop: '1px solid var(--border-subtle)' }}
                   >
                     <div>
-                      <div className="text-[13.5px] font-medium text-fg">界面排版密度</div>
-                      <div className="text-[12px] text-fg-secondary mt-0.5">适配高分屏或小屏笔记本的字号比例</div>
+                      <div className="text-[13.5px] font-medium text-fg">{pick('界面排版密度', 'UI Density')}</div>
+                      <div className="text-[12px] text-fg-secondary mt-0.5">
+                        {pick('适配高分屏或小屏笔记本的字号比例', 'Adjust text scale for compact or large displays')}
+                      </div>
                     </div>
                     <div
                       className="inline-flex p-1 rounded-[9px]"
@@ -620,9 +667,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     >
                       {(
                         [
-                          { id: 'compact', label: '紧凑' },
-                          { id: 'default', label: '标准' },
-                          { id: 'comfortable', label: '舒适' },
+                          { id: 'compact', label: pick('紧凑', 'Compact') },
+                          { id: 'default', label: pick('标准', 'Default') },
+                          { id: 'comfortable', label: pick('舒适', 'Comfortable') },
                         ] as Array<{ id: UiScale; label: string }>
                       ).map((s) => (
                         <button
@@ -649,54 +696,76 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <>
                 <section className="surface-card px-6 py-2 divide-subtle">
                   <ToggleRow
-                    title="开机自动启动 CodeDeck"
-                    desc="登录系统后自动在后台启动控制塔（写入系统用户级自启项，无需管理员权限）"
+                    title={pick('开机自动启动 CodeDeck', 'Launch at Login')}
+                    desc={pick(
+                      '登录系统后自动在后台启动控制塔（写入系统用户级自启项，无需管理员权限）',
+                      'Automatically start CodeDeck when you sign in to your computer',
+                    )}
                     checked={prefs.autoLaunch}
                     onChange={(v) => void onUpdatePrefs({ autoLaunch: v })}
                   />
                   <ToggleRow
-                    title="启动时最小化到系统托盘"
-                    desc="开机或手动启动时不弹出主窗口，需要时点击右下角托盘图标呼出"
+                    title={pick('启动时最小化到系统托盘', 'Start Minimized to Tray')}
+                    desc={pick(
+                      '开机或手动启动时不弹出主窗口，需要时点击右下角托盘图标呼出',
+                      'Keep the main window hidden on launch; open anytime from the system tray',
+                    )}
                     checked={prefs.startMinimized}
                     onChange={(v) => void onUpdatePrefs({ startMinimized: v })}
                   />
                   <ToggleRow
-                    title="关闭主窗口时最小化到托盘"
-                    desc="点右上角关闭按钮仅隐藏窗口，保持本地省钱代理持续在线；关闭后则直接退出"
+                    title={pick('关闭主窗口时最小化到托盘', 'Minimize to Tray on Close')}
+                    desc={pick(
+                      '点右上角关闭按钮仅隐藏窗口，保持本地省钱代理持续在线；关闭后则直接退出',
+                      'Hide window instead of quitting so your local routing proxy stays active',
+                    )}
                     checked={prefs.closeToTray}
                     onChange={(v) => void onUpdatePrefs({ closeToTray: v })}
                   />
                   <ToggleRow
-                    title="官方工具下载优先使用国内镜像源"
-                    desc="安装 npm / PyPI 类终端 AI 工具时默认走 npmmirror 与清华源，提升国内安装成功率"
+                    title={pick('官方工具下载优先使用国内镜像源', 'Prefer China Mirror for CLI Installs')}
+                    desc={pick(
+                      '安装 npm / PyPI 类终端 AI 工具时默认走 npmmirror 与清华源，提升国内安装成功率',
+                      'Use fast mirrors when installing npm / PyPI CLI tools',
+                    )}
                     checked={prefs.preferChinaMirror}
                     onChange={(v) => void onUpdatePrefs({ preferChinaMirror: v })}
                   />
                 </section>
 
                 <section className="surface-card p-6">
-                  <h2 className="text-[15px] font-semibold text-fg">自定义网络代理（可选）</h2>
+                  <h2 className="text-[15px] font-semibold text-fg">
+                    {pick('自定义网络代理（可选）', 'Custom HTTP Proxy (Optional)')}
+                  </h2>
                   <p className="text-[12px] text-fg-secondary mt-1">
-                    留空即默认直连 66code 与国内源；仅在需要拉取 GitHub 技能或海外直链受限时填写。
+                    {pick(
+                      '留空即默认直连 66code 与国内源；仅在需要拉取 GitHub 技能或海外直链受限时填写。',
+                      'Leave empty for direct connections; configure if outbound downloads require a proxy.',
+                    )}
                   </p>
                   <form onSubmit={handleSaveProxy} className="mt-3.5 flex items-center gap-2.5">
                     <input
                       value={proxyInput}
                       onChange={(e) => setProxyInput(e.target.value)}
-                      placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:10808"
+                      placeholder={pick('例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:10808', 'e.g. http://127.0.0.1:7890')}
                       className="input-field flex-1 font-mono text-[12.5px]"
                     />
                     <button type="submit" className="btn-secondary shrink-0">
-                      保存代理
+                      {pick('保存代理', 'Save Proxy')}
                     </button>
                   </form>
                 </section>
 
                 <section className="surface-card p-5 flex items-center justify-between gap-4">
                   <div>
-                    <div className="text-[13.5px] font-medium text-fg">强制重新检测本机 AI 工具</div>
+                    <div className="text-[13.5px] font-medium text-fg">
+                      {pick('强制重新检测本机 AI 工具', 'Rescan Installed AI Tools')}
+                    </div>
                     <div className="text-[12px] text-fg-secondary mt-0.5">
-                      刚安装或移动了 ChatGPT / Claude / Cursor / Harness 后可手动刷新本机路径缓存
+                      {pick(
+                        '刚安装或移动了 ChatGPT / Claude / Cursor / Harness 后可手动刷新本机路径缓存',
+                        'Refresh local detection cache after installing or moving desktop apps/CLIs',
+                      )}
                     </div>
                   </div>
                   <button
@@ -706,7 +775,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       setRescanning(true)
                       try {
                         await onRescanAgents()
-                        onToast('已完成本机 AI 工具重新扫描', 'success')
+                        onToast(pick('已完成本机 AI 工具重新扫描', 'Rescan completed'), 'success')
                       } finally {
                         setRescanning(false)
                       }
@@ -714,7 +783,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     className="btn-secondary shrink-0"
                   >
                     <RefreshCw size={13} className={rescanning ? 'animate-spin' : ''} />
-                    <span>{rescanning ? '扫描中...' : '立即重扫'}</span>
+                    <span>{rescanning ? pick('扫描中...', 'Scanning...') : pick('立即重扫', 'Rescan Now')}</span>
                   </button>
                 </section>
               </>
@@ -726,20 +795,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <section className="surface-card p-6">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h2 className="text-[15.5px] font-semibold text-fg">下载与缓存目录</h2>
+                      <h2 className="text-[15.5px] font-semibold text-fg">
+                        {pick('下载与缓存目录', 'Download & Cache Directory')}
+                      </h2>
                       <p className="text-[12px] text-fg-secondary mt-1">
-                        指定软件更新包与官方工具安装包的本地缓存目录，避免占用 C 盘空间
+                        {pick(
+                          '指定软件更新包与官方工具安装包的本地缓存目录，修改后立即对所有下载生效',
+                          'Custom directory used immediately for both app updates and official tool installers',
+                        )}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
                       <button type="button" onClick={() => void handlePickCacheDir()} className="btn-secondary !h-8 text-[12.5px]">
                         <FolderOpen size={13} />
-                        <span>更改目录</span>
+                        <span>{pick('更改目录', 'Change Folder')}</span>
                       </button>
                       {prefs.customCacheDir && (
                         <button type="button" onClick={() => void handleResetCacheDir()} className="btn-ghost !h-8 text-[12px]">
                           <RotateCcw size={12} />
-                          <span>恢复默认</span>
+                          <span>{pick('恢复默认', 'Reset Default')}</span>
                         </button>
                       )}
                     </div>
@@ -748,7 +822,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     className="mt-3.5 px-3.5 py-2.5 rounded-[8px] font-mono text-[12px] text-fg-secondary flex items-center justify-between gap-3"
                     style={{ background: 'var(--bg-2)', border: '1px solid var(--border-subtle)' }}
                   >
-                    <span className="truncate">{storage?.effectiveCacheDir || prefs.customCacheDir || '默认系统缓存目录'}</span>
+                    <span className="truncate">
+                      {storage?.effectiveCacheDir || prefs.customCacheDir || pick('默认系统缓存目录', 'Default system cache folder')}
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
@@ -758,7 +834,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       className="text-[11.5px] shrink-0 cursor-pointer hover:underline"
                       style={{ color: 'var(--accent-text)' }}
                     >
-                      打开目录
+                      {pick('打开目录', 'Open Folder')}
                     </button>
                   </div>
                 </section>
@@ -766,11 +842,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <section className="surface-card p-6">
                   <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <div>
-                      <h2 className="text-[15.5px] font-semibold text-fg">本地存储占用</h2>
+                      <h2 className="text-[15.5px] font-semibold text-fg">
+                        {pick('本地存储占用', 'Local Storage Usage')}
+                      </h2>
                       <p className="text-[12px] text-fg-secondary mt-0.5 num">
                         {storage
-                          ? `总计 ${formatBytes(storage.totalBytes)} · 可清理缓存 ${formatBytes(storage.cacheBytes)} · WAL 日志 ${formatBytes(storage.walBytes)}`
-                          : '正在统计各目录占用...'}
+                          ? pick(
+                              `总计 ${formatBytes(storage.totalBytes)} · 可清理缓存 ${formatBytes(storage.cacheBytes)} · WAL 日志 ${formatBytes(storage.walBytes)}`,
+                              `Total ${formatBytes(storage.totalBytes)} · Cache ${formatBytes(storage.cacheBytes)} · WAL ${formatBytes(storage.walBytes)}`,
+                            )
+                          : pick('正在统计各目录占用...', 'Calculating storage usage...')}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -781,7 +862,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         className="btn-secondary !h-8 text-[12.5px]"
                       >
                         <Trash2 size={13} />
-                        <span>{cleaningCache ? '清理中...' : '清理更新与下载缓存'}</span>
+                        <span>{cleaningCache ? pick('清理中...', 'Cleaning...') : pick('清理更新与下载缓存', 'Clear Cache')}</span>
                       </button>
                       <button
                         type="button"
@@ -790,20 +871,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         className="btn-secondary !h-8 text-[12.5px]"
                       >
                         <Database size={13} />
-                        <span>{compactingDb ? '整理中...' : '压缩数据库'}</span>
+                        <span>{compactingDb ? pick('整理中...', 'Compacting...') : pick('压缩数据库', 'Compact DB')}</span>
                       </button>
                     </div>
                   </div>
 
                   {loadingStorage && !storage ? (
-                    <div className="py-6 text-center text-[12.5px] text-fg-tertiary">正在计算磁盘占用...</div>
+                    <div className="py-6 text-center text-[12.5px] text-fg-tertiary">
+                      {pick('正在计算磁盘占用...', 'Scanning disk usage...')}
+                    </div>
                   ) : (
                     <div className="divide-subtle">
                       {(storage?.entries || []).map((entry) => (
                         <div key={entry.id} className="py-3 flex items-center justify-between gap-4">
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="text-[13px] font-medium text-fg">{entry.label}</span>
+                              <span className="text-[13px] font-medium text-fg">
+                                {storageLabel(entry.id, entry.label)}
+                              </span>
                               <span className="font-mono text-[11.5px] text-fg-tertiary num">
                                 {formatBytes(entry.bytes)}
                               </span>
@@ -818,7 +903,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                             className="btn-ghost !h-7 !px-2.5 text-[12px] shrink-0"
                           >
                             <FolderOpen size={12} />
-                            <span>打开</span>
+                            <span>{pick('打开', 'Open')}</span>
                           </button>
                         </div>
                       ))}
@@ -834,10 +919,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <section className="surface-card p-6">
                   <div className="flex items-center gap-2">
                     <Laptop size={16} style={{ color: 'var(--brand)' }} />
-                    <h2 className="text-[15.5px] font-semibold text-fg">整包配置导出（换机迁移）</h2>
+                    <h2 className="text-[15.5px] font-semibold text-fg">
+                      {pick('整包配置导出（换机迁移）', 'Full Config Export')}
+                    </h2>
                   </div>
                   <p className="text-[12px] text-fg-secondary mt-1">
-                    一键打包供应商、路由规则、MCP 服务、已安装资产与工作区；开启含密钥导出时强制使用 AES-256-GCM 加密。
+                    {pick(
+                      '一键打包供应商、路由规则、MCP 服务、已安装资产与工作区；开启含密钥导出时强制使用 AES-256-GCM 加密。',
+                      'Export providers, routing rules, MCP servers, assets, and workspaces with mandatory AES-256-GCM encryption for secrets.',
+                    )}
                   </p>
 
                   <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -847,14 +937,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         checked={includeSecrets}
                         onChange={(e) => setIncludeSecrets(e.target.checked)}
                       />
-                      <span>包含加密 API Key 与 MCP 凭据</span>
+                      <span>{pick('包含加密 API Key 与 MCP 凭据', 'Include encrypted keys & MCP secrets')}</span>
                     </label>
                     {includeSecrets && (
                       <input
                         type="password"
                         value={passphrase}
                         onChange={(e) => setPassphrase(e.target.value)}
-                        placeholder="设置加密口令（至少 4 位）"
+                        placeholder={pick('设置加密口令（至少 4 位）', 'Passphrase (min 4 chars)')}
                         className="input-field !w-56 !h-8 text-[12.5px]"
                       />
                     )}
@@ -865,7 +955,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       className="btn-primary !h-8 text-[12.5px]"
                     >
                       <Download size={13} />
-                      <span>导出迁移包</span>
+                      <span>{pick('导出迁移包', 'Export Bundle')}</span>
                     </button>
                   </div>
 
@@ -881,14 +971,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </section>
 
                 <section className="surface-card p-6">
-                  <h2 className="text-[15.5px] font-semibold text-fg">导入迁移包</h2>
+                  <h2 className="text-[15.5px] font-semibold text-fg">{pick('导入迁移包', 'Import Config Bundle')}</h2>
                   <p className="text-[12px] text-fg-secondary mt-1">
-                    粘贴先前导出的 `codedeck-bundle-v1` JSON，如有加密密钥段请输入导出时设置的口令。
+                    {pick(
+                      '粘贴先前导出的 `codedeck-bundle-v1` JSON，如有加密密钥段请输入导出时设置的口令。',
+                      'Paste a previously exported `codedeck-bundle-v1` JSON and provide its passphrase if encrypted.',
+                    )}
                   </p>
                   <textarea
                     value={importText}
                     onChange={(e) => setImportText(e.target.value)}
-                    placeholder='粘贴 {"format":"codedeck-bundle-v1", ...}'
+                    placeholder={pick('粘贴 {"format":"codedeck-bundle-v1", ...}', 'Paste {"format":"codedeck-bundle-v1", ...}')}
                     rows={4}
                     className="mt-3 w-full rounded-[8px] p-3 font-mono text-[12px] text-fg outline-none"
                     style={{ background: 'var(--bg-2)', border: '1px solid var(--border-default)' }}
@@ -898,7 +991,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       type="password"
                       value={importPassphrase}
                       onChange={(e) => setImportPassphrase(e.target.value)}
-                      placeholder="解密口令（无加密密钥时可留空）"
+                      placeholder={pick('解密口令（无加密密钥时可留空）', 'Passphrase (if encrypted)')}
                       className="input-field !w-64 !h-8 text-[12.5px]"
                     />
                     <button
@@ -908,7 +1001,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       className="btn-secondary !h-8 text-[12.5px]"
                     >
                       <Upload size={13} />
-                      <span>立即导入恢复</span>
+                      <span>{pick('立即导入恢复', 'Import & Restore')}</span>
                     </button>
                   </div>
                 </section>

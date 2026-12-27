@@ -20,6 +20,7 @@ import {
   Lock,
 } from 'lucide-react'
 import { ipc, type AuthState } from '@/lib/ipc'
+import { useI18n } from '@/lib/i18n'
 import { SecurityScanModal } from '@/components/SecurityScanModal'
 import { McpManagerPanel } from '@/components/McpManagerPanel'
 import {
@@ -88,13 +89,40 @@ const DEFAULT_SUBCATS: Record<AssetKind, PlazaSubcategory[]> = {
   ],
 }
 
-function formatCount(n: number): string {
-  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`
+const SUBCAT_EN_LABELS: Record<string, string> = {
+  all: 'All',
+  official: 'Official',
+  github: 'GitHub Repos',
+  frontend: 'Frontend & UI',
+  backend: 'Backend',
+  testing: 'Testing & Debug',
+  ai: 'AI & Agents',
+  devops: 'DevOps & Security',
+  docs: 'Docs & Productivity',
+  'zh-roles': 'Chinese Roles',
+  engineering: 'Engineering',
+  design: 'Design & UX',
+  security: 'Security',
+  product: 'Product & Growth',
+  'ai-data': 'AI & Data',
+  devtools: 'DevTools',
+  database: 'Database',
+  browser: 'Browser & Search',
+  cloud: 'Cloud',
+  productivity: 'Productivity',
+  fullstack: 'Full-Stack',
+  mobile: 'Mobile',
+  'system-prompts': 'System Prompts',
+}
+
+function formatCount(n: number, en = false): string {
+  if (!en && n >= 10000) return `${(n / 10000).toFixed(1)}万`
   if (n >= 1000) return `${(n / 1000).toFixed(1)}K`
   return String(n)
 }
 
 export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin, onToast }) => {
+  const { locale, pick } = useI18n()
   const [viewMode, setViewMode] = useState<'discover' | 'mcp-manage' | 'installed'>(() => {
     const p = new URLSearchParams(window.location.search).get('subtab')
     if (p === 'mcp') return 'mcp-manage'
@@ -114,7 +142,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
 
   const [items, setItems] = useState<PlazaItem[]>([])
   const [subcategories, setSubcategories] = useState<PlazaSubcategory[]>(DEFAULT_SUBCATS.skill)
-  const [ecosystemTotal, setEcosystemTotal] = useState(100000)
+  const [_ecosystemTotal, setEcosystemTotal] = useState(100000)
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -519,11 +547,11 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
     }
   }
 
-  const level1Tabs: Array<{ id: AssetKind; label: string; countHint: string }> = [
-    { id: 'skill', label: 'Skills 技能', countHint: '10万+' },
-    { id: 'role', label: '角色卡 Roles', countHint: '1,200+' },
-    { id: 'mcp', label: 'MCP 服务', countHint: '5,000+' },
-    { id: 'rule', label: '规范 Rules', countHint: '1,400+' },
+  const level1Tabs: Array<{ id: AssetKind; label: string }> = [
+    { id: 'skill', label: pick('Skills 技能', 'Skills') },
+    { id: 'role', label: pick('角色卡 Roles', 'Roles') },
+    { id: 'mcp', label: pick('MCP 服务', 'MCP Servers') },
+    { id: 'rule', label: pick('规范 Rules', 'Rules') },
   ]
 
   const displayedItems = onlyFavorites
@@ -533,45 +561,52 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
   return (
     <div className="h-full overflow-y-auto p-6">
       <div className="max-w-[1200px] mx-auto flex flex-col gap-4">
-        {/* Clean Header */}
+        {/* Clean Header (removed "25+ 开源仓库聚合 · 10.1万+") */}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5">
-              <h1 className="text-[20px] font-semibold tracking-tight text-fg">技能广场与 MCP</h1>
-              <span
-                className="badge-pill"
-                style={{
-                  background: plazaLive ? 'var(--success-soft)' : 'var(--neutral-soft)',
-                  color: plazaLive ? 'var(--success-text)' : 'var(--text-tertiary)',
-                }}
-              >
-                {plazaLive ? `25+ 开源仓库聚合 · ${formatCount(ecosystemTotal)}+` : '离线缓存'}
-              </span>
+              <h1 className="text-[20px] font-semibold tracking-tight text-fg">
+                {pick('技能广场与 MCP', 'Skills Plaza & MCP')}
+              </h1>
+              {!plazaLive && (
+                <span
+                  className="badge-pill"
+                  style={{
+                    background: 'var(--neutral-soft)',
+                    color: 'var(--text-tertiary)',
+                  }}
+                >
+                  {pick('离线缓存', 'Offline Cache')}
+                </span>
+              )}
             </div>
             <p className="text-[13px] text-fg-secondary mt-0.5">
-              聚合 skills.sh、Anthropic / OpenAI / Vercel 官方技能、Awesome-MCP、中英文角色卡与 MDC 规范，支持收藏、评论与投稿。
+              {pick(
+                '一键安装技能、角色卡、MCP 服务与工程规范，支持收藏、评论与投稿。',
+                'Discover and install Skills, Roles, MCP servers, and Rules with favorites, reviews, and submissions.',
+              )}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button onClick={() => setSubmitModalOpen(true)} className="btn-primary !h-8 text-[12.5px]">
               <Upload size={13} />
-              <span>投稿</span>
+              <span>{pick('投稿', 'Submit')}</span>
             </button>
             <button onClick={() => setGithubModalOpen(true)} className="btn-secondary !h-8 text-[12.5px]">
               <Github size={13} />
-              <span>GitHub 导入</span>
+              <span>{pick('GitHub 导入', 'Import GitHub')}</span>
             </button>
             <button
               onClick={() => setViewMode(viewMode === 'mcp-manage' ? 'discover' : 'mcp-manage')}
               className={viewMode === 'mcp-manage' ? 'btn-primary !h-8 text-[12.5px]' : 'btn-secondary !h-8 text-[12.5px]'}
             >
-              <span>MCP 管理</span>
+              <span>{pick('MCP 管理', 'Manage MCP')}</span>
             </button>
             <button
               onClick={() => setViewMode(viewMode === 'installed' ? 'discover' : 'installed')}
               className={viewMode === 'installed' ? 'btn-primary !h-8 text-[12.5px]' : 'btn-ghost !h-8 text-[12.5px]'}
             >
-              <span>已安装 ({installed.length})</span>
+              <span>{pick(`已安装 (${installed.length})`, `Installed (${installed.length})`)}</span>
             </button>
           </div>
         </div>
@@ -592,7 +627,6 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
                   }}
                 >
                   <span>{tab.label}</span>
-                  <span className="font-mono num text-[11px] opacity-75">{tab.countHint}</span>
                 </button>
               )
             })}
@@ -607,11 +641,11 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
                   setPage(1)
                 }}
                 className="input-field !h-8 !w-auto text-[12px]"
-                title="排序方式（较老内容自动沉底）"
+                title={pick('排序方式（较老内容自动沉底）', 'Sort order')}
               >
-                <option value="featured">推荐（新优先）</option>
-                <option value="latest">最新发布</option>
-                <option value="rating">高分优先</option>
+                <option value="featured">{pick('推荐（新优先）', 'Featured')}</option>
+                <option value="latest">{pick('最新发布', 'Latest')}</option>
+                <option value="rating">{pick('高分优先', 'Top Rated')}</option>
               </select>
               <button
                 onClick={() => setOnlyFavorites((v) => !v)}
@@ -623,14 +657,14 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
                 }}
               >
                 <Bookmark size={12} fill={onlyFavorites ? 'currentColor' : 'none'} />
-                <span>我的收藏 ({favoriteSlugs.length})</span>
+                <span>{pick(`我的收藏 (${favoriteSlugs.length})`, `Saved (${favoriteSlugs.length})`)}</span>
               </button>
               <div className="relative w-[240px]">
                 <Search size={13} className="absolute left-3 top-2.5 text-fg-tertiary" />
                 <input
                   value={queryInput}
                   onChange={(e) => setQueryInput(e.target.value)}
-                  placeholder="搜索技能、角色、MCP..."
+                  placeholder={pick('搜索技能、角色、MCP...', 'Search skills, roles, MCP...')}
                   className="input-field !h-8 !pl-8 text-[12.5px]"
                 />
               </div>
@@ -658,7 +692,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
                     border: `1px solid ${active ? 'transparent' : 'var(--border-subtle)'}`,
                   }}
                 >
-                  {sc.label}
+                  {locale === 'en' ? SUBCAT_EN_LABELS[sc.id] || sc.label : sc.label}
                 </button>
               )
             })}
@@ -764,7 +798,7 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
                               title="破除限制内容，仅限使用 66code 无限组模型"
                             >
                               <Lock size={10} />
-                              仅限无限组
+                              {pick('仅限无限组', 'Unlimited Only')}
                             </span>
                           )}
                           {item.freshness === 'stale' && (
@@ -772,12 +806,14 @@ export const PlazaPage: React.FC<PlazaPageProps> = ({ auth, agents, onOpenLogin,
                               className="badge-pill shrink-0"
                               style={{ background: 'var(--neutral-soft)', color: 'var(--text-tertiary)' }}
                             >
-                              较早
+                              {pick('较早', 'Older')}
                             </span>
                           )}
                         </div>
                         <span className="font-mono num text-[11.5px] text-fg-tertiary shrink-0">
-                          {item.installCount > 0 ? `${formatCount(item.installCount)} 安装` : '官方收录'}
+                          {item.installCount > 0
+                            ? `${formatCount(item.installCount, locale === 'en')} ${pick('安装', 'installs')}`
+                            : pick('官方收录', 'Curated')}
                         </span>
                       </div>
 
