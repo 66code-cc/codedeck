@@ -2094,15 +2094,15 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.11',
-      latestVersion: mockUpgrade ? '0.1.12' : '0.1.11',
+      currentVersion: '0.1.12',
+      latestVersion: mockUpgrade ? '0.1.13' : '0.1.12',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck',
-      notes: 'CodeDeck v0.1.12\n• 持续优化 Key 模型探测与本地模型目录同步体验',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.12_x64-setup.exe' : 'CodeDeck_0.1.11_x64-setup.exe',
+      notes: 'CodeDeck v0.1.13\n• 持续优化应用内一键静默升级体验',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.13_x64-setup.exe' : 'CodeDeck_0.1.12_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.12_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.13_x64-setup.exe'
         : null,
       assetSizeBytes: mockUpgrade ? 9_600_000 : 0,
       publishedAt: new Date().toISOString(),

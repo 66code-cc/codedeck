@@ -703,6 +703,10 @@ pub async fn download_and_install_update(
     }
     drop(file);
 
+    if downloaded < 64 * 1024 || !dest.exists() {
+        return Err(format!("下载的安装包不完整（仅 {downloaded} 字节），请重试"));
+    }
+
     let _ = app.emit(
         "updater:progress",
         json!({
@@ -723,7 +727,7 @@ pub async fn download_and_install_update(
             let current_exe_path = std::env::current_exe().ok();
             let current_exe = current_exe_path
                 .as_ref()
-                .map(|p| p.to_string_lossy().to_string())
+                .map(|p| strip_windows_verbatim_prefix(&p.to_string_lossy()))
                 .unwrap_or_default();
             let install_dir = current_exe_path
                 .as_ref()
@@ -741,21 +745,30 @@ pub async fn download_and_install_update(
                 })
                 .unwrap_or(false);
 
-            let installer_str = dest.to_string_lossy().to_string();
+            let installer_str = strip_windows_verbatim_prefix(&dest.to_string_lossy());
             if dir_is_writable {
                 let target_dir = install_dir.unwrap();
-                let target_dir_str = target_dir.to_string_lossy().to_string();
-                let relaunch_exe = if !current_exe.is_empty() && !current_exe.to_ascii_lowercase().contains("\\target\\") {
+                let target_dir_str = strip_windows_verbatim_prefix(&target_dir.to_string_lossy());
+                let relaunch_exe = if !current_exe.is_empty()
+                    && !current_exe.to_ascii_lowercase().contains("\\target\\")
+                {
                     current_exe
                 } else {
-                    target_dir.join("codedeck.exe").to_string_lossy().to_string()
+                    strip_windows_verbatim_prefix(&target_dir.join("codedeck.exe").to_string_lossy())
                 };
-                // Per NSIS spec: `/D=<dir>` MUST be the final argument with NO quotes around <dir>!
-                let script = format!(
-                    "timeout /t 1 /nobreak >nul & \"{installer_str}\" /S /D={target_dir_str} & start \"\" \"{relaunch_exe}\""
-                );
+
+                // Write a dedicated `.cmd` helper script to avoid Rust's Windows `Command::args`
+                // escaping quotes as `\"` (which causes `cmd.exe` to fail with "系统找不到指定的文件")
+                // and to keep NSIS `/D=<dir>` cleanly on its own line!
+                let bat_path = dl_dir.join("codedeck-apply-update.cmd");
+                let bat_content =
+                    build_windows_silent_upgrade_cmd(&installer_str, &target_dir_str, &relaunch_exe);
+                std::fs::write(&bat_path, bat_content.as_bytes())
+                    .map_err(|e| format!("写入升级脚本失败: {e}"))?;
+                let bat_str = strip_windows_verbatim_prefix(&bat_path.to_string_lossy());
+
                 let mut c = std::process::Command::new("cmd.exe");
-                c.args(["/C", &script]);
+                c.raw_arg(format!("/D /C \"\"{bat_str}\"\""));
                 c.creation_flags(CREATE_NO_WINDOW);
                 c.spawn()
                     .map_err(|e| format!("启动静默更新失败: {e}"))?;
@@ -778,8 +791,9 @@ pub async fn download_and_install_update(
             }
         }
         if lower_name.ends_with(".msi") {
+            let clean_msi = strip_windows_verbatim_prefix(&dest.to_string_lossy());
             std::process::Command::new("msiexec.exe")
-                .args(["/i", &dest.to_string_lossy(), "/passive"])
+                .args(["/i", &clean_msi, "/passive"])
                 .spawn()
                 .map_err(|e| format!("启动 MSI 更新失败: {e}"))?;
             let app_handle = app.clone();
@@ -795,13 +809,43 @@ pub async fn download_and_install_update(
     Ok(dest.to_string_lossy().to_string())
 }
 
+pub(crate) fn strip_windows_verbatim_prefix(path: &str) -> String {
+    let trimmed = path.trim();
+    if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Build a standalone Windows `.cmd` updater script:
+/// - `chcp 65001` ensures UTF-8 paths (Chinese folders) work cleanly;
+/// - `ping 127.0.0.1 -n 3 >nul` waits ~2s reliably even under `CREATE_NO_WINDOW` (where `timeout` fails);
+/// - `"{installer}" /S /D={target_dir}` sits on its OWN line so NSIS `/D=` captures paths with spaces cleanly;
+/// - relaunches CodeDeck and self-deletes the temporary `.cmd`.
+pub(crate) fn build_windows_silent_upgrade_cmd(
+    installer_path: &str,
+    target_dir: &str,
+    relaunch_exe: &str,
+) -> String {
+    let inst = strip_windows_verbatim_prefix(installer_path);
+    let dir = strip_windows_verbatim_prefix(target_dir);
+    let exe = strip_windows_verbatim_prefix(relaunch_exe);
+    format!(
+        "@echo off\r\nchcp 65001 >nul 2>&1\r\nping 127.0.0.1 -n 3 >nul\r\n\"{inst}\" /S /D={dir}\r\nping 127.0.0.1 -n 2 >nul\r\nstart \"\" \"{exe}\"\r\ndel \"%~f0\" >nul 2>&1\r\n"
+    )
+}
+
 pub fn launch_downloaded_file(path: &std::path::Path) -> Result<(), String> {
-    let target = path.to_string_lossy().to_string();
+    let target = strip_windows_verbatim_prefix(&path.to_string_lossy());
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &target])
-            .spawn()
+        let mut c = std::process::Command::new("cmd.exe");
+        c.raw_arg(format!("/D /C start \"\" \"{target}\""));
+        c.creation_flags(CREATE_NO_WINDOW);
+        c.spawn()
             .map_err(|e| format!("启动安装程序失败: {e}"))?;
     }
     #[cfg(target_os = "macos")]
@@ -863,6 +907,44 @@ mod tests {
         if cfg!(target_os = "windows") {
             assert_eq!(info.asset_name.as_deref(), Some("CodeDeck_0.1.8_x64-setup.exe"));
             assert_eq!(info.asset_size_bytes, 8462933);
+        }
+    }
+
+    #[test]
+    fn windows_updater_cmd_strips_verbatim_prefix_and_executes_with_spaces() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\D:\Program files\CodeDeck\codedeck.exe"),
+            r"D:\Program files\CodeDeck\codedeck.exe"
+        );
+        let script = build_windows_silent_upgrade_cmd(
+            r"\\?\C:\Users\Pice\AppData\Local\Temp\CodeDeck-Updates\CodeDeck_0.1.12_x64-setup.exe",
+            r"\\?\D:\Program files\CodeDeck",
+            r"\\?\D:\Program files\CodeDeck\codedeck.exe",
+        );
+        assert!(!script.contains(r"\\?\"));
+        assert!(!script.contains(r#"\""#));
+        assert!(script.contains(
+            "\"C:\\Users\\Pice\\AppData\\Local\\Temp\\CodeDeck-Updates\\CodeDeck_0.1.12_x64-setup.exe\" /S /D=D:\\Program files\\CodeDeck\r\n"
+        ));
+        assert!(script.contains("start \"\" \"D:\\Program files\\CodeDeck\\codedeck.exe\"\r\n"));
+
+        #[cfg(target_os = "windows")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let spaced = dir.path().join("Program files").join("CodeDeck Test");
+            std::fs::create_dir_all(&spaced).unwrap();
+            let marker = spaced.join("ok.txt");
+            let bat = spaced.join("codedeck-apply-update.cmd");
+            let m_str = strip_windows_verbatim_prefix(&marker.to_string_lossy());
+            let b_str = strip_windows_verbatim_prefix(&bat.to_string_lossy());
+            std::fs::write(&bat, format!("@echo off\r\necho UPDATED>\"{m_str}\"\r\n")).unwrap();
+            let status = std::process::Command::new("cmd.exe")
+                .raw_arg(format!("/D /C \"\"{b_str}\"\""))
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .unwrap();
+            assert!(status.success(), "cmd.exe /D /C failed on spaced path!");
+            assert!(marker.exists(), "marker file not created by .cmd script!");
         }
     }
 }

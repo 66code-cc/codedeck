@@ -116,7 +116,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className="font-mono text-[11px] font-normal text-fg-tertiary hover:text-fg transition-colors cursor-pointer inline-flex items-center gap-1"
                 >
                   {checkingUpdate ? <Loader2 size={10} className="animate-spin" /> : null}
-                  <span>v0.1.11</span>
+                  <span>v0.1.12</span>
                 </button>
               </span>
               <span className="text-[11px] text-fg-tertiary">by 66code</span>
@@ -290,7 +290,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
             </span>
             {!collapsed && (
-              <span className="font-mono text-[11px] text-fg-tertiary num shrink-0">v0.1.11</span>
+              <span className="font-mono text-[11px] text-fg-tertiary num shrink-0">v0.1.12</span>
             )}
           </button>
         )}

@@ -277,7 +277,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     { id: 'migration', label: '备份与迁移', icon: ShieldCheck },
   ]
 
-  const currentVersion = updateInfo?.currentVersion || '0.1.11'
+  const currentVersion = updateInfo?.currentVersion || '0.1.12'
 
   return (
     <div className="h-full flex flex-col overflow-hidden bg-surface-0">
