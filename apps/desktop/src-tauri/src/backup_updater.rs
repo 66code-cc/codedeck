@@ -510,7 +510,13 @@ pub(crate) fn parse_official_manifest(current_version: &str, body: &Value) -> Op
         "macos" => "macos",
         _ => "linux",
     };
-    let os_node = body.get(os_key);
+    let os_node = body.get(os_key).or_else(|| {
+        if os_key == "windows" {
+            body.get("assets").and_then(|a| a.get("windowsExe"))
+        } else {
+            None
+        }
+    });
     let asset_name = os_node
         .and_then(|o| o.get("name"))
         .and_then(|v| v.as_str())
@@ -520,7 +526,7 @@ pub(crate) fn parse_official_manifest(current_version: &str, body: &Value) -> Op
         .and_then(|v| v.as_str())
         .map(str::to_string);
     let asset_size_bytes = os_node
-        .and_then(|o| o.get("size"))
+        .and_then(|o| o.get("size").or_else(|| o.get("sizeBytes")))
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
     let release_url = body
