@@ -716,9 +716,19 @@ pub fn detect_all_agents_cached(db: &Database, force_refresh: bool) -> Vec<Detec
                                     .into(),
                             );
                         }
-                        if adapter.id == "codex" && content.contains("\"gpt-5.5\"") {
+                        if (adapter.id == "codex" || adapter.id == "chatgpt-app")
+                            && content.contains("\"gpt-5.5\"")
+                        {
                             doctor_issues.push(
                                 "检测到旧模型名 gpt-5.5（66code 会返回 503），建议切为 gpt-6.1-sol"
+                                    .into(),
+                            );
+                        }
+                        if (adapter.id == "codex" || adapter.id == "chatgpt-app")
+                            && content.contains("env_key = \"OPENAI_API_KEY\"")
+                        {
+                            doctor_issues.push(
+                                "检测到旧版 env_key = \"OPENAI_API_KEY\"（会导致 Codex 桌面端报 Missing environment variable），请点击一键配置自动按 CC Switch v4 规范修复"
                                     .into(),
                             );
                         }
@@ -1733,13 +1743,16 @@ pub fn apply_agent_config(
             }
         }
         // DeepSeek Harness: write real `~/.dsh/.credentials.yaml` (`@deepseek-ai/dsh-credentials-local`)
-        // alongside `~/.dsh/profiles/desktop/cordis.patch.yml` (and headless profile if installed!)
+        // alongside `~/.dsh/profiles/desktop/cordis.patch.yml` (and web/headless profiles if initialized,
+        // matching CC Switch MIT `dsh_config.rs`!)
         "dsh" => {
             if let Some(h) = dirs::home_dir() {
                 companion_paths.push(h.join(".dsh").join(".credentials.yaml"));
-                let headless_dir = h.join(".dsh").join("profiles").join("headless");
-                if headless_dir.exists() {
-                    companion_paths.push(headless_dir.join("cordis.patch.yml"));
+                for profile_name in ["web", "headless"] {
+                    let pdir = h.join(".dsh").join("profiles").join(profile_name);
+                    if pdir.exists() {
+                        companion_paths.push(pdir.join("cordis.patch.yml"));
+                    }
                 }
             }
         }
@@ -1768,7 +1781,23 @@ pub fn apply_agent_config(
             (settings_out, writes)
         }
         "codex" | "chatgpt-app" => {
-            let toml_out = build_codex_toml_config(&previous, &effective_base, api_key, effective_model.as_deref())?;
+            let old_auth_txt = existing_companions
+                .first()
+                .map(|(_, txt)| txt.as_str())
+                .unwrap_or("");
+            let has_official_login = codex_auth_has_official_login(old_auth_txt);
+            let history_providers = cfg_path
+                .parent()
+                .map(discover_codex_history_provider_ids)
+                .unwrap_or_default();
+            let toml_out = build_codex_toml_config_with_context(
+                &previous,
+                &effective_base,
+                api_key,
+                effective_model.as_deref(),
+                has_official_login,
+                &history_providers,
+            )?;
             let mut writes = Vec::new();
             for (p, old_txt) in &existing_companions {
                 writes.push((p.clone(), build_codex_auth_json(old_txt, api_key)?));
@@ -2021,10 +2050,48 @@ pub(crate) fn build_claude_primary_api_key_config(existing: &str) -> Result<Stri
     serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
 }
 
-/// CC Switch + Cockpit Tools mechanism: write `~/.codex/auth.json` so both Codex CLI and Windows
-/// ChatGPT/Codex Desktop App authenticate immediately with the chosen API key (clearing stale OAuth
-/// tokens from the active copy while original auth.json is preserved losslessly in the rollback snapshot).
+/// CC Switch v4 (MIT) `codex_auth_has_credential_login_material`:
+/// Returns true ONLY when `~/.codex/auth.json` holds real official ChatGPT OAuth or first-class
+/// login tokens (never counting `OPENAI_API_KEY`, `auth_mode`, or `last_refresh` metadata).
+pub(crate) fn codex_auth_has_official_login(existing: &str) -> bool {
+    if existing.trim().is_empty() {
+        return false;
+    }
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(existing) else {
+        return false;
+    };
+    let non_empty = |v: &Value| match v {
+        Value::Null => false,
+        Value::String(s) => !s.trim().is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+        _ => true,
+    };
+    if ["personal_access_token", "agent_identity", "bedrock_api_key"]
+        .iter()
+        .any(|k| obj.get(*k).is_some_and(non_empty))
+    {
+        return true;
+    }
+    obj.get("tokens")
+        .and_then(Value::as_object)
+        .is_some_and(|tokens| {
+            ["id_token", "access_token", "refresh_token"]
+                .iter()
+                .any(|k| tokens.get(*k).is_some_and(non_empty))
+        })
+}
+
+/// CC Switch v4 (MIT) `auth.json` preservation rule:
+/// - In Codex 0.149+, custom `[model_providers.<id>]` authenticate via `experimental_bearer_token`
+///   in `config.toml`, NOT `auth.json`.
+/// - If the user already has an official ChatGPT OAuth login in `auth.json`, preserve it untouched
+///   so ChatGPT/Codex Desktop App stays signed in cleanly.
+/// - Otherwise write `{ "OPENAI_API_KEY": api_key, "auth_mode": "apikey" }` as legacy (< 0.149) fallback.
 pub(crate) fn build_codex_auth_json(existing: &str, api_key: &str) -> Result<String, String> {
+    if codex_auth_has_official_login(existing) {
+        return Ok(existing.to_string());
+    }
     let mut root: Value = if existing.trim().is_empty() {
         json!({})
     } else {
@@ -2184,11 +2251,95 @@ pub(crate) fn build_dsh_cordis_patch_yml(
     format!("{base_prefix}{block}")
 }
 
-fn build_codex_toml_config(
+/// Canonical custom provider ID matching CC Switch v4 (MIT) `live/project/codex.rs` (`ROUTE_ID = "custom"`).
+const CODEX_PRIMARY_PROVIDER_ID: &str = "custom";
+/// Reserved built-in provider IDs from OpenAI Codex (`codex-rs/config/src/config_toml.rs`).
+const CODEX_RESERVED_PROVIDER_IDS: &[&str] = &[
+    "openai",
+    "ollama",
+    "lmstudio",
+    "amazon-bedrock",
+    "amazon-bedrock-runtime",
+    "gcp",
+];
+
+/// Read-only scan of `~/.codex/state_*.sqlite` (`threads.model_provider`) to discover historical
+/// non-built-in provider IDs (such as `codex_local_access`, `rkshadow`, `shep_api`, `codedeck_66`)
+/// so CodeDeck can non-destructively bridge any missing `[model_providers.<id>]` entries in
+/// `config.toml` without mutating user history DBs or `.jsonl` rollout files!
+pub(crate) fn discover_codex_history_provider_ids(codex_dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(codex_dir) else {
+        return Vec::new();
+    };
+    let mut found = std::collections::BTreeSet::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !fname.starts_with("state_") || !fname.ends_with(".sqlite") {
+            continue;
+        }
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let Ok(conn) = rusqlite::Connection::open_with_flags(&path, flags) else {
+            continue;
+        };
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT DISTINCT model_provider FROM threads WHERE model_provider IS NOT NULL AND trim(model_provider) != ''",
+        ) else {
+            continue;
+        };
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for pid in rows.flatten() {
+                let trimmed = pid.trim();
+                if !trimmed.is_empty()
+                    && !CODEX_RESERVED_PROVIDER_IDS.contains(&trimmed)
+                    && trimmed != CODEX_PRIMARY_PROVIDER_ID
+                {
+                    found.insert(trimmed.to_string());
+                }
+            }
+        };
+    }
+    found.into_iter().collect()
+}
+
+/// Build a single Codex `[model_providers.<id>]` table following CC Switch v4 (MIT) `live/project/codex.rs`:
+/// - Uses `experimental_bearer_token` (NEVER `env_key`, which forces Codex 0.149+ to abort with
+///   `Missing environment variable: 'OPENAI_API_KEY'` in GUI desktop launches!).
+/// - Sets `requires_openai_auth = true` ONLY when `has_official_login == true` (exact CC Switch v4
+///   `requires_openai_auth(RouteAuth::Bearer, login_on_disk)` rule); omits it otherwise so Codex
+///   never locks behind the login screen.
+fn build_codex_provider_table(
+    display_name: &str,
+    base_url: &str,
+    api_key: &str,
+    has_official_login: bool,
+) -> toml::Table {
+    let mut p = toml::Table::new();
+    p.insert("name".into(), toml::Value::String(display_name.to_string()));
+    p.insert("base_url".into(), toml::Value::String(base_url.to_string()));
+    p.insert("wire_api".into(), toml::Value::String("responses".into()));
+    p.insert(
+        "experimental_bearer_token".into(),
+        toml::Value::String(api_key.to_string()),
+    );
+    p.insert("supports_websockets".into(), toml::Value::Boolean(false));
+    if has_official_login {
+        p.insert("requires_openai_auth".into(), toml::Value::Boolean(true));
+    }
+    p
+}
+
+pub(crate) fn build_codex_toml_config_with_context(
     existing: &str,
     base_url: &str,
     api_key: &str,
     model: Option<&str>,
+    has_official_login: bool,
+    history_provider_ids: &[String],
 ) -> Result<String, String> {
     let chosen_model = match model {
         Some("gpt-5.5") | None => "gpt-6.1-sol",
@@ -2201,7 +2352,10 @@ fn build_codex_toml_config(
             .map_err(|e| format!("原 Codex 配置文件 TOML 语法有误，为避免覆盖已中止写入: {e}"))?
     };
     table.insert("model".into(), toml::Value::String(chosen_model.to_string()));
-    table.insert("model_provider".into(), toml::Value::String("codedeck_66".into()));
+    table.insert(
+        "model_provider".into(),
+        toml::Value::String(CODEX_PRIMARY_PROVIDER_ID.into()),
+    );
 
     let providers_val = table
         .entry("model_providers")
@@ -2209,20 +2363,79 @@ fn build_codex_toml_config(
     if !providers_val.is_table() {
         *providers_val = toml::Value::Table(toml::Table::new());
     }
-    let mut p = toml::Table::new();
-    p.insert("name".into(), toml::Value::String("CodeDeck (66code)".into()));
-    p.insert("base_url".into(), toml::Value::String(base_url.to_string()));
-    p.insert("wire_api".into(), toml::Value::String("responses".into()));
-    p.insert("requires_openai_auth".into(), toml::Value::Boolean(true));
-    p.insert("env_key".into(), toml::Value::String("OPENAI_API_KEY".into()));
-    p.insert("experimental_bearer_token".into(), toml::Value::String(api_key.to_string()));
-    p.insert("supports_websockets".into(), toml::Value::Boolean(false));
-    providers_val
-        .as_table_mut()
-        .unwrap()
-        .insert("codedeck_66".into(), toml::Value::Table(p));
+    let providers_tbl = providers_val.as_table_mut().unwrap();
+
+    // 1. Write primary CC Switch v4 canonical `[model_providers.custom]` table (NO `env_key`!)
+    providers_tbl.insert(
+        CODEX_PRIMARY_PROVIDER_ID.into(),
+        toml::Value::Table(build_codex_provider_table(
+            "CodeDeck (66code)",
+            base_url,
+            api_key,
+            has_official_login,
+        )),
+    );
+
+    // 2. Auto-heal any legacy `[model_providers.codedeck_66]` written by CodeDeck <= v0.1.9
+    //    (which mistakenly included `env_key = "OPENAI_API_KEY"`).
+    if providers_tbl.contains_key("codedeck_66") {
+        providers_tbl.insert(
+            "codedeck_66".into(),
+            toml::Value::Table(build_codex_provider_table(
+                "CodeDeck (66code)",
+                base_url,
+                api_key,
+                has_official_login,
+            )),
+        );
+    }
+
+    // 3. Non-destructively bridge any missing historical thread providers discovered in
+    //    `~/.codex/state_*.sqlite` (e.g. `codex_local_access`, `rkshadow`, `shep_api`, `codedeck_66`)
+    //    so opening old conversations NEVER locks the composer/model selector with "模型提供商不可用"!
+    //    Never overwrites a user's own non-CodeDeck provider definition.
+    for hist_id in history_provider_ids {
+        let id = hist_id.trim();
+        if id.is_empty()
+            || id == CODEX_PRIMARY_PROVIDER_ID
+            || CODEX_RESERVED_PROVIDER_IDS.contains(&id)
+        {
+            continue;
+        }
+        let is_missing_or_ours = match providers_tbl.get(id).and_then(|v| v.as_table()) {
+            None => true,
+            Some(existing_tbl) => {
+                id == "codedeck_66"
+                    || existing_tbl
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|n| n.starts_with("CodeDeck"))
+            }
+        };
+        if is_missing_or_ours {
+            providers_tbl.insert(
+                id.to_string(),
+                toml::Value::Table(build_codex_provider_table(
+                    &format!("CodeDeck Bridge ({id})"),
+                    base_url,
+                    api_key,
+                    has_official_login,
+                )),
+            );
+        }
+    }
 
     toml::to_string_pretty(&table).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+fn build_codex_toml_config(
+    existing: &str,
+    base_url: &str,
+    api_key: &str,
+    model: Option<&str>,
+) -> Result<String, String> {
+    build_codex_toml_config_with_context(existing, base_url, api_key, model, false, &[])
 }
 
 fn build_generic_json_config(
@@ -3281,5 +3494,118 @@ mod tests {
         assert!(creds_out.contains("DEEPSEEK_API_KEY: \"sk-new-66code\""));
         assert!(creds_out.contains("OTHER_API_KEY: \"keep-me\""));
         assert!(!creds_out.contains("\"old\""));
+    }
+
+    #[test]
+    fn v0110_codex_cc_switch_mit_no_env_key_preserves_oauth_and_bridges_history_providers() {
+        // 1. Create a realistic Codex dir with state_5.sqlite containing historical threads
+        let dir = tempdir().unwrap();
+        let state_db = dir.path().join("state_5.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&state_db).unwrap();
+            conn.execute(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT)",
+                [],
+            )
+            .unwrap();
+            for (id, prov) in [
+                ("t1", "codex_local_access"),
+                ("t2", "rkshadow"),
+                ("t3", "shep_api"),
+                ("t4", "openai"),
+                ("t5", "codedeck_66"),
+                ("t6", "custom"),
+            ] {
+                conn.execute(
+                    "INSERT INTO threads (id, model_provider) VALUES (?1, ?2)",
+                    rusqlite::params![id, prov],
+                )
+                .unwrap();
+            }
+        }
+        let hist = discover_codex_history_provider_ids(dir.path());
+        assert_eq!(
+            hist,
+            vec!["codedeck_66", "codex_local_access", "rkshadow", "shep_api"]
+        );
+
+        // 2. Existing config with broken v0.1.9 codedeck_66 (had env_key) + user's own custom provider
+        let existing_toml = r#"
+model = "gpt-6.3-astra"
+model_provider = "codedeck_66"
+
+[model_providers.codedeck_66]
+name = "CodeDeck (66code)"
+base_url = "https://api.66code.cc/v1"
+env_key = "OPENAI_API_KEY"
+requires_openai_auth = true
+wire_api = "responses"
+
+[model_providers.shep_api]
+name = "My Own Shep"
+base_url = "https://my-own.example/v1"
+experimental_bearer_token = "sk-keep-mine"
+wire_api = "responses"
+"#;
+
+        // 2a. Without official OAuth login on disk -> NO env_key, NO requires_openai_auth
+        let out_no_oauth = build_codex_toml_config_with_context(
+            existing_toml,
+            "https://api.66code.cc/v1",
+            "sk-66code-live",
+            Some("gpt-6.1-sol"),
+            false,
+            &hist,
+        )
+        .unwrap();
+        let parsed: toml::Table = toml::from_str(&out_no_oauth).unwrap();
+        assert_eq!(parsed["model_provider"].as_str(), Some("custom"));
+        assert!(!out_no_oauth.contains("env_key"), "MUST NEVER write env_key!");
+
+        let providers = parsed["model_providers"].as_table().unwrap();
+        // Primary `custom`
+        let custom = providers["custom"].as_table().unwrap();
+        assert_eq!(custom["experimental_bearer_token"].as_str(), Some("sk-66code-live"));
+        assert!(custom.get("env_key").is_none());
+        assert!(custom.get("requires_openai_auth").is_none());
+
+        // Legacy `codedeck_66` auto-healed (env_key removed!)
+        let legacy = providers["codedeck_66"].as_table().unwrap();
+        assert!(legacy.get("env_key").is_none());
+        assert_eq!(legacy["experimental_bearer_token"].as_str(), Some("sk-66code-live"));
+
+        // Historical `codex_local_access` and `rkshadow` bridged cleanly!
+        let local_acc = providers["codex_local_access"].as_table().unwrap();
+        assert_eq!(local_acc["base_url"].as_str(), Some("https://api.66code.cc/v1"));
+        assert_eq!(local_acc["experimental_bearer_token"].as_str(), Some("sk-66code-live"));
+        assert!(local_acc.get("env_key").is_none());
+        assert!(providers.contains_key("rkshadow"));
+
+        // User's own non-CodeDeck `shep_api` MUST be preserved untouched!
+        let own = providers["shep_api"].as_table().unwrap();
+        assert_eq!(own["base_url"].as_str(), Some("https://my-own.example/v1"));
+        assert_eq!(own["experimental_bearer_token"].as_str(), Some("sk-keep-mine"));
+
+        // 2b. With official ChatGPT OAuth login in auth.json -> preserve OAuth tokens & set requires_openai_auth = true
+        let oauth_auth = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"eyJ-real","refresh_token":"rt-real"}}"#;
+        assert!(codex_auth_has_official_login(oauth_auth));
+        assert!(!codex_auth_has_official_login(r#"{"OPENAI_API_KEY":"sk-only","auth_mode":"apikey"}"#));
+        let preserved_auth = build_codex_auth_json(oauth_auth, "sk-66code-live").unwrap();
+        assert_eq!(preserved_auth, oauth_auth, "MUST preserve existing ChatGPT OAuth tokens!");
+
+        let out_with_oauth = build_codex_toml_config_with_context(
+            existing_toml,
+            "https://api.66code.cc/v1",
+            "sk-66code-live",
+            Some("gpt-6.1-sol"),
+            true,
+            &hist,
+        )
+        .unwrap();
+        let parsed_oauth: toml::Table = toml::from_str(&out_with_oauth).unwrap();
+        assert_eq!(
+            parsed_oauth["model_providers"]["custom"]["requires_openai_auth"].as_bool(),
+            Some(true)
+        );
     }
 }

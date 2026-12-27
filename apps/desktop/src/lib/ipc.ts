@@ -1907,17 +1907,17 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.9',
-      latestVersion: mockUpgrade ? '0.1.10' : '0.1.9',
+      currentVersion: '0.1.10',
+      latestVersion: mockUpgrade ? '0.1.11' : '0.1.10',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck',
-      notes: 'CodeDeck v0.1.10\n• 新增完整系统设置页（主题配色、开机自启、托盘行为、缓存目录与数据库压缩）\n• 侧边栏常驻检查更新与一键静默升级',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.10_x64-setup.exe' : 'CodeDeck_0.1.9_x64-setup.exe',
+      notes: 'CodeDeck v0.1.11\n• 按最新版 CC Switch (MIT) 规范修复 Codex 写盘与历史会话桥接',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.11_x64-setup.exe' : 'CodeDeck_0.1.10_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.10_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.11_x64-setup.exe'
         : null,
-      assetSizeBytes: mockUpgrade ? 8_500_000 : 0,
+      assetSizeBytes: mockUpgrade ? 9_500_000 : 0,
       publishedAt: new Date().toISOString(),
     }
   },
