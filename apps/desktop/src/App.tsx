@@ -11,6 +11,7 @@ import { PlazaPage } from '@/pages/PlazaPage'
 import { SessionsPage } from '@/pages/SessionsPage'
 import { AccountPage } from '@/pages/AccountPage'
 import { ipc, type AuthState } from '@/lib/ipc'
+import { INITIAL_BUILTIN_AGENTS } from '@/lib/builtinAdapters'
 import type { Locale } from '@/lib/i18n'
 import type { AppUpdateInfo, DetectedAgentStatus, ProviderConfig, ProxyStatus } from '@codedeck/shared/types'
 
@@ -43,7 +44,8 @@ export const App: React.FC = () => {
 
   const [auth, setAuth] = useState<AuthState | null>(null)
   const [proxy, setProxy] = useState<ProxyStatus | null>(null)
-  const [agents, setAgents] = useState<DetectedAgentStatus[]>([])
+  const [agents, setAgents] = useState<DetectedAgentStatus[]>(INITIAL_BUILTIN_AGENTS)
+  const [agentsDetecting, setAgentsDetecting] = useState(true)
   const [providers, setProviders] = useState<ProviderConfig[]>([])
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
@@ -74,7 +76,14 @@ export const App: React.FC = () => {
   }, [])
 
   const refreshAgents = useCallback(async (forceRefresh = false) => {
-    setAgents(await ipc.detectAgents(forceRefresh))
+    try {
+      const detected = await ipc.detectAgents(forceRefresh)
+      if (detected.length > 0) {
+        setAgents(detected)
+      }
+    } finally {
+      setAgentsDetecting(false)
+    }
   }, [])
 
   const refreshProviders = useCallback(async () => {
@@ -90,19 +99,15 @@ export const App: React.FC = () => {
   }, [activeTab])
 
   useEffect(() => {
-    // Fast boot: unblock UI as soon as lightweight local state resolves;
-    // run agent discovery & update checks in the background so startup never stutters!
+    // Fast boot: unblock UI immediately; fire local agent detection in parallel (no 60ms delay!)
     void Promise.all([refreshAuth(), refreshProxy(), refreshProviders()]).finally(() => {
       setBootChecked(true)
     })
-    const agentsTimer = setTimeout(() => {
-      void refreshAgents(false).catch(() => {})
-    }, 60)
+    void refreshAgents(false).catch(() => {})
     const updateTimer = setTimeout(() => {
       void ipc.checkAppUpdate().then(setUpdateInfo).catch(() => {})
     }, 2000)
     return () => {
-      clearTimeout(agentsTimer)
       clearTimeout(updateTimer)
     }
   }, [refreshAuth, refreshProxy, refreshAgents, refreshProviders])
@@ -374,6 +379,7 @@ export const App: React.FC = () => {
           <QuickStartPage
             auth={auth}
             agents={agents}
+            agentsDetecting={agentsDetecting}
             providers={providers}
             updateInfo={updateInfo}
             updatingApp={updatingApp}

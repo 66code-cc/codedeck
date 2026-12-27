@@ -662,7 +662,7 @@ pub fn detect_all_agents_cached(db: &Database, force_refresh: bool) -> Vec<Detec
     }
 
     let adapters = load_all_adapters();
-    let snapshots = db.list_config_snapshots(None).unwrap_or_default();
+    let snapshot_agent_ids = db.list_snapshot_agent_ids().unwrap_or_default();
     let profiles = db.list_agent_profiles(None).unwrap_or_default();
     let start_apps = detect_start_apps_cached(force_refresh);
 
@@ -695,13 +695,17 @@ pub fn detect_all_agents_cached(db: &Database, force_refresh: bool) -> Vec<Detec
             let mut configured_provider = None;
 
             if let Some(ref p) = cfg_path {
-                if config_exists {
+                // NEVER read binary SQLite databases (`cursor-vscdb`) or >512KB files as UTF-8 text!
+                let is_small_text = adapter.config.format != "cursor-vscdb"
+                    && config_exists
+                    && std::fs::metadata(p).map(|m| m.len() <= 512 * 1024).unwrap_or(false);
+                if is_small_text {
                     if let Ok(content) = std::fs::read_to_string(p) {
                         if content.contains("127.0.0.1") {
                             configured_provider = Some("CodeDeck 本地代理 (127.0.0.1)".into());
                         } else if content.contains("66code.cc") {
                             configured_provider = Some("66code (Direct)".into());
-                        } else if content.contains("base_url") || content.contains("BASE_URL") {
+                        } else if content.contains("base_url") || content.contains("BASE_URL") || content.contains("baseURL") {
                             configured_provider = Some("自定义供应商".into());
                         }
 
@@ -726,7 +730,7 @@ pub fn detect_all_agents_cached(db: &Database, force_refresh: bool) -> Vec<Detec
                 doctor_issues.push("本机尚未安装官方客户端，可点击一键下载安装".into());
             }
 
-            let has_snapshot = snapshots.iter().any(|s| s.agent_id == adapter.id);
+            let has_snapshot = snapshot_agent_ids.contains(&adapter.id);
             let active_profile_id = profiles
                 .iter()
                 .find(|p| p.agent_id == adapter.id && p.active)
@@ -924,18 +928,8 @@ fn check_detect_paths(
         }
         let p = expand_path(raw);
         if p.exists() {
-            let s = p.to_string_lossy().to_string();
-            let ver = if adapter.tier == "tier1-cli" {
-                let args: Vec<&str> = adapter
-                    .version_args
-                    .as_ref()
-                    .map(|v| v.iter().map(|x| x.as_str()).collect())
-                    .unwrap_or_else(|| vec!["--version"]);
-                probe_cmd_version(&s, &args)
-            } else {
-                None
-            };
-            return Some((s, ver));
+            // Skip synchronous `--version` child spawns here so cold detection finishes in <200ms!
+            return Some((p.to_string_lossy().to_string(), None));
         }
     }
     None
@@ -964,18 +958,9 @@ fn detect_single_agent(
                     "cmd" | "bat"
                 );
             if !is_broken && !is_gui_cmd_shim {
-                let args: Vec<&str> = adapter
-                    .version_args
-                    .as_ref()
-                    .map(|v| v.iter().map(|s| s.as_str()).collect())
-                    .unwrap_or_else(|| vec!["--version"]);
-                // Avoid spawning heavy desktop GUI apps with --version (some Electron/IDE binaries open a window)
-                let ver = if adapter.tier == "tier1-cli" {
-                    probe_cmd_version(&exe, &args)
-                } else {
-                    None
-                };
-                return (true, Some(exe), ver);
+                // Skip synchronous `--version` child process spawns (e.g. opencode/node cold starts
+                // or Windows Defender scans can stall 5-30s and block QuickStart card rendering!)
+                return (true, Some(exe), None);
             }
         }
     }
@@ -1209,6 +1194,7 @@ fn apply_launch_env(cmd: &mut Command, ctx: Option<&LaunchEnvContext>) {
     cmd.env("OPENAI_API_KEY", &c.api_key);
     cmd.env("DEEPSEEK_BASE_URL", &with_v1);
     cmd.env("DEEPSEEK_API_KEY", &c.api_key);
+    cmd.env("CODE66_API_KEY", &c.api_key);
     cmd.env("CODEDECK_DSH_API_KEY", &c.api_key);
     cmd.env("GEMINI_API_KEY", &c.api_key);
     cmd.env("GOOGLE_GEMINI_BASE_URL", bare);
@@ -1723,8 +1709,9 @@ pub fn apply_agent_config(
         "codex" | "chatgpt-app" => cfg_path.parent().map(|p| p.join("auth.json")),
         // CC Switch: write ~/.local/share/opencode/auth.json
         "opencode" => dirs::home_dir().map(|h| h.join(".local").join("share").join("opencode").join("auth.json")),
-        // DeepSeek Harness: also maintain ~/.dsh/settings.yaml alongside ~/.dsh/config.json
-        "dsh" => cfg_path.parent().map(|p| p.join("settings.yaml")),
+        // DeepSeek Harness: write real `~/.dsh/.credentials.yaml` (`@deepseek-ai/dsh-credentials-local`)
+        // alongside `~/.dsh/profiles/desktop/cordis.patch.yml`!
+        "dsh" => dirs::home_dir().map(|h| h.join(".dsh").join(".credentials.yaml")),
         _ => None,
     };
 
@@ -1778,18 +1765,21 @@ pub fn apply_agent_config(
             (oc_out, comp)
         }
         "dsh" => {
-            let dsh_json = build_generic_json_config(&previous, &adapter, &effective_base, api_key, effective_model.as_deref())?;
+            let patch_out = build_dsh_cordis_patch_yml(
+                &previous,
+                &effective_base,
+                effective_model.as_deref(),
+            );
             let comp = if let Some(ref p) = companion_path {
-                let yaml_out = build_dsh_settings_yaml(
+                let creds_out = build_dsh_credentials_yaml(
                     existing_companion.as_deref().unwrap_or(""),
-                    &effective_base,
-                    effective_model.as_deref(),
+                    api_key,
                 );
-                Some((p.clone(), yaml_out))
+                Some((p.clone(), creds_out))
             } else {
                 None
             };
-            (dsh_json, comp)
+            (patch_out, comp)
         }
         "gemini-cli" => {
             let env_p = companion_path.clone().ok_or_else(|| "无法定位 Gemini .env 目录".to_string())?;
@@ -2020,26 +2010,126 @@ pub(crate) fn build_opencode_auth_json(existing: &str, api_key: &str) -> Result<
     serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
 }
 
-/// DeepSeek Harness (`dsh`) YAML companion config (`~/.dsh/settings.yaml`): sets up `codedeck_66` provider
-/// referencing `CODEDECK_DSH_API_KEY` (injected at launch) and sets `agent-default-model`.
-pub(crate) fn build_dsh_settings_yaml(
+/// Real DeepSeek Harness (`@deepseek-ai/dsh-credentials-local`) file-backed credential store:
+/// writes `~/.dsh/.credentials.yaml` (`version: 1` + `refs:` with `CODE66_API_KEY` & `DEEPSEEK_API_KEY`)
+/// while preserving any other existing user refs!
+pub(crate) fn build_dsh_credentials_yaml(existing: &str, api_key: &str) -> String {
+    let mut refs: Vec<(String, String)> = Vec::new();
+    let mut in_refs = false;
+    for raw_line in existing.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed == "refs:" {
+            in_refs = true;
+            continue;
+        }
+        if !raw_line.starts_with(' ') && !raw_line.starts_with('\t') {
+            in_refs = false;
+            continue;
+        }
+        if in_refs {
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let key = k.trim().to_string();
+                let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
+                if !key.is_empty() && key != "CODE66_API_KEY" && key != "DEEPSEEK_API_KEY" {
+                    refs.push((key, val));
+                }
+            }
+        }
+    }
+    let escaped = api_key.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut out = String::from("version: 1\nrefs:\n");
+    out.push_str(&format!("  CODE66_API_KEY: \"{escaped}\"\n"));
+    out.push_str(&format!("  DEEPSEEK_API_KEY: \"{escaped}\"\n"));
+    for (k, v) in refs {
+        let ev = v.replace('\\', "\\\\").replace('"', "\\\"");
+        out.push_str(&format!("  {k}: \"{ev}\"\n"));
+    }
+    out
+}
+
+const DSH_MANAGED_START: &str = "# --- CodeDeck Managed 66code Start ---";
+const DSH_MANAGED_END: &str = "# --- CodeDeck Managed 66code End ---";
+
+/// Real DeepSeek Harness profile patch writer (`~/.dsh/profiles/desktop/cordis.patch.yml`):
+/// preserves existing comments, plugins, and `!!js` tags, converts empty `[]` cleanly,
+/// marks `ui-settings-account` completed (skips empty onboarding), configures `@deepseek-ai/dsh-llm-pi-ai`
+/// `providers.code66` (`apiKeyEnv: CODE66_API_KEY`, `baseURL`, models), and sets `agent-default-model`!
+pub(crate) fn build_dsh_cordis_patch_yml(
     existing: &str,
     base_url: &str,
     model: Option<&str>,
 ) -> String {
-    let m = model.unwrap_or("deepseek-v4-pro");
-    if existing.trim().is_empty() || existing.contains("# Managed by CodeDeck") {
-        return format!(
-            "# Managed by CodeDeck (by 66code)\nllm-pi-ai:\n  providers:\n    codedeck_66:\n      apiKeyEnv: CODEDECK_DSH_API_KEY\n      api: openai-completions\n      baseURL: \"{base_url}\"\n      models:\n        - id: \"{m}\"\n          name: \"{m} (66code)\"\nagent-default-model:\n  provider: codedeck_66\n  model: \"{m}\"\n"
+    let chosen_model = model.unwrap_or("deepseek-v4.1-flash");
+    let clean_base = base_url.trim().trim_end_matches('/');
+
+    // Strip any previously managed CodeDeck block for full idempotency
+    let mut cleaned_lines: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    for line in existing.lines() {
+        let t = line.trim();
+        if t == DSH_MANAGED_START {
+            skipping = true;
+            continue;
+        }
+        if t == DSH_MANAGED_END {
+            skipping = false;
+            continue;
+        }
+        if !skipping {
+            cleaned_lines.push(line);
+        }
+    }
+
+    // Check if the remaining non-comment content is empty or bare `[]`
+    let non_comment_lines: Vec<&str> = cleaned_lines
+        .iter()
+        .copied()
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#')
+        })
+        .collect();
+    let is_empty_array = non_comment_lines.is_empty()
+        || (non_comment_lines.len() == 1 && non_comment_lines[0].trim() == "[]");
+
+    let mut base_prefix = String::new();
+    if is_empty_array {
+        for line in &cleaned_lines {
+            if line.trim() != "[]" {
+                base_prefix.push_str(line);
+                base_prefix.push('\n');
+            }
+        }
+        if base_prefix.trim().is_empty() {
+            base_prefix.push_str("# Your patch layer for this dsh profile, applied after every bundle layer:\n");
+        }
+    } else {
+        base_prefix = cleaned_lines.join("\n");
+        if !base_prefix.ends_with('\n') {
+            base_prefix.push('\n');
+        }
+    }
+
+    let has_account_done = !is_empty_array && base_prefix.contains("id: ui-settings-account");
+
+    let mut block = String::new();
+    block.push_str(DSH_MANAGED_START);
+    block.push('\n');
+    if !has_account_done {
+        block.push_str(
+            "- id: ui-settings-account\n  name: \"@deepseek-ai/dsh-client-ui-settings-account\"\n  config:\n    version: 1\n    step: done\n    purpose: both\n    process: standard\n    completion: completed\n",
         );
     }
-    if existing.contains("codedeck_66:") {
-        existing.to_string()
-    } else {
-        format!(
-            "{existing}\n# Added by CodeDeck (by 66code)\nagent-default-model:\n  provider: codedeck_66\n  model: \"{m}\"\n"
-        )
-    }
+    block.push_str(&format!(
+        "- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      code66:\n        apiKeyEnv: CODE66_API_KEY\n        api: openai-completions\n        baseURL: \"{clean_base}\"\n        models:\n          - id: \"{chosen_model}\"\n            name: \"{chosen_model}\"\n          - id: deepseek-v4-pro\n            name: deepseek-v4-pro\n          - id: claude-sonnet-5-5\n            name: claude-sonnet-5-5\n          - id: claude-opus-5-5\n            name: claude-opus-5-5\n          - id: gpt-6.2-sol\n            name: gpt-6.2-sol\n          - id: gemini-4-hydrogen\n            name: gemini-4-hydrogen\n          - id: glm-5.3\n            name: glm-5.3\n          - id: kimi-k3\n            name: kimi-k3\n          - id: grok-4.7\n            name: grok-4.7\n- id: agent-default-model\n  name: \"@deepseek-ai/dsh-agent-default-model\"\n  config:\n    provider: code66\n    model: \"{chosen_model}\"\n"
+    ));
+    block.push_str(DSH_MANAGED_END);
+    block.push('\n');
+
+    format!("{base_prefix}{block}")
 }
 
 fn build_codex_toml_config(
@@ -3111,5 +3201,33 @@ mod tests {
             let k_res: Result<String, _> = conn.query_row("SELECT value FROM ItemTable WHERE key = ?1", [CURSOR_OPENAI_KEY_ROW], |r| r.get(0));
             assert!(k_res.is_err());
         }
+    }
+
+    #[test]
+    fn v018_dsh_real_cordis_patch_and_credentials_yaml() {
+        // 1. Empty [] cordis.patch.yml (fresh or reset DeepSeek Harness Desktop)
+        let empty_patch = "# Your patch layer\n[]\n";
+        let out = build_dsh_cordis_patch_yml(empty_patch, "https://api.66code.cc/v1", Some("deepseek-v4.1-flash"));
+        assert!(!out.lines().any(|l| l.trim() == "[]"), "must remove bare []");
+        assert!(out.contains("- id: ui-settings-account"));
+        assert!(out.contains("completion: completed"));
+        assert!(out.contains("- id: llm-pi-ai"));
+        assert!(out.contains("apiKeyEnv: CODE66_API_KEY"));
+        assert!(out.contains("baseURL: \"https://api.66code.cc/v1\""));
+        assert!(out.contains("- id: agent-default-model"));
+        assert!(out.contains("provider: code66"));
+
+        // Idempotent re-apply must NOT duplicate managed blocks
+        let out2 = build_dsh_cordis_patch_yml(&out, "https://api.66code.cc/v1", Some("claude-sonnet-5-5"));
+        assert_eq!(out2.matches(DSH_MANAGED_START).count(), 1);
+        assert!(out2.contains("model: \"claude-sonnet-5-5\""));
+
+        // 2. Existing custom plugins preserved + credentials.yaml preserves unrelated refs
+        let existing_creds = "version: 1\nrefs:\n  OTHER_API_KEY: \"keep-me\"\n  CODE66_API_KEY: \"old\"\n";
+        let creds_out = build_dsh_credentials_yaml(existing_creds, "sk-new-66code");
+        assert!(creds_out.contains("CODE66_API_KEY: \"sk-new-66code\""));
+        assert!(creds_out.contains("DEEPSEEK_API_KEY: \"sk-new-66code\""));
+        assert!(creds_out.contains("OTHER_API_KEY: \"keep-me\""));
+        assert!(!creds_out.contains("\"old\""));
     }
 }

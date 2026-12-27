@@ -1907,15 +1907,15 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.7',
-      latestVersion: mockUpgrade ? '0.1.8' : '0.1.7',
+      currentVersion: '0.1.8',
+      latestVersion: mockUpgrade ? '0.1.9' : '0.1.8',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck',
-      notes: 'CodeDeck v0.1.8',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.8_x64-setup.exe' : 'CodeDeck_0.1.7_x64-setup.exe',
+      notes: 'CodeDeck v0.1.9',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.9_x64-setup.exe' : 'CodeDeck_0.1.8_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.8_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.9_x64-setup.exe'
         : null,
       assetSizeBytes: mockUpgrade ? 8_500_000 : 0,
       publishedAt: new Date().toISOString(),

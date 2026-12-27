@@ -105,7 +105,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className="font-mono text-[11px] font-normal text-fg-tertiary hover:text-fg transition-colors cursor-pointer inline-flex items-center gap-1"
                 >
                   {checkingUpdate ? <Loader2 size={10} className="animate-spin" /> : null}
-                  <span>v0.1.7</span>
+                  <span>v0.1.8</span>
                 </button>
               </span>
               <span className="text-[11px] text-fg-tertiary">by 66code</span>

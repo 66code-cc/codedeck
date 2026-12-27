@@ -27,14 +27,14 @@
     "requires": ["node"]
   },
   "config": {
-    "format": "json",
-    "pathTemplate": "~/.dsh/config.json",
+    "format": "yaml",
+    "pathTemplate": "~/.dsh/profiles/desktop/cordis.patch.yml",
     "protocol": "openai-chat",
     "appendV1": true,
-    "defaultModel": "deepseek-v4-pro",
+    "defaultModel": "deepseek-v4.1-flash",
     "envKeys": {
       "baseUrl": "DEEPSEEK_BASE_URL",
-      "apiKey": "DEEPSEEK_API_KEY",
+      "apiKey": "CODE66_API_KEY",
       "model": "DEEPSEEK_MODEL"
     }
   },

@@ -737,6 +737,23 @@ impl Database {
         Ok(results)
     }
 
+    pub fn list_snapshot_agent_ids(&self) -> Result<std::collections::HashSet<String>, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT agent_id FROM config_snapshots")
+            .map_err(|e| e.to_string())?;
+        let iter = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        let mut set = std::collections::HashSet::new();
+        for item in iter {
+            if let Ok(aid) = item {
+                set.insert(aid);
+            }
+        }
+        Ok(set)
+    }
+
     pub fn get_config_snapshot(&self, id: &str) -> Result<Option<ConfigSnapshotRow>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         conn.query_row(

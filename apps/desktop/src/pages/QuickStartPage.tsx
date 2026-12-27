@@ -20,6 +20,7 @@ import type { AppUpdateInfo, DetectedAgentStatus, ProviderConfig } from '@codede
 interface QuickStartPageProps {
   auth: AuthState | null
   agents: DetectedAgentStatus[]
+  agentsDetecting?: boolean
   providers: ProviderConfig[]
   updateInfo: AppUpdateInfo | null
   updatingApp?: boolean
@@ -38,6 +39,7 @@ const TOP_TOOLS_IDS = ['chatgpt-app', 'claude-app', 'antigravity', 'codex', 'cla
 export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   auth,
   agents,
+  agentsDetecting = false,
   providers,
   updateInfo,
   updatingApp = false,
@@ -528,11 +530,17 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
                         <span
                           className="badge-pill shrink-0"
                           style={{
-                            background: item.installed ? 'var(--success-soft)' : 'var(--neutral-soft)',
-                            color: item.installed ? 'var(--success-text)' : 'var(--text-tertiary)',
+                            background: item.installed
+                              ? 'var(--success-soft)'
+                              : agentsDetecting
+                                ? 'var(--bg-3)'
+                                : 'var(--neutral-soft)',
+                            color: item.installed
+                              ? 'var(--success-text)'
+                              : 'var(--text-tertiary)',
                           }}
                         >
-                          {item.installed ? '已安装' : '官方下载'}
+                          {item.installed ? '已安装' : agentsDetecting ? '检测中...' : '官方下载'}
                         </span>
                       </div>
                       <p className="text-[12px] text-fg-secondary mt-2 line-clamp-2">

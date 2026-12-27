@@ -1098,9 +1098,9 @@ pub fn run() {
                 let _ = local_proxy::start_local_proxy(proxy_for_boot).await;
             });
 
-            // Background incremental session archiver (every 5 min) so 30-day Claude Code pruning never loses history
+            // Background incremental session archiver (delayed 45s so startup & QuickStart never contend on SQLite!)
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+                tokio::time::sleep(std::time::Duration::from_secs(45)).await;
                 loop {
                     let db_bg = Arc::clone(&db_for_archiver);
                     let _ = tokio::task::spawn_blocking(move || {
