@@ -4,6 +4,7 @@ pub mod asset_manager;
 pub mod backup_updater;
 pub mod db;
 pub mod local_proxy;
+pub mod model_catalog;
 pub mod protocol_bridge;
 pub mod security;
 pub mod session_vault;
@@ -22,6 +23,7 @@ use db::{
     WorkspaceProjectRow,
 };
 use local_proxy::{LocalProxyState, ProxyBudgetConfig, ProxyStatusView};
+use model_catalog::{ModelCatalogEntry, ProbedModelInfo};
 use security::SecurityScanReport;
 use serde_json::{json, Value};
 use session_vault::{HandoffPackage, ScanSessionsResult};
@@ -167,14 +169,32 @@ async fn list_66code_keys(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn list_66code_groups(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .vault
+        .api_request(
+            &state.db,
+            reqwest::Method::GET,
+            "/groups/available",
+            None,
+            true,
+        )
+        .await
+}
+
+#[tauri::command]
 async fn create_66code_key(
     state: State<'_, AppState>,
     name: String,
+    group_id: Option<i64>,
     quota: Option<f64>,
     expires_in_days: Option<i64>,
     allowed_models: Option<Vec<String>>,
 ) -> Result<Value, String> {
     let mut payload = json!({ "name": name });
+    if let Some(gid) = group_id.filter(|v| *v > 0) {
+        payload["group_id"] = json!(gid);
+    }
     if let Some(q) = quota.filter(|v| *v > 0.0) {
         payload["quota"] = json!(q);
     }
@@ -188,6 +208,107 @@ async fn create_66code_key(
         .vault
         .api_request(&state.db, reqwest::Method::POST, "/keys", Some(payload), true)
         .await
+}
+
+#[tauri::command]
+async fn update_66code_key(
+    state: State<'_, AppState>,
+    key_id: i64,
+    name: Option<String>,
+    group_id: Option<i64>,
+    quota: Option<f64>,
+    allowed_models: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let mut payload = json!({});
+    if let Some(n) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        payload["name"] = json!(n);
+    }
+    if let Some(gid) = group_id.filter(|v| *v > 0) {
+        payload["group_id"] = json!(gid);
+    }
+    if let Some(q) = quota {
+        payload["quota"] = json!(q.max(0.0));
+    }
+    if let Some(models) = allowed_models {
+        payload["allowed_models"] = json!(models);
+    }
+    state
+        .vault
+        .api_request(
+            &state.db,
+            reqwest::Method::PUT,
+            &format!("/keys/{key_id}"),
+            Some(payload),
+            true,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn probe_provider_models_cmd(
+    state: State<'_, AppState>,
+    provider_id: Option<String>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    api_format: Option<String>,
+    include_non_chat: Option<bool>,
+) -> Result<Vec<ProbedModelInfo>, String> {
+    let mut resolved_url = base_url.unwrap_or_default().trim().to_string();
+    let mut resolved_key = api_key.unwrap_or_default().trim().to_string();
+    let mut resolved_fmt = api_format;
+
+    if let Some(pid) = provider_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(providers) = state.db.list_providers() {
+            if let Some(p) = providers.into_iter().find(|p| p.id == pid) {
+                if resolved_url.is_empty() {
+                    resolved_url = p.base_url;
+                }
+                if resolved_fmt.is_none() && p.api_format != "auto" {
+                    resolved_fmt = Some(p.api_format);
+                }
+            }
+        }
+        if resolved_key.is_empty() {
+            if let Some(secret) = state.vault.resolve_provider_key(&state.db, pid) {
+                resolved_key = secret;
+            }
+        }
+    }
+
+    if resolved_url.is_empty() {
+        resolved_url = state.vault.api_base(&state.db);
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    model_catalog::probe_provider_models(
+        &client,
+        &resolved_url,
+        &resolved_key,
+        resolved_fmt.as_deref(),
+        include_non_chat.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+fn get_model_catalog_cmd(
+    state: State<'_, AppState>,
+    scope_id: String,
+) -> Result<Vec<ModelCatalogEntry>, String> {
+    Ok(model_catalog::load_model_catalog(&state.db, &scope_id))
+}
+
+#[tauri::command]
+fn save_model_catalog_cmd(
+    state: State<'_, AppState>,
+    scope_id: String,
+    entries: Vec<ModelCatalogEntry>,
+) -> Result<Vec<ModelCatalogEntry>, String> {
+    model_catalog::save_model_catalog(&state.db, &scope_id, entries)
 }
 
 #[tauri::command]
@@ -608,13 +729,14 @@ fn apply_agent_config_cmd(
         (provider.base_url, key, "apply-direct-config")
     };
 
-    agent_registry::apply_agent_config(
+    agent_registry::apply_agent_config_with_catalog(
         &state.db,
         &agent_id,
         &target_base,
         &target_key,
         model.as_deref(),
         reason,
+        Some(provider.id.as_str()),
     )
 }
 
@@ -1238,7 +1360,12 @@ pub fn run() {
             start_desktop_oauth,
             logout_66code,
             list_66code_keys,
+            list_66code_groups,
             create_66code_key,
+            update_66code_key,
+            probe_provider_models_cmd,
+            get_model_catalog_cmd,
+            save_model_catalog_cmd,
             delete_66code_key,
             select_active_66code_key,
             get_66code_checkout_info,

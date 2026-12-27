@@ -56,6 +56,34 @@ export interface AuthState {
   keychainFallbackWarning?: boolean
 }
 
+export interface SixSixCodeGroup {
+  id: number
+  name: string
+  platform?: string
+  subscription_type?: string
+  is_default?: boolean
+}
+
+export interface ProbedModelInfo {
+  id: string
+  ownedBy: string | null
+  suggestedContextWindow: number
+  suggestedReasoningLevels: string[]
+  suggestedDefaultReasoning: string
+  suggestedImageInput: boolean
+}
+
+export interface ModelCatalogEntry {
+  model: string
+  displayName?: string | null
+  contextWindow: number
+  reasoningLevels: string[]
+  defaultReasoningLevel: string
+  imageInput: boolean
+  audioInput: boolean
+  isDefault: boolean
+}
+
 export interface EnvDoctorReport {
   nodeVersion: string | null
   npmVersion: string | null
@@ -721,8 +749,21 @@ export const ipc = {
     return previewState.keys
   },
 
+  async list66codeGroups(): Promise<SixSixCodeGroup[]> {
+    if (isTauriRuntime()) {
+      const res = await invoke<{ items?: SixSixCodeGroup[]; data?: SixSixCodeGroup[] } | SixSixCodeGroup[]>('list_66code_groups')
+      if (Array.isArray(res)) return res
+      return res?.items || res?.data || []
+    }
+    return [
+      { id: 67, name: '常用主力分组', is_default: true },
+      { id: 68, name: '全部模型分组', is_default: false },
+    ]
+  },
+
   async create66codeKey(params: {
     name: string
+    groupId?: number
     quota?: number
     expiresInDays?: number
     allowedModels?: string[]
@@ -730,6 +771,7 @@ export const ipc = {
     if (isTauriRuntime()) {
       return invoke('create_66code_key', {
         name: params.name,
+        groupId: params.groupId,
         quota: params.quota,
         expiresInDays: params.expiresInDays,
         allowedModels: params.allowedModels,
@@ -740,7 +782,7 @@ export const ipc = {
       user_id: 1042,
       key: `sk-66code-${Math.random().toString(36).slice(2, 14)}`,
       name: params.name,
-      group_id: 67,
+      group_id: params.groupId || 67,
       status: 'active',
       allowed_models: params.allowedModels || [],
       last_used_at: null,
@@ -759,6 +801,151 @@ export const ipc = {
     }
     previewState.keys = [created, ...previewState.keys]
     return created
+  },
+
+  async update66codeKey(params: {
+    keyId: number
+    name?: string
+    groupId?: number
+    quota?: number
+    allowedModels?: string[]
+  }): Promise<SixSixCodeApiKey> {
+    if (isTauriRuntime()) {
+      return invoke('update_66code_key', {
+        keyId: params.keyId,
+        name: params.name,
+        groupId: params.groupId,
+        quota: params.quota,
+        allowedModels: params.allowedModels,
+      })
+    }
+    let updated: SixSixCodeApiKey | undefined
+    previewState.keys = previewState.keys.map((k) => {
+      if (k.id !== params.keyId) return k
+      updated = {
+        ...k,
+        ...(params.name ? { name: params.name } : {}),
+        ...(params.groupId ? { group_id: params.groupId } : {}),
+        ...(params.quota !== undefined ? { quota: params.quota } : {}),
+        ...(params.allowedModels !== undefined ? { allowed_models: params.allowedModels } : {}),
+      }
+      return updated
+    })
+    return updated || previewState.keys[0]
+  },
+
+  async probeProviderModels(params: {
+    providerId?: string
+    baseUrl?: string
+    apiKey?: string
+    apiFormat?: string
+    includeNonChat?: boolean
+  }): Promise<ProbedModelInfo[]> {
+    if (isTauriRuntime()) {
+      return invoke('probe_provider_models_cmd', {
+        providerId: params.providerId,
+        baseUrl: params.baseUrl,
+        apiKey: params.apiKey,
+        apiFormat: params.apiFormat,
+        includeNonChat: params.includeNonChat,
+      })
+    }
+    return [
+      {
+        id: 'gpt-6.1-sol',
+        ownedBy: 'openai',
+        suggestedContextWindow: 272000,
+        suggestedReasoningLevels: ['low', 'medium', 'high', 'xhigh'],
+        suggestedDefaultReasoning: 'high',
+        suggestedImageInput: true,
+      },
+      {
+        id: 'gpt-6.2-sol',
+        ownedBy: 'openai',
+        suggestedContextWindow: 400000,
+        suggestedReasoningLevels: ['low', 'medium', 'high', 'xhigh'],
+        suggestedDefaultReasoning: 'high',
+        suggestedImageInput: true,
+      },
+      {
+        id: 'claude-sonnet-5-5',
+        ownedBy: 'anthropic',
+        suggestedContextWindow: 200000,
+        suggestedReasoningLevels: ['none', 'low', 'medium', 'high', 'max'],
+        suggestedDefaultReasoning: 'high',
+        suggestedImageInput: true,
+      },
+      {
+        id: 'claude-opus-5-5',
+        ownedBy: 'anthropic',
+        suggestedContextWindow: 200000,
+        suggestedReasoningLevels: ['none', 'low', 'medium', 'high', 'max'],
+        suggestedDefaultReasoning: 'high',
+        suggestedImageInput: true,
+      },
+      {
+        id: 'gemini-4-hydrogen',
+        ownedBy: 'google',
+        suggestedContextWindow: 1000000,
+        suggestedReasoningLevels: ['none', 'low', 'medium', 'high'],
+        suggestedDefaultReasoning: 'high',
+        suggestedImageInput: true,
+      },
+      {
+        id: 'deepseek-v4.1-flash',
+        ownedBy: 'deepseek',
+        suggestedContextWindow: 128000,
+        suggestedReasoningLevels: ['none', 'low', 'medium', 'high'],
+        suggestedDefaultReasoning: 'medium',
+        suggestedImageInput: false,
+      },
+    ]
+  },
+
+  async getModelCatalog(scopeId: string): Promise<ModelCatalogEntry[]> {
+    if (isTauriRuntime()) {
+      return invoke('get_model_catalog_cmd', { scopeId })
+    }
+    try {
+      const raw = localStorage.getItem(`codedeck_model_catalog_${scopeId}`)
+      if (raw) return JSON.parse(raw) as ModelCatalogEntry[]
+    } catch {
+      // ignore
+    }
+    return [
+      {
+        model: 'gpt-6.1-sol',
+        displayName: 'GPT-6.1 Sol',
+        contextWindow: 272000,
+        reasoningLevels: ['low', 'medium', 'high', 'xhigh'],
+        defaultReasoningLevel: 'high',
+        imageInput: true,
+        audioInput: false,
+        isDefault: true,
+      },
+      {
+        model: 'claude-sonnet-5-5',
+        displayName: 'Claude Sonnet 5.5',
+        contextWindow: 200000,
+        reasoningLevels: ['none', 'low', 'medium', 'high', 'max'],
+        defaultReasoningLevel: 'high',
+        imageInput: true,
+        audioInput: false,
+        isDefault: false,
+      },
+    ]
+  },
+
+  async saveModelCatalog(scopeId: string, entries: ModelCatalogEntry[]): Promise<ModelCatalogEntry[]> {
+    if (isTauriRuntime()) {
+      return invoke('save_model_catalog_cmd', { scopeId, entries })
+    }
+    try {
+      localStorage.setItem(`codedeck_model_catalog_${scopeId}`, JSON.stringify(entries))
+    } catch {
+      // ignore
+    }
+    return entries
   },
 
   async delete66codeKey(keyId: number): Promise<void> {
@@ -1907,17 +2094,17 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.10',
-      latestVersion: mockUpgrade ? '0.1.11' : '0.1.10',
+      currentVersion: '0.1.11',
+      latestVersion: mockUpgrade ? '0.1.12' : '0.1.11',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck',
-      notes: 'CodeDeck v0.1.11\n• 按最新版 CC Switch (MIT) 规范修复 Codex 写盘与历史会话桥接',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.11_x64-setup.exe' : 'CodeDeck_0.1.10_x64-setup.exe',
+      notes: 'CodeDeck v0.1.12\n• 持续优化 Key 模型探测与本地模型目录同步体验',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.12_x64-setup.exe' : 'CodeDeck_0.1.11_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.11_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.12_x64-setup.exe'
         : null,
-      assetSizeBytes: mockUpgrade ? 9_500_000 : 0,
+      assetSizeBytes: mockUpgrade ? 9_600_000 : 0,
       publishedAt: new Date().toISOString(),
     }
   },

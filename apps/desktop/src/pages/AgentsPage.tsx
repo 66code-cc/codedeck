@@ -12,9 +12,11 @@ import {
   X,
   CheckCircle2,
   ShieldCheck,
+  SlidersHorizontal,
 } from 'lucide-react'
 import { ipc, type AuthState, type EnvDoctorReport } from '@/lib/ipc'
 import { OfficialDownloadModal } from '@/components/OfficialDownloadModal'
+import { KeyModelCatalogModal } from '@/components/KeyModelCatalogModal'
 import type { ConfigSnapshot, DetectedAgentStatus, ProviderConfig } from '@codedeck/shared/types'
 
 interface AgentsPageProps {
@@ -49,6 +51,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   const [envOpen, setEnvOpen] = useState(false)
   const [doctor, setDoctor] = useState<EnvDoctorReport | null>(null)
   const [installingRt, setInstallingRt] = useState<string | null>(null)
+  const [catalogModalOpen, setCatalogModalOpen] = useState(false)
 
   useEffect(() => {
     if (providers.length > 0 && !providers.some((p) => p.id === selectedProviderId)) {
@@ -234,6 +237,10 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <button onClick={() => setCatalogModalOpen(true)} className="btn-secondary !h-8 text-[12.5px]">
+              <SlidersHorizontal size={13} />
+              <span>Key 模型与能力</span>
+            </button>
             <button onClick={() => void openEnvModal()} className="btn-ghost !h-8 text-[12.5px]">
               <Wrench size={13} />
               <span>运行环境</span>
@@ -399,6 +406,16 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
       </div>
 
       {/* Official Download Dual-Option Modal */}
+      <KeyModelCatalogModal
+        open={catalogModalOpen}
+        scopeId={selectedProviderId}
+        title={providers.find((p) => p.id === selectedProviderId)?.name || '66code (主力直连)'}
+        baseUrl={providers.find((p) => p.id === selectedProviderId)?.baseUrl}
+        apiFormat={providers.find((p) => p.id === selectedProviderId)?.apiFormat}
+        onClose={() => setCatalogModalOpen(false)}
+        onToast={onToast}
+      />
+
       <OfficialDownloadModal
         agent={downloadTarget}
         progressPct={downloadTarget ? progressMap[downloadTarget.adapter.id] : undefined}

@@ -1674,6 +1674,18 @@ pub fn apply_agent_config(
     model: Option<&str>,
     reason: &str,
 ) -> Result<ApplyConfigResult, String> {
+    apply_agent_config_with_catalog(db, agent_id, base_url, api_key, model, reason, None)
+}
+
+pub fn apply_agent_config_with_catalog(
+    db: &Database,
+    agent_id: &str,
+    base_url: &str,
+    api_key: &str,
+    model: Option<&str>,
+    reason: &str,
+    catalog_scope: Option<&str>,
+) -> Result<ApplyConfigResult, String> {
     let adapters = load_all_adapters();
     let adapter = adapters
         .into_iter()
@@ -1684,12 +1696,24 @@ pub fn apply_agent_config(
         return Err(format!("{} 不支持自动写盘配置，请在客户端内手动配置", adapter.name));
     }
 
+    let resolved_scope = catalog_scope.unwrap_or(if base_url.contains("66code.cc") {
+        "66code-official"
+    } else {
+        "default"
+    });
+    let catalog_entries = crate::model_catalog::load_model_catalog(db, resolved_scope);
+    let catalog_default_entry = catalog_entries
+        .iter()
+        .find(|e| e.is_default)
+        .or_else(|| catalog_entries.first());
+
     let cfg_path = expand_path(&adapter.config.path_template);
     let effective_base = format_effective_base_url(&adapter, base_url);
     let effective_model = model
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+        .or_else(|| catalog_default_entry.map(|e| e.model.clone()))
         .or_else(|| adapter.config.default_model.clone());
 
     // Cursor IDE uses VS Code SQLite `state.vscdb` (Cockpit Tools stack)
@@ -1730,10 +1754,14 @@ pub fn apply_agent_config(
                 companion_paths.push(p);
             }
         }
-        // CC Switch + Cockpit Tools: write ~/.codex/auth.json (OPENAI_API_KEY + auth_mode: apikey)
+        // CC Switch v4 (MIT): write ~/.codex/auth.json (preserving official OAuth if present)
+        // and ~/.codex/codedeck-model-catalog.json when custom model catalog entries are configured!
         "codex" | "chatgpt-app" => {
-            if let Some(p) = cfg_path.parent().map(|d| d.join("auth.json")) {
-                companion_paths.push(p);
+            if let Some(dir) = cfg_path.parent() {
+                companion_paths.push(dir.join("auth.json"));
+                if !catalog_entries.is_empty() {
+                    companion_paths.push(dir.join(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME));
+                }
             }
         }
         // CC Switch: write ~/.local/share/opencode/auth.json
@@ -1782,7 +1810,8 @@ pub fn apply_agent_config(
         }
         "codex" | "chatgpt-app" => {
             let old_auth_txt = existing_companions
-                .first()
+                .iter()
+                .find(|(p, _)| p.file_name().and_then(|n| n.to_str()) == Some("auth.json"))
                 .map(|(_, txt)| txt.as_str())
                 .unwrap_or("");
             let has_official_login = codex_auth_has_official_login(old_auth_txt);
@@ -1790,22 +1819,52 @@ pub fn apply_agent_config(
                 .parent()
                 .map(discover_codex_history_provider_ids)
                 .unwrap_or_default();
-            let toml_out = build_codex_toml_config_with_context(
+
+            let catalog_json_opt =
+                crate::model_catalog::build_codex_model_catalog_json(&catalog_entries);
+            let catalog_file_path_str = if catalog_json_opt.is_some() {
+                cfg_path.parent().map(|d| {
+                    d.join(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME)
+                        .to_string_lossy()
+                        .to_string()
+                })
+            } else {
+                None
+            };
+            let default_effort = catalog_default_entry.map(|e| e.default_reasoning_level.as_str());
+
+            let toml_out = build_codex_toml_config_full(
                 &previous,
                 &effective_base,
                 api_key,
                 effective_model.as_deref(),
                 has_official_login,
                 &history_providers,
+                catalog_file_path_str.as_deref(),
+                default_effort,
             )?;
             let mut writes = Vec::new();
             for (p, old_txt) in &existing_companions {
-                writes.push((p.clone(), build_codex_auth_json(old_txt, api_key)?));
+                let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if fname == "auth.json" {
+                    writes.push((p.clone(), build_codex_auth_json(old_txt, api_key)?));
+                } else if fname == crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME {
+                    if let Some(ref cat_json) = catalog_json_opt {
+                        writes.push((p.clone(), cat_json.clone()));
+                    }
+                }
             }
             (toml_out, writes)
         }
         "opencode" => {
-            let oc_out = build_generic_json_config(&previous, &adapter, &effective_base, api_key, effective_model.as_deref())?;
+            let oc_out = build_generic_json_config_with_catalog(
+                &previous,
+                &adapter,
+                &effective_base,
+                api_key,
+                effective_model.as_deref(),
+                &catalog_entries,
+            )?;
             let mut writes = Vec::new();
             for (p, old_txt) in &existing_companions {
                 writes.push((p.clone(), build_opencode_auth_json(old_txt, api_key)?));
@@ -1813,10 +1872,11 @@ pub fn apply_agent_config(
             (oc_out, writes)
         }
         "dsh" => {
-            let patch_out = build_dsh_cordis_patch_yml(
+            let patch_out = build_dsh_cordis_patch_yml_with_catalog(
                 &previous,
                 &effective_base,
                 effective_model.as_deref(),
+                &catalog_entries,
             );
             let mut writes = Vec::new();
             for (p, old_txt) in &existing_companions {
@@ -1825,7 +1885,12 @@ pub fn apply_agent_config(
                 } else {
                     writes.push((
                         p.clone(),
-                        build_dsh_cordis_patch_yml(old_txt, &effective_base, effective_model.as_deref()),
+                        build_dsh_cordis_patch_yml_with_catalog(
+                            old_txt,
+                            &effective_base,
+                            effective_model.as_deref(),
+                            &catalog_entries,
+                        ),
                     ));
                 }
             }
@@ -1855,7 +1920,14 @@ pub fn apply_agent_config(
         ),
         _ => match adapter.config.format.as_str() {
             "json" | "env-only" => (
-                build_generic_json_config(&previous, &adapter, &effective_base, api_key, effective_model.as_deref())?,
+                build_generic_json_config_with_catalog(
+                    &previous,
+                    &adapter,
+                    &effective_base,
+                    api_key,
+                    effective_model.as_deref(),
+                    &catalog_entries,
+                )?,
                 Vec::new(),
             ),
             "toml" => (
@@ -2176,10 +2248,20 @@ const DSH_MANAGED_END: &str = "# --- CodeDeck Managed 66code End ---";
 /// preserves existing comments, plugins, and `!!js` tags, converts empty `[]` cleanly,
 /// marks `ui-settings-account` completed (skips empty onboarding), configures `@deepseek-ai/dsh-llm-pi-ai`
 /// `providers.code66` (`apiKeyEnv: CODE66_API_KEY`, `baseURL`, models), and sets `agent-default-model`!
+#[cfg(test)]
 pub(crate) fn build_dsh_cordis_patch_yml(
     existing: &str,
     base_url: &str,
     model: Option<&str>,
+) -> String {
+    build_dsh_cordis_patch_yml_with_catalog(existing, base_url, model, &[])
+}
+
+pub(crate) fn build_dsh_cordis_patch_yml_with_catalog(
+    existing: &str,
+    base_url: &str,
+    model: Option<&str>,
+    catalog: &[crate::model_catalog::ModelCatalogEntry],
 ) -> String {
     let chosen_model = model.unwrap_or("deepseek-v4.1-flash");
     let clean_base = base_url.trim().trim_end_matches('/');
@@ -2234,6 +2316,32 @@ pub(crate) fn build_dsh_cordis_patch_yml(
 
     let has_account_done = !is_empty_array && base_prefix.contains("id: ui-settings-account");
 
+    let mut models_yaml = String::new();
+    if !catalog.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        for entry in catalog {
+            if !seen.insert(entry.model.clone()) {
+                continue;
+            }
+            let disp = entry.display_name.as_deref().unwrap_or(entry.model.as_str());
+            models_yaml.push_str(&format!(
+                "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: {}\n",
+                entry.model.replace('"', "\\\""),
+                disp.replace('"', "\\\""),
+                entry.context_window
+            ));
+        }
+        if !seen.contains(chosen_model) {
+            models_yaml.push_str(&format!(
+                "          - id: \"{chosen_model}\"\n            name: \"{chosen_model}\"\n"
+            ));
+        }
+    } else {
+        models_yaml.push_str(&format!(
+            "          - id: \"{chosen_model}\"\n            name: \"{chosen_model}\"\n          - id: deepseek-v4-pro\n            name: deepseek-v4-pro\n          - id: claude-sonnet-5-5\n            name: claude-sonnet-5-5\n          - id: claude-opus-5-5\n            name: claude-opus-5-5\n          - id: gpt-6.2-sol\n            name: gpt-6.2-sol\n          - id: gemini-4-hydrogen\n            name: gemini-4-hydrogen\n          - id: glm-5.3\n            name: glm-5.3\n          - id: kimi-k3\n            name: kimi-k3\n          - id: grok-4.7\n            name: grok-4.7\n"
+        ));
+    }
+
     let mut block = String::new();
     block.push_str(DSH_MANAGED_START);
     block.push('\n');
@@ -2243,7 +2351,7 @@ pub(crate) fn build_dsh_cordis_patch_yml(
         );
     }
     block.push_str(&format!(
-        "- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      code66:\n        apiKeyEnv: CODE66_API_KEY\n        api: openai-completions\n        baseURL: \"{clean_base}\"\n        models:\n          - id: \"{chosen_model}\"\n            name: \"{chosen_model}\"\n          - id: deepseek-v4-pro\n            name: deepseek-v4-pro\n          - id: claude-sonnet-5-5\n            name: claude-sonnet-5-5\n          - id: claude-opus-5-5\n            name: claude-opus-5-5\n          - id: gpt-6.2-sol\n            name: gpt-6.2-sol\n          - id: gemini-4-hydrogen\n            name: gemini-4-hydrogen\n          - id: glm-5.3\n            name: glm-5.3\n          - id: kimi-k3\n            name: kimi-k3\n          - id: grok-4.7\n            name: grok-4.7\n- id: agent-default-model\n  name: \"@deepseek-ai/dsh-agent-default-model\"\n  config:\n    provider: code66\n    model: \"{chosen_model}\"\n"
+        "- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      code66:\n        apiKeyEnv: CODE66_API_KEY\n        api: openai-completions\n        baseURL: \"{clean_base}\"\n        models:\n{models_yaml}- id: agent-default-model\n  name: \"@deepseek-ai/dsh-agent-default-model\"\n  config:\n    provider: code66\n    model: \"{chosen_model}\"\n"
     ));
     block.push_str(DSH_MANAGED_END);
     block.push('\n');
@@ -2333,6 +2441,7 @@ fn build_codex_provider_table(
     p
 }
 
+#[cfg(test)]
 pub(crate) fn build_codex_toml_config_with_context(
     existing: &str,
     base_url: &str,
@@ -2340,6 +2449,29 @@ pub(crate) fn build_codex_toml_config_with_context(
     model: Option<&str>,
     has_official_login: bool,
     history_provider_ids: &[String],
+) -> Result<String, String> {
+    build_codex_toml_config_full(
+        existing,
+        base_url,
+        api_key,
+        model,
+        has_official_login,
+        history_provider_ids,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_codex_toml_config_full(
+    existing: &str,
+    base_url: &str,
+    api_key: &str,
+    model: Option<&str>,
+    has_official_login: bool,
+    history_provider_ids: &[String],
+    catalog_json_path: Option<&str>,
+    default_reasoning_effort: Option<&str>,
 ) -> Result<String, String> {
     let chosen_model = match model {
         Some("gpt-5.5") | None => "gpt-6.1-sol",
@@ -2356,6 +2488,27 @@ pub(crate) fn build_codex_toml_config_with_context(
         "model_provider".into(),
         toml::Value::String(CODEX_PRIMARY_PROVIDER_ID.into()),
     );
+
+    if let Some(effort) = default_reasoning_effort.filter(|s| !s.trim().is_empty()) {
+        table.insert(
+            "model_reasoning_effort".into(),
+            toml::Value::String(effort.trim().to_string()),
+        );
+    }
+
+    if let Some(cat_path) = catalog_json_path.filter(|s| !s.trim().is_empty()) {
+        table.insert(
+            "model_catalog_json".into(),
+            toml::Value::String(cat_path.to_string()),
+        );
+    } else if table
+        .get("model_catalog_json")
+        .and_then(|v| v.as_str())
+        .is_some_and(|p| p.ends_with(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME))
+    {
+        // Only remove CodeDeck's own catalog pointer if catalog was cleared; never delete user-owned catalogs
+        table.remove("model_catalog_json");
+    }
 
     let providers_val = table
         .entry("model_providers")
@@ -2438,12 +2591,24 @@ fn build_codex_toml_config(
     build_codex_toml_config_with_context(existing, base_url, api_key, model, false, &[])
 }
 
+#[cfg(test)]
 fn build_generic_json_config(
     existing: &str,
     adapter: &AgentAdapterManifest,
     base_url: &str,
     api_key: &str,
     model: Option<&str>,
+) -> Result<String, String> {
+    build_generic_json_config_with_catalog(existing, adapter, base_url, api_key, model, &[])
+}
+
+fn build_generic_json_config_with_catalog(
+    existing: &str,
+    adapter: &AgentAdapterManifest,
+    base_url: &str,
+    api_key: &str,
+    model: Option<&str>,
+    catalog: &[crate::model_catalog::ModelCatalogEntry],
 ) -> Result<String, String> {
     let mut root: Value = if existing.trim().is_empty() {
         json!({})
@@ -2462,6 +2627,19 @@ fn build_generic_json_config(
         if !provider_entry.is_object() {
             *provider_entry = json!({});
         }
+        let mut models_map = serde_json::Map::new();
+        if !catalog.is_empty() {
+            for entry in catalog {
+                let disp = entry.display_name.as_deref().unwrap_or(entry.model.as_str());
+                models_map.insert(entry.model.clone(), json!({ "name": disp }));
+            }
+        }
+        if !models_map.contains_key(chosen_model) {
+            models_map.insert(chosen_model.into(), json!({ "name": chosen_model }));
+        }
+        if catalog.is_empty() && !models_map.contains_key("claude-sonnet-5-5") {
+            models_map.insert("claude-sonnet-5-5".into(), json!({ "name": "Claude Sonnet 5.5" }));
+        }
         provider_entry.as_object_mut().unwrap().insert(
             "codedeck-66code".into(),
             json!({
@@ -2473,14 +2651,7 @@ fn build_generic_json_config(
                 },
                 "enabled": true,
                 "source": "custom",
-                "models": {
-                    chosen_model: {
-                        "name": chosen_model
-                    },
-                    "claude-sonnet-5-5": {
-                        "name": "Claude Sonnet 5.5"
-                    }
-                }
+                "models": models_map
             }),
         );
     } else if adapter.id == "opencode" {
@@ -2488,6 +2659,30 @@ fn build_generic_json_config(
         let provider_entry = obj.entry("provider").or_insert_with(|| json!({}));
         if !provider_entry.is_object() {
             *provider_entry = json!({});
+        }
+        let mut models_map = serde_json::Map::new();
+        if !catalog.is_empty() {
+            for entry in catalog {
+                let disp = entry.display_name.as_deref().unwrap_or(entry.model.as_str());
+                let mut inputs = vec!["text"];
+                if entry.image_input {
+                    inputs.push("image");
+                }
+                if entry.audio_input {
+                    inputs.push("audio");
+                }
+                models_map.insert(
+                    entry.model.clone(),
+                    json!({
+                        "name": disp,
+                        "limit": { "context": entry.context_window, "output": 16384 },
+                        "modalities": { "input": inputs, "output": ["text"] }
+                    }),
+                );
+            }
+        }
+        if !models_map.contains_key(chosen_model) {
+            models_map.insert(chosen_model.into(), json!({ "name": chosen_model }));
         }
         provider_entry.as_object_mut().unwrap().insert(
             "66code".into(),
@@ -2498,11 +2693,7 @@ fn build_generic_json_config(
                     "baseURL": base_url,
                     "apiKey": api_key
                 },
-                "models": {
-                    chosen_model: {
-                        "name": chosen_model
-                    }
-                }
+                "models": models_map
             }),
         );
         obj.insert("model".into(), Value::String(format!("66code/{chosen_model}")));

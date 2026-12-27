@@ -13,8 +13,16 @@ import {
   RefreshCw,
   X,
   ClipboardPaste,
+  SlidersHorizontal,
+  Radar,
+  Check,
+  Search,
+  Sparkles,
+  Layers,
+  Loader2,
 } from 'lucide-react'
-import { ipc, type AuthState } from '@/lib/ipc'
+import { ipc, type AuthState, type SixSixCodeGroup } from '@/lib/ipc'
+import { KeyModelCatalogModal } from '@/components/KeyModelCatalogModal'
 import type {
   PricingModel,
   ProviderConfig,
@@ -40,14 +48,45 @@ export const AccountPage: React.FC<AccountPageProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<'keys' | 'recharge' | 'pricing' | 'byok'>('keys')
   const [keys, setKeys] = useState<SixSixCodeApiKey[]>([])
+  const [groups, setGroups] = useState<SixSixCodeGroup[]>([])
   const [pricing, setPricing] = useState<PricingModel[]>([])
   const [priceSearch, setPriceSearch] = useState('')
 
-  // New Key modal
-  const [newKeyModal, setNewKeyModal] = useState(false)
-  const [newKeyName, setNewKeyName] = useState('')
-  const [newKeyQuota, setNewKeyQuota] = useState('')
+  // Create / Edit 66code Key modal (aligned with 66code web console 3-scope model picker)
+  const [keyModalOpen, setKeyModalOpen] = useState(false)
+  const [editingKey, setEditingKey] = useState<SixSixCodeApiKey | null>(null)
+  const [keyNameInput, setKeyNameInput] = useState('')
+  const [keyQuotaInput, setKeyQuotaInput] = useState('')
+  const [keyScopeMode, setKeyScopeMode] = useState<'default' | 'all' | 'custom'>('default')
+  const [keyAllowedModels, setKeyAllowedModels] = useState<string[]>([])
+  const [keyModelSearch, setKeyModelSearch] = useState('')
+  const [keySaving, setKeySaving] = useState(false)
   const [createdKeyReveal, setCreatedKeyReveal] = useState<string | null>(null)
+
+  // Key Model Capability Catalog Modal (Probe + Context / Reasoning / Image Input)
+  const [catalogTarget, setCatalogTarget] = useState<{
+    scopeId: string
+    title: string
+    baseUrl?: string
+    apiKey?: string
+    apiFormat?: string
+  } | null>(() => {
+    if (
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('openCatalog') === '1'
+    ) {
+      return {
+        scopeId: '66code-official',
+        title: '66code (主力直连)',
+        baseUrl: 'https://api.66code.cc',
+      }
+    }
+    return null
+  })
+
+  // Quick probe preview inside Add BYOK modal
+  const [byokProbing, setByokProbing] = useState(false)
+  const [byokProbedCount, setByokProbedCount] = useState<number | null>(null)
 
   // Recharge & Redeem (persisted pending trade number + gentle auto-polling)
   const [amount, setAmount] = useState(50)
@@ -113,12 +152,18 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     const p = await ipc.get66codePricing()
     setPricing(p)
     if (auth?.loggedIn) {
-      const [k, u] = await Promise.all([ipc.list66codeKeys(), ipc.get66codeUsageDashboard()])
+      const [k, u, g] = await Promise.all([
+        ipc.list66codeKeys(),
+        ipc.get66codeUsageDashboard(),
+        ipc.list66codeGroups().catch(() => [] as SixSixCodeGroup[]),
+      ])
       setKeys(k)
       setUsageDash(u)
+      setGroups(g)
     } else {
       setKeys([])
       setUsageDash(null)
+      setGroups([])
     }
   }
 
@@ -126,23 +171,91 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     void loadAccountData()
   }, [auth?.loggedIn])
 
-  const handleCreateKey = async () => {
-    if (!newKeyName.trim()) return
+  const defaultGroupId =
+    groups.find((g) => g.is_default && g.subscription_type !== 'subscription')?.id ??
+    groups.find((g) => g.subscription_type !== 'subscription')?.id
+  const fullGroupId =
+    groups.find((g) => !g.is_default && g.subscription_type !== 'subscription')?.id ??
+    defaultGroupId
+
+  const openCreateKeyModal = () => {
+    setEditingKey(null)
+    setKeyNameInput('')
+    setKeyQuotaInput('')
+    setKeyScopeMode('default')
+    setKeyAllowedModels([])
+    setKeyModelSearch('')
+    setKeyModalOpen(true)
+  }
+
+  const openEditKeyModal = (k: SixSixCodeApiKey) => {
+    setEditingKey(k)
+    setKeyNameInput(k.name)
+    setKeyQuotaInput(k.quota > 0 ? String(k.quota) : '')
+    const existingModels = k.allowed_models || []
+    if (existingModels.length > 0) {
+      setKeyScopeMode('custom')
+      setKeyAllowedModels([...existingModels])
+    } else if (fullGroupId && defaultGroupId && k.group_id === fullGroupId && fullGroupId !== defaultGroupId) {
+      setKeyScopeMode('all')
+      setKeyAllowedModels([])
+    } else {
+      setKeyScopeMode('default')
+      setKeyAllowedModels([])
+    }
+    setKeyModelSearch('')
+    setKeyModalOpen(true)
+  }
+
+  const toggleAllowedModel = (modelId: string) => {
+    setKeyAllowedModels((prev) =>
+      prev.includes(modelId) ? prev.filter((m) => m !== modelId) : [...prev, modelId],
+    )
+  }
+
+  const handleSaveKeyModal = async () => {
+    if (!keyNameInput.trim()) {
+      onToast('请输入 API Key 名称', 'error')
+      return
+    }
+    if (keyScopeMode === 'custom' && keyAllowedModels.length === 0) {
+      onToast('自选模型模式下请至少勾选 1 个可用模型', 'error')
+      return
+    }
+    const targetGroupId = keyScopeMode === 'default' ? defaultGroupId : fullGroupId
+    const quotaNum = keyQuotaInput.trim() ? Number(keyQuotaInput) : 0
+    setKeySaving(true)
     try {
-      const created = await ipc.create66codeKey({
-        name: newKeyName.trim(),
-        quota: newKeyQuota ? Number(newKeyQuota) : undefined,
-      })
-      setNewKeyModal(false)
-      setNewKeyName('')
-      setNewKeyQuota('')
-      setCreatedKeyReveal(created.key)
-      await ipc.selectActive66codeKey(created.id, created.key)
-      setKeys(await ipc.list66codeKeys())
-      await Promise.all([onRefreshAuth(), onRefreshProviders()])
-      onToast('API Key 创建成功并已设为当前激活 Key', 'success')
+      if (editingKey) {
+        await ipc.update66codeKey({
+          keyId: editingKey.id,
+          name: keyNameInput.trim(),
+          groupId: targetGroupId,
+          quota: Number.isFinite(quotaNum) ? quotaNum : 0,
+          allowedModels: keyScopeMode === 'custom' ? keyAllowedModels : [],
+        })
+        setKeyModalOpen(false)
+        setEditingKey(null)
+        setKeys(await ipc.list66codeKeys())
+        onToast('API Key 名称与可用模型权限已更新', 'success')
+      } else {
+        const created = await ipc.create66codeKey({
+          name: keyNameInput.trim(),
+          groupId: targetGroupId,
+          quota: quotaNum > 0 ? quotaNum : undefined,
+          allowedModels: keyScopeMode === 'custom' ? keyAllowedModels : undefined,
+        })
+        setKeyModalOpen(false)
+        setCreatedKeyReveal(created.key)
+        await ipc.selectActive66codeKey(created.id, created.key)
+        setKeys(await ipc.list66codeKeys())
+        await Promise.all([onRefreshAuth(), onRefreshProviders()])
+        onToast('API Key 创建成功并已设为当前激活 Key', 'success')
+      }
     } catch (err) {
       onToast(String(err), 'error')
+    } finally {
+      setKeySaving(false)
     }
   }
 
@@ -335,11 +448,24 @@ export const AccountPage: React.FC<AccountPageProps> = ({
             >
               <span className="text-[13.5px] font-semibold text-fg">我的 66code API Keys（选中即自动用于 Agent 配置与本地代理）</span>
               <div className="flex items-center gap-2">
+                <button
+                  onClick={() =>
+                    setCatalogTarget({
+                      scopeId: '66code-official',
+                      title: '66code (主力直连)',
+                      baseUrl: auth?.apiBase || 'https://api.66code.cc',
+                    })
+                  }
+                  className="btn-secondary !h-8 text-[12px]"
+                >
+                  <Radar size={12} />
+                  <span>探测与模型能力</span>
+                </button>
                 <button onClick={() => void loadAccountData()} className="btn-ghost !h-8 text-[12px]">
                   <RefreshCw size={12} />
                 </button>
                 <button
-                  onClick={() => setNewKeyModal(true)}
+                  onClick={openCreateKeyModal}
                   disabled={!auth?.loggedIn}
                   className="btn-primary !h-8 text-[12px]"
                 >
@@ -351,6 +477,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
             <div>
               {keys.map((k, idx) => {
                 const isSelected = auth?.selectedKeyId === k.id
+                const allowedCount = k.allowed_models?.length ?? 0
                 return (
                   <div
                     key={k.id}
@@ -358,7 +485,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                     style={idx > 0 ? { borderTop: '1px solid var(--border-subtle)' } : undefined}
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-[14px] font-medium text-fg">{k.name}</span>
                         {isSelected && (
                           <span
@@ -369,6 +496,12 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                             当前激活
                           </span>
                         )}
+                        <span
+                          className="badge-pill font-mono num"
+                          style={{ background: 'var(--bg-3)', color: 'var(--text-secondary)' }}
+                        >
+                          {allowedCount > 0 ? `自选 ${allowedCount} 个模型` : '分组默认模型'}
+                        </span>
                       </div>
                       <div className="font-mono num text-[12px] text-fg-tertiary mt-1 flex flex-wrap gap-4">
                         <span>{k.key.slice(0, 10)}••••{k.key.slice(-4)}</span>
@@ -376,7 +509,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                         {k.rate_limit_5h > 0 && <span>5h: ¥{k.usage_5h.toFixed(2)}/¥{k.rate_limit_5h}</span>}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       {!isSelected && (
                         <button
                           onClick={async () => {
@@ -390,6 +523,28 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                           设为激活 Key
                         </button>
                       )}
+                      <button
+                        onClick={() => openEditKeyModal(k)}
+                        className="btn-secondary !h-8 text-[12px]"
+                      >
+                        <SlidersHorizontal size={12} />
+                        <span>可用模型</span>
+                      </button>
+                      <button
+                        onClick={() =>
+                          setCatalogTarget({
+                            scopeId: '66code-official',
+                            title: `66code · ${k.name}`,
+                            baseUrl: auth?.apiBase || 'https://api.66code.cc',
+                            apiKey: k.key,
+                          })
+                        }
+                        className="btn-secondary !h-8 text-[12px]"
+                        title="用此 Key 探测可用模型并配置上下文、推理深度与图片输入"
+                      >
+                        <Radar size={12} />
+                        <span>探测/能力</span>
+                      </button>
                       <button
                         onClick={async () => {
                           await navigator.clipboard.writeText(k.key)
@@ -597,19 +752,35 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                       {p.baseUrl} · {p.apiKeyMasked || '未设置密钥'}
                     </div>
                   </div>
-                  {!p.isBuiltin66code && (
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
-                      onClick={async () => {
-                        await ipc.deleteProvider(p.id)
-                        await onRefreshProviders()
-                        onToast(`已删除供应商 ${p.name}`, 'info')
-                      }}
-                      className="btn-ghost !h-8"
-                      style={{ color: 'var(--danger-text)' }}
+                      onClick={() =>
+                        setCatalogTarget({
+                          scopeId: p.id,
+                          title: p.name,
+                          baseUrl: p.baseUrl,
+                          apiFormat: p.apiFormat,
+                        })
+                      }
+                      className="btn-secondary !h-8 text-[12px]"
                     >
-                      <Trash2 size={13} />
+                      <Radar size={12} />
+                      <span>探测与模型能力</span>
                     </button>
-                  )}
+                    {!p.isBuiltin66code && (
+                      <button
+                        onClick={async () => {
+                          await ipc.deleteProvider(p.id)
+                          await onRefreshProviders()
+                          onToast(`已删除供应商 ${p.name}`, 'info')
+                        }}
+                        className="btn-ghost !h-8"
+                        style={{ color: 'var(--danger-text)' }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -617,37 +788,186 @@ export const AccountPage: React.FC<AccountPageProps> = ({
         )}
       </div>
 
-      {/* Create Key Modal */}
-      {newKeyModal && (
-        <div className="modal-backdrop" onClick={() => setNewKeyModal(false)}>
-          <div className="modal-panel p-5" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-[15px] font-semibold text-fg">新建 66code API Key</h3>
-              <button onClick={() => setNewKeyModal(false)} className="btn-ghost !h-7 !w-7 !p-0">
+      {/* Create / Edit 66code Key Modal (with 3-scope model picker aligned to 66code web console) */}
+      {keyModalOpen && (
+        <div className="modal-backdrop" onClick={() => !keySaving && setKeyModalOpen(false)}>
+          <div
+            className="modal-panel p-5 !max-w-[640px] w-full max-h-[84vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3 shrink-0">
+              <div>
+                <h3 className="text-[15.5px] font-semibold text-fg">
+                  {editingKey ? '编辑 API Key 可用模型' : '新建 66code API Key'}
+                </h3>
+                <p className="text-[12px] text-fg-secondary mt-0.5">
+                  与 66code 网页控制台一致：可选择常用主力、全部模型或按需精准自选该 Key 可调用的模型
+                </p>
+              </div>
+              <button
+                onClick={() => !keySaving && setKeyModalOpen(false)}
+                className="btn-ghost !h-7 !w-7 !p-0 shrink-0"
+              >
                 <X size={15} />
               </button>
             </div>
-            <div className="flex flex-col gap-3">
-              <input
-                value={newKeyName}
-                onChange={(e) => setNewKeyName(e.target.value)}
-                placeholder="Key 名称，如 Claude Code 工作主力"
-                className="input-field"
-              />
-              <input
-                type="number"
-                value={newKeyQuota}
-                onChange={(e) => setNewKeyQuota(e.target.value)}
-                placeholder="额度上限（可选，留空为不限）"
-                className="input-field font-mono num"
-              />
+
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3.5 pr-0.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  value={keyNameInput}
+                  onChange={(e) => setKeyNameInput(e.target.value)}
+                  placeholder="Key 名称，如 Codex / Claude 主力"
+                  className="input-field"
+                />
+                <input
+                  type="number"
+                  value={keyQuotaInput}
+                  onChange={(e) => setKeyQuotaInput(e.target.value)}
+                  placeholder="额度上限（可选，留空为不限）"
+                  className="input-field font-mono num"
+                />
+              </div>
+
+              {/* 3 Scope Cards */}
+              <div className="grid grid-cols-3 gap-2.5">
+                {(
+                  [
+                    {
+                      id: 'default',
+                      title: '常用模型',
+                      desc: '精选主力模型，随版本自动更新',
+                      icon: Sparkles,
+                    },
+                    {
+                      id: 'all',
+                      title: '全部模型',
+                      desc: `站内全部在售模型 (${pricing.length})`,
+                      icon: Layers,
+                    },
+                    {
+                      id: 'custom',
+                      title: '自选模型',
+                      desc:
+                        keyAllowedModels.length > 0
+                          ? `已勾选 ${keyAllowedModels.length} 个模型`
+                          : '仅勾选的模型可被该 Key 调用',
+                      icon: SlidersHorizontal,
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const Icon = opt.icon
+                  const active = keyScopeMode === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setKeyScopeMode(opt.id)}
+                      className="p-3 rounded-[10px] text-left cursor-pointer transition-colors"
+                      style={{
+                        background: active ? 'var(--select-bg)' : 'var(--bg-2)',
+                        border: `1px solid ${active ? 'var(--accent-border)' : 'var(--border-subtle)'}`,
+                      }}
+                    >
+                      <div className="flex items-center justify-between">
+                        <Icon size={14} style={{ color: active ? 'var(--brand)' : 'var(--text-secondary)' }} />
+                        {active && <Check size={13} style={{ color: 'var(--brand)' }} />}
+                      </div>
+                      <div className="text-[13px] font-medium text-fg mt-2">{opt.title}</div>
+                      <div className="text-[11.5px] text-fg-tertiary mt-0.5 leading-snug">{opt.desc}</div>
+                    </button>
+                  )
+                })}
+              </div>
+
+              {/* Custom model checklist */}
+              {keyScopeMode === 'custom' && (
+                <div
+                  className="rounded-[10px] p-3 flex flex-col gap-2.5"
+                  style={{ background: 'var(--bg-1)', border: '1px solid var(--border-subtle)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="relative flex-1 min-w-[180px]">
+                      <Search
+                        size={12}
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none"
+                      />
+                      <input
+                        value={keyModelSearch}
+                        onChange={(e) => setKeyModelSearch(e.target.value)}
+                        placeholder="搜索模型名称或厂商（如 gpt / claude / deepseek）..."
+                        className="input-field !h-8 !pl-7 text-[12px]"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const main = pricing
+                            .map((m) => m.model)
+                            .filter((id) =>
+                              ['gpt-6', 'claude-sonnet', 'claude-opus', 'gemini', 'deepseek'].some(
+                                (k) => id.toLowerCase().includes(k),
+                              ),
+                            )
+                            .slice(0, 12)
+                          setKeyAllowedModels(main)
+                        }}
+                        className="btn-secondary !h-7 text-[11.5px]"
+                      >
+                        快选主力
+                      </button>
+                      {keyAllowedModels.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setKeyAllowedModels([])}
+                          className="btn-ghost !h-7 text-[11.5px]"
+                        >
+                          清空
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="max-h-52 overflow-y-auto flex flex-wrap gap-1.5">
+                    {pricing
+                      .filter(
+                        (m) =>
+                          !keyModelSearch.trim() ||
+                          m.model.toLowerCase().includes(keyModelSearch.toLowerCase()) ||
+                          m.platform.toLowerCase().includes(keyModelSearch.toLowerCase()),
+                      )
+                      .slice(0, 120)
+                      .map((m) => {
+                        const checked = keyAllowedModels.includes(m.model)
+                        return (
+                          <button
+                            key={m.model}
+                            type="button"
+                            onClick={() => toggleAllowedModel(m.model)}
+                            className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-[7px] font-mono text-[11.5px] cursor-pointer transition-colors"
+                            style={{
+                              background: checked ? 'var(--select-bg)' : 'var(--bg-2)',
+                              border: `1px solid ${checked ? 'var(--accent-border)' : 'var(--border-subtle)'}`,
+                              color: checked ? 'var(--accent-text)' : 'var(--text-secondary)',
+                            }}
+                          >
+                            {checked && <Check size={11} />}
+                            <span>{m.model}</span>
+                          </button>
+                        )
+                      })}
+                  </div>
+                </div>
+              )}
             </div>
-            <div className="flex justify-end gap-2 mt-4">
-              <button onClick={() => setNewKeyModal(false)} className="btn-secondary">
+
+            <div className="flex justify-end gap-2 mt-4 shrink-0">
+              <button onClick={() => setKeyModalOpen(false)} disabled={keySaving} className="btn-secondary">
                 取消
               </button>
-              <button onClick={handleCreateKey} className="btn-primary">
-                创建并激活
+              <button onClick={() => void handleSaveKeyModal()} disabled={keySaving} className="btn-primary">
+                {keySaving ? <Loader2 size={13} className="animate-spin" /> : null}
+                <span>{editingKey ? '保存修改' : '创建并激活'}</span>
               </button>
             </div>
           </div>
@@ -718,6 +1038,38 @@ export const AccountPage: React.FC<AccountPageProps> = ({
               </select>
               <input value={byokUrl} onChange={(e) => setByokUrl(e.target.value)} placeholder="Base URL（如 https://api.openai.com）" className="input-field font-mono" />
               <input type="password" value={byokKey} onChange={(e) => setByokKey(e.target.value)} placeholder="API Key（安全存入 OS Keychain）" className="input-field font-mono" />
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={byokProbing || !byokUrl.trim() || !byokKey.trim()}
+                  onClick={async () => {
+                    setByokProbing(true)
+                    setByokProbedCount(null)
+                    try {
+                      const list = await ipc.probeProviderModels({
+                        baseUrl: byokUrl.trim(),
+                        apiKey: byokKey.trim(),
+                        apiFormat: byokApiFormat === 'auto' ? undefined : byokApiFormat,
+                      })
+                      setByokProbedCount(list.length)
+                      onToast(`探测成功：该 Key 可用 ${list.length} 个模型`, 'success')
+                    } catch (err) {
+                      onToast(String(err), 'error')
+                    } finally {
+                      setByokProbing(false)
+                    }
+                  }}
+                  className="btn-secondary !h-8 text-[12px]"
+                >
+                  {byokProbing ? <Loader2 size={12} className="animate-spin" /> : <Radar size={12} />}
+                  <span>{byokProbing ? '探测中...' : '探测可用模型'}</span>
+                </button>
+                {byokProbedCount !== null && (
+                  <span className="text-[12px] font-mono num" style={{ color: 'var(--success-text)' }}>
+                    已探测到 {byokProbedCount} 个模型
+                  </span>
+                )}
+              </div>
             </div>
             <div className="flex justify-end gap-2 mt-4">
               <button onClick={() => setByokModal(false)} className="btn-secondary">取消</button>
@@ -726,6 +1078,18 @@ export const AccountPage: React.FC<AccountPageProps> = ({
           </div>
         </div>
       )}
+
+      {/* Unified Key Model Probe & Capability Catalog Modal */}
+      <KeyModelCatalogModal
+        open={Boolean(catalogTarget)}
+        scopeId={catalogTarget?.scopeId || '66code-official'}
+        title={catalogTarget?.title || '66code'}
+        baseUrl={catalogTarget?.baseUrl}
+        apiKey={catalogTarget?.apiKey}
+        apiFormat={catalogTarget?.apiFormat}
+        onClose={() => setCatalogTarget(null)}
+        onToast={onToast}
+      />
     </div>
   )
 }
