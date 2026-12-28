@@ -850,32 +850,35 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                   {pick(`共 ${activeAnalytics.totalRequests} 次调用`, `${activeAnalytics.totalRequests} requests`)}
                 </span>
               </div>
-              <div className="h-[132px] flex items-end gap-2 pt-3 overflow-x-auto">
+              <div className="min-h-[152px] flex items-end gap-2.5 pt-2 pb-3 overflow-x-auto">
                 {activeAnalytics.daily.map((d) => {
                   const pct = Math.max(10, Math.round((d.costYuan / maxDailyCost) * 100))
                   const label = timeWindow.isHourly
                     ? d.day.replace(/^\d{4}-/, '').slice(-5)
                     : d.day.slice(-5)
                   return (
-                    <div key={d.day} className="flex-1 flex flex-col items-center gap-1.5 min-w-[36px]">
-                      <span className="font-mono num text-[10.5px] text-fg-tertiary">
+                    <div
+                      key={d.day}
+                      className="flex-1 flex flex-col items-center gap-1.5 min-w-[46px] shrink-0"
+                    >
+                      <span className="font-mono num text-[11px] leading-4 text-fg-tertiary whitespace-nowrap shrink-0">
                         ¥{d.costYuan.toFixed(2)}
                       </span>
-                      <div className="w-full h-[80px] flex items-end justify-center">
+                      <div className="w-full h-[84px] flex items-end justify-center shrink-0">
                         <div
                           className="w-full max-w-[32px] rounded-t-[6px] transition-all"
                           style={{ height: `${pct}%`, background: 'var(--brand)' }}
                           title={`${d.day}: ¥${d.costYuan.toFixed(3)} (${d.requests} reqs)`}
                         />
                       </div>
-                      <span className="font-mono num text-[10.5px] text-fg-tertiary truncate">
+                      <span className="font-mono num text-[11px] leading-4 text-fg-tertiary whitespace-nowrap shrink-0">
                         {label}
                       </span>
                     </div>
                   )
                 })}
                 {activeAnalytics.daily.length === 0 && (
-                  <div className="w-full h-full flex items-center justify-center text-[12.5px] text-fg-tertiary text-center px-4">
+                  <div className="w-full min-h-[120px] flex items-center justify-center text-[12.5px] text-fg-tertiary text-center px-4">
                     {sourceMode === 'cloud'
                       ? pick('该时间范围内暂无 66code 调用记录', 'No 66code API calls in this time window')
                       : pick(
