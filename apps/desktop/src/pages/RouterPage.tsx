@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Shield,
   Zap,
@@ -17,7 +17,13 @@ import {
   Calendar,
   FlaskConical,
 } from 'lucide-react'
-import { ipc, type ChannelHealthSummary, type ProxyRoutingTestResult } from '@/lib/ipc'
+import {
+  ipc,
+  type AuthState,
+  type ChannelHealthSummary,
+  type CloudUsageBundle,
+  type ProxyRoutingTestResult,
+} from '@/lib/ipc'
 import { useI18n } from '@/lib/i18n'
 import type {
   AppUpdateInfo,
@@ -30,13 +36,16 @@ import type {
 } from '@codedeck/shared/types'
 
 interface RouterPageProps {
+  auth: AuthState | null
   proxy: ProxyStatus | null
   providers: ProviderConfig[]
   onRefreshProxy: () => Promise<void>
+  onSyncCloudTodaySpend?: (yuan: number) => void
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
 type TimeRangePreset = '24h' | 'today' | '7d' | '30d' | 'custom'
+type UsageSourceMode = 'cloud' | 'local'
 
 const GLOBAL_TAKEOVER_AGENTS = [
   'claude-code',
@@ -60,10 +69,29 @@ function computeTimeWindow(
   preset: TimeRangePreset,
   customStart: string,
   customEnd: string,
-): { sinceTs: number; untilTs: number; days: number; isHourly: boolean } {
-  const nowSec = Math.floor(Date.now() / 1000)
+): {
+  sinceTs: number
+  untilTs: number
+  days: number
+  isHourly: boolean
+  startDate: string
+  endDate: string
+  granularity: 'hour' | 'day'
+} {
+  const now = new Date()
+  const nowSec = Math.floor(now.getTime() / 1000)
+  const todayStr = formatLocalDateInput(now)
   if (preset === '24h') {
-    return { sinceTs: nowSec - 86400, untilTs: nowSec, days: 1, isHourly: true }
+    const yesterday = new Date(now.getTime() - 86400 * 1000)
+    return {
+      sinceTs: nowSec - 86400,
+      untilTs: nowSec,
+      days: 1,
+      isHourly: true,
+      startDate: formatLocalDateInput(yesterday),
+      endDate: todayStr,
+      granularity: 'hour',
+    }
   }
   if (preset === 'today') {
     const start = new Date()
@@ -73,13 +101,36 @@ function computeTimeWindow(
       untilTs: nowSec,
       days: 1,
       isHourly: true,
+      startDate: todayStr,
+      endDate: todayStr,
+      granularity: 'hour',
     }
   }
   if (preset === '7d') {
-    return { sinceTs: nowSec - 7 * 86400, untilTs: nowSec, days: 7, isHourly: false }
+    const start = new Date(now)
+    start.setDate(start.getDate() - 6)
+    return {
+      sinceTs: nowSec - 7 * 86400,
+      untilTs: nowSec,
+      days: 7,
+      isHourly: false,
+      startDate: formatLocalDateInput(start),
+      endDate: todayStr,
+      granularity: 'day',
+    }
   }
   if (preset === '30d') {
-    return { sinceTs: nowSec - 30 * 86400, untilTs: nowSec, days: 30, isHourly: false }
+    const start = new Date(now)
+    start.setDate(start.getDate() - 29)
+    return {
+      sinceTs: nowSec - 30 * 86400,
+      untilTs: nowSec,
+      days: 30,
+      isHourly: false,
+      startDate: formatLocalDateInput(start),
+      endDate: todayStr,
+      granularity: 'day',
+    }
   }
   // custom
   const s = new Date(`${customStart}T00:00:00`)
@@ -87,22 +138,32 @@ function computeTimeWindow(
   const sinceTs = Number.isNaN(s.getTime()) ? nowSec - 7 * 86400 : Math.floor(s.getTime() / 1000)
   const untilTs = Number.isNaN(e.getTime()) ? nowSec : Math.floor(e.getTime() / 1000)
   const span = Math.max(3600, untilTs - sinceTs)
+  const isHourly = span <= 48 * 3600
   return {
     sinceTs: Math.min(sinceTs, untilTs),
     untilTs: Math.max(sinceTs, untilTs),
     days: Math.max(1, Math.ceil(span / 86400)),
-    isHourly: span <= 48 * 3600,
+    isHourly,
+    startDate: customStart || todayStr,
+    endDate: customEnd || todayStr,
+    granularity: isHourly ? 'hour' : 'day',
   }
 }
 
 export const RouterPage: React.FC<RouterPageProps> = ({
+  auth,
   proxy,
   providers,
   onRefreshProxy,
+  onSyncCloudTodaySpend,
   onToast,
 }) => {
   const { pick } = useI18n()
   const [section, setSection] = useState<'routing' | 'advanced'>('routing')
+  const [sourceMode, setSourceMode] = useState<UsageSourceMode>(() =>
+    auth?.loggedIn ? 'cloud' : 'local',
+  )
+  const userPickedSourceRef = useRef(false)
   const [rangePreset, setRangePreset] = useState<TimeRangePreset>('7d')
   const [customStart, setCustomStart] = useState(() => {
     const d = new Date()
@@ -110,6 +171,18 @@ export const RouterPage: React.FC<RouterPageProps> = ({
     return formatLocalDateInput(d)
   })
   const [customEnd, setCustomEnd] = useState(() => formatLocalDateInput(new Date()))
+  const [cloudData, setCloudData] = useState<CloudUsageBundle | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string>('')
+
+  useEffect(() => {
+    if (!auth?.loggedIn) {
+      if (sourceMode === 'cloud') setSourceMode('local')
+      userPickedSourceRef.current = false
+    } else if (!userPickedSourceRef.current && sourceMode !== 'cloud') {
+      setSourceMode('cloud')
+    }
+  }, [auth?.loggedIn, sourceMode])
 
   const [rules, setRules] = useState<ProxyRoutingRule[]>([])
   const [budget, setBudget] = useState<ProxyBudgetConfig>({
@@ -155,28 +228,55 @@ export const RouterPage: React.FC<RouterPageProps> = ({
     [rangePreset, customStart, customEnd],
   )
 
-  const loadAll = useCallback(async () => {
-    const [r, b, l, an, h] = await Promise.all([
-      ipc.listRoutingRules(),
-      ipc.getProxyBudget(),
-      ipc.listProxyLogs(50, timeWindow.sinceTs, timeWindow.untilTs),
-      ipc.getProxyAnalytics({
-        days: timeWindow.days,
-        sinceTs: timeWindow.sinceTs,
-        untilTs: timeWindow.untilTs,
-      }),
-      ipc.get66codeChannelStatus(),
-      onRefreshProxy(),
-    ])
-    setRules(r)
-    setBudget(b)
-    setLogs(l)
-    setAnalytics(an)
-    setHealth(h)
-  }, [timeWindow, onRefreshProxy])
+  const loadAll = useCallback(async (silent = false) => {
+    if (!silent) setRefreshing(true)
+    try {
+      const cloudPromise = auth?.loggedIn
+        ? ipc
+            .get66codeCloudUsage({
+              startDate: timeWindow.startDate,
+              endDate: timeWindow.endDate,
+              granularity: timeWindow.granularity,
+              sinceTs: rangePreset === '24h' ? timeWindow.sinceTs : undefined,
+              untilTs: rangePreset === '24h' ? timeWindow.untilTs : undefined,
+            })
+            .catch(() => null)
+        : Promise.resolve(null)
+
+      const [r, b, l, an, h, cloud] = await Promise.all([
+        ipc.listRoutingRules(),
+        ipc.getProxyBudget(),
+        ipc.listProxyLogs(50, timeWindow.sinceTs, timeWindow.untilTs),
+        ipc.getProxyAnalytics({
+          days: timeWindow.days,
+          sinceTs: timeWindow.sinceTs,
+          untilTs: timeWindow.untilTs,
+        }),
+        ipc.get66codeChannelStatus(),
+        cloudPromise,
+        onRefreshProxy(),
+      ])
+      setRules(r)
+      setBudget(b)
+      setLogs(l)
+      setAnalytics(an)
+      setHealth(h)
+      setCloudData(cloud)
+      if (cloud && onSyncCloudTodaySpend) {
+        onSyncCloudTodaySpend(cloud.todaySpendYuan)
+      }
+      setLastUpdatedAt(new Date().toLocaleTimeString())
+    } finally {
+      if (!silent) setRefreshing(false)
+    }
+  }, [auth?.loggedIn, timeWindow, rangePreset, onRefreshProxy, onSyncCloudTodaySpend])
 
   useEffect(() => {
-    void loadAll()
+    void loadAll(false)
+    const timer = setInterval(() => {
+      void loadAll(true)
+    }, 15_000)
+    return () => clearInterval(timer)
   }, [loadAll])
 
   const handleToggleGlobal = async () => {
@@ -363,7 +463,14 @@ export const RouterPage: React.FC<RouterPageProps> = ({
     }
   }
 
-  const maxDailyCost = Math.max(...(analytics?.daily.map((d) => d.costYuan) || [0.1]), 0.1)
+  const activeAnalytics =
+    sourceMode === 'cloud' && cloudData ? cloudData.analytics : analytics
+  const activeLogs = sourceMode === 'cloud' && cloudData ? cloudData.logs : logs
+  const effectiveTodaySpend =
+    sourceMode === 'cloud' && cloudData
+      ? cloudData.todaySpendYuan
+      : (proxy?.todaySpendYuan ?? 0)
+  const maxDailyCost = Math.max(...(activeAnalytics?.daily.map((d) => d.costYuan) || [0.1]), 0.1)
 
   const rangeLabel = (() => {
     switch (rangePreset) {
@@ -564,71 +671,131 @@ export const RouterPage: React.FC<RouterPageProps> = ({
           </div>
         )}
 
-        {/* ================= TIME-RANGE FILTER BAR (24h / Today / 7d / 30d / Custom) ================= */}
+        {/* ================= TIME-RANGE & SOURCE FILTER BAR ================= */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div
-            className="flex flex-wrap items-center gap-1 p-1 rounded-[9px]"
-            style={{ background: 'var(--bg-2)', border: '1px solid var(--border-subtle)' }}
-          >
-            {(
-              [
-                ['24h', pick('24 小时', '24h')],
-                ['today', pick('今天', 'Today')],
-                ['7d', pick('7 天', '7 Days')],
-                ['30d', pick('30 天', '30 Days')],
-                ['custom', pick('自定义', 'Custom')],
-              ] as const
-            ).map(([id, lbl]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setRangePreset(id)}
-                className="px-3 h-7 rounded-[6px] text-[12px] font-medium cursor-pointer transition-colors"
-                style={{
-                  background: rangePreset === id ? 'var(--select-bg)' : 'transparent',
-                  color: rangePreset === id ? 'var(--accent-text)' : 'var(--text-secondary)',
-                }}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {auth?.loggedIn && (
+              <div
+                className="flex items-center gap-1 p-1 rounded-[9px]"
+                style={{ background: 'var(--bg-2)', border: '1px solid var(--border-subtle)' }}
               >
-                {lbl}
-              </button>
-            ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    userPickedSourceRef.current = true
+                    setSourceMode('cloud')
+                  }}
+                  className="px-2.5 h-7 rounded-[6px] text-[12px] font-medium cursor-pointer transition-colors"
+                  style={{
+                    background: sourceMode === 'cloud' ? 'var(--select-bg)' : 'transparent',
+                    color: sourceMode === 'cloud' ? 'var(--accent-text)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {pick('66code 云端实账', '66code Cloud')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    userPickedSourceRef.current = true
+                    setSourceMode('local')
+                  }}
+                  className="px-2.5 h-7 rounded-[6px] text-[12px] font-medium cursor-pointer transition-colors"
+                  style={{
+                    background: sourceMode === 'local' ? 'var(--select-bg)' : 'transparent',
+                    color: sourceMode === 'local' ? 'var(--accent-text)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {pick('本地代理监控', 'Local Proxy')}
+                </button>
+              </div>
+            )}
+
+            <div
+              className="flex flex-wrap items-center gap-1 p-1 rounded-[9px]"
+              style={{ background: 'var(--bg-2)', border: '1px solid var(--border-subtle)' }}
+            >
+              {(
+                [
+                  ['24h', pick('24 小时', '24h')],
+                  ['today', pick('今天', 'Today')],
+                  ['7d', pick('7 天', '7 Days')],
+                  ['30d', pick('30 天', '30 Days')],
+                  ['custom', pick('自定义', 'Custom')],
+                ] as const
+              ).map(([id, lbl]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setRangePreset(id)}
+                  className="px-3 h-7 rounded-[6px] text-[12px] font-medium cursor-pointer transition-colors"
+                  style={{
+                    background: rangePreset === id ? 'var(--select-bg)' : 'transparent',
+                    color: rangePreset === id ? 'var(--accent-text)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {rangePreset === 'custom' && (
-            <div className="flex items-center gap-2 text-[12px]">
-              <Calendar size={13} className="text-fg-tertiary" />
-              <input
-                type="date"
-                value={customStart}
-                onChange={(e) => setCustomStart(e.target.value)}
-                className="input-field !h-8 !w-auto font-mono text-[12px]"
-              />
-              <span className="text-fg-tertiary">→</span>
-              <input
-                type="date"
-                value={customEnd}
-                onChange={(e) => setCustomEnd(e.target.value)}
-                className="input-field !h-8 !w-auto font-mono text-[12px]"
-              />
-            </div>
-          )}
+          <div className="flex items-center gap-2 text-[12px]">
+            {rangePreset === 'custom' && (
+              <>
+                <Calendar size={13} className="text-fg-tertiary" />
+                <input
+                  type="date"
+                  value={customStart}
+                  onChange={(e) => setCustomStart(e.target.value)}
+                  className="input-field !h-8 !w-auto font-mono text-[12px]"
+                />
+                <span className="text-fg-tertiary">→</span>
+                <input
+                  type="date"
+                  value={customEnd}
+                  onChange={(e) => setCustomEnd(e.target.value)}
+                  className="input-field !h-8 !w-auto font-mono text-[12px]"
+                />
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadAll(false)}
+              disabled={refreshing}
+              className="btn-ghost !h-8 !px-2.5 text-[12px]"
+              title={pick('每 15 秒自动刷新，点击立即拉取最新用量', 'Auto-refreshes every 15s')}
+            >
+              <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} />
+              <span className="font-mono num text-fg-tertiary">
+                {lastUpdatedAt || pick('刷新', 'Refresh')}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* ================= PRIMARY FOCUS: Spend Overview + Dynamic Trend ================= */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
           <div className="surface-card p-4">
-            <div className="text-[12px] text-fg-tertiary">{pick('今日消耗', 'Today Spend')}</div>
+            <div className="text-[12px] text-fg-tertiary">
+              {sourceMode === 'cloud' ? pick('今日云端实耗', 'Today Cloud Spend') : pick('今日代理消耗', 'Today Proxy Spend')}
+            </div>
             <div className="num font-mono text-[26px] font-semibold mt-1 text-fg">
-              ¥{(proxy?.todaySpendYuan ?? 0).toFixed(2)}
+              ¥{effectiveTodaySpend.toFixed(2)}
             </div>
             <div className="text-[12px] text-fg-tertiary mt-1 num">
-              {pick('长期日上限', 'Daily Limit')} ¥{budget.dailyHardLimitYuan}
-              {proxy?.todayBonusYuan && proxy.todayBonusYuan > 0
+              {sourceMode === 'cloud' && cloudData
                 ? pick(
-                    `（今日临时 +¥${proxy.todayBonusYuan.toFixed(0)}）`,
-                    ` (+¥${proxy.todayBonusYuan.toFixed(0)} temp)`,
+                    `今日 ${cloudData.todayRequests} 次 · ${(cloudData.todayTokens / 1000).toFixed(1)}K Tokens`,
+                    `${cloudData.todayRequests} calls · ${(cloudData.todayTokens / 1000).toFixed(1)}K Tokens`,
                   )
-                : ''}
+                : `${pick('长期日上限', 'Daily Limit')} ¥${budget.dailyHardLimitYuan}${
+                    proxy?.todayBonusYuan && proxy.todayBonusYuan > 0
+                      ? pick(
+                          `（今日临时 +¥${proxy.todayBonusYuan.toFixed(0)}）`,
+                          ` (+¥${proxy.todayBonusYuan.toFixed(0)} temp)`,
+                        )
+                      : ''
+                  }`}
             </div>
           </div>
 
@@ -637,30 +804,38 @@ export const RouterPage: React.FC<RouterPageProps> = ({
               {rangeLabel} {pick('总消耗', 'Total')}
             </div>
             <div className="num font-mono text-[26px] font-semibold mt-1 text-fg">
-              ¥{(analytics?.totalCostYuan ?? 0).toFixed(2)}
+              ¥{(activeAnalytics?.totalCostYuan ?? 0).toFixed(2)}
             </div>
             <div className="text-[12px] text-fg-tertiary mt-1 num">
               {(
-                ((analytics?.totalInputTokens || 0) + (analytics?.totalOutputTokens || 0)) /
+                ((activeAnalytics?.totalInputTokens || 0) + (activeAnalytics?.totalOutputTokens || 0)) /
                 1000
               ).toFixed(1)}
-              K Tokens · {analytics?.totalRequests ?? 0} {pick('次调用', 'calls')}
+              K Tokens · {activeAnalytics?.totalRequests ?? 0} {pick('次调用', 'calls')}
             </div>
           </div>
 
           <div className="surface-card p-4">
-            <div className="text-[12px] text-fg-tertiary">{pick('智能省钱已省', 'Saved by Routing')}</div>
-            <div className="num font-mono text-[26px] font-semibold mt-1" style={{ color: 'var(--brand)' }}>
-              ¥{(proxy?.todaySavedYuan ?? 0).toFixed(2)}
+            <div className="text-[12px] text-fg-tertiary">
+              {sourceMode === 'cloud' && cloudData
+                ? pick('实时吞吐（RPM / TPM）', 'Live Throughput')
+                : pick('智能省钱已省', 'Saved by Routing')}
             </div>
-            <div className="text-[12px] text-fg-tertiary mt-1">
-              {pick('跨协议自动适配已启用', 'Cross-protocol bridge active')}
+            <div className="num font-mono text-[26px] font-semibold mt-1" style={{ color: 'var(--brand)' }}>
+              {sourceMode === 'cloud' && cloudData
+                ? `${cloudData.rpm.toFixed(1)} RPM`
+                : `¥${(proxy?.todaySavedYuan ?? 0).toFixed(2)}`}
+            </div>
+            <div className="text-[12px] text-fg-tertiary mt-1 font-mono num">
+              {sourceMode === 'cloud' && cloudData
+                ? `${Math.round(cloudData.tpm).toLocaleString()} TPM · ${pick('省钱', 'Saved')} ¥${(proxy?.todaySavedYuan ?? 0).toFixed(2)}`
+                : pick('跨协议自动适配已启用', 'Cross-protocol bridge active')}
             </div>
           </div>
         </div>
 
         {/* Single Clean Visual Chart + Model Breakdown */}
-        {analytics && (
+        {activeAnalytics && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <div className="surface-card p-4 lg:col-span-2 flex flex-col gap-3">
               <div className="flex items-center justify-between">
@@ -672,13 +847,15 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                     : pick('每日费用趋势', 'Daily Spend')}
                 </h2>
                 <span className="font-mono num text-[11.5px] text-fg-tertiary">
-                  {pick(`共 ${analytics.totalRequests} 次调用`, `${analytics.totalRequests} requests`)}
+                  {pick(`共 ${activeAnalytics.totalRequests} 次调用`, `${activeAnalytics.totalRequests} requests`)}
                 </span>
               </div>
               <div className="h-[132px] flex items-end gap-2 pt-3 overflow-x-auto">
-                {analytics.daily.map((d) => {
+                {activeAnalytics.daily.map((d) => {
                   const pct = Math.max(10, Math.round((d.costYuan / maxDailyCost) * 100))
-                  const label = timeWindow.isHourly ? d.day.slice(-5) : d.day.slice(-5)
+                  const label = timeWindow.isHourly
+                    ? d.day.replace(/^\d{4}-/, '').slice(-5)
+                    : d.day.slice(-5)
                   return (
                     <div key={d.day} className="flex-1 flex flex-col items-center gap-1.5 min-w-[36px]">
                       <span className="font-mono num text-[10.5px] text-fg-tertiary">
@@ -697,12 +874,14 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                     </div>
                   )
                 })}
-                {analytics.daily.length === 0 && (
-                  <div className="w-full h-full flex items-center justify-center text-[12.5px] text-fg-tertiary">
-                    {pick(
-                      '当前时间范围内暂无代理用量记录；开启上方「全局路由接管」后发起调用即可实时采集',
-                      'No proxy usage in this window yet. Enable Global Takeover above to log traffic.',
-                    )}
+                {activeAnalytics.daily.length === 0 && (
+                  <div className="w-full h-full flex items-center justify-center text-[12.5px] text-fg-tertiary text-center px-4">
+                    {sourceMode === 'cloud'
+                      ? pick('该时间范围内暂无 66code 调用记录', 'No 66code API calls in this time window')
+                      : pick(
+                          '当前时间范围内暂无本地代理记录；开启上方「全局路由接管」后所有调用将实时计入本地代理监控',
+                          'No local proxy traffic in this window. Enable Global Takeover above to route traffic through 127.0.0.1.',
+                        )}
                   </div>
                 )}
               </div>
@@ -713,7 +892,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                 {pick('模型消耗分布', 'Spend by Model')}
               </h2>
               <div className="flex flex-col gap-2.5 overflow-y-auto max-h-[144px]">
-                {analytics.byModel.slice(0, 6).map((m) => (
+                {activeAnalytics.byModel.slice(0, 6).map((m) => (
                   <div key={m.model} className="flex items-center justify-between gap-2 text-[12.5px]">
                     <span className="font-mono text-fg truncate">{m.model}</span>
                     <span className="font-mono num text-fg-secondary shrink-0">
@@ -721,7 +900,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                     </span>
                   </div>
                 ))}
-                {analytics.byModel.length === 0 && (
+                {activeAnalytics.byModel.length === 0 && (
                   <div className="text-[12.5px] text-fg-tertiary py-8 text-center">
                     {pick('暂无用量记录', 'No records')}
                   </div>
@@ -1015,9 +1194,9 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                 style={{ borderBottom: '1px solid var(--border-subtle)' }}
               >
                 <span className="text-[13.5px] font-semibold text-fg">
-                  {pick(`调用明细（${rangeLabel} · 最近 ${logs.length} 条）`, `Recent Calls (${rangeLabel} · ${logs.length})`)}
+                  {pick(`调用明细（${rangeLabel} · 最近 ${activeLogs.length} 条）`, `Recent Calls (${rangeLabel} · ${activeLogs.length})`)}
                 </span>
-                <button onClick={() => void loadAll()} className="btn-ghost !h-7 text-[12px]">
+                <button onClick={() => void loadAll(false)} className="btn-ghost !h-7 text-[12px]">
                   <RefreshCw size={12} />
                 </button>
               </div>
@@ -1033,7 +1212,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {logs.map((l) => (
+                    {activeLogs.map((l) => (
                       <tr key={l.id} style={{ borderTop: '1px solid var(--border-subtle)' }}>
                         <td className="py-2 px-3.5 font-mono num text-fg-tertiary">
                           {new Date(l.ts * 1000).toLocaleTimeString()}
@@ -1050,17 +1229,17 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                           )}
                         </td>
                         <td className="py-2 px-3 text-right font-mono num text-fg-secondary">
-                          {l.inputTokens + l.outputTokens}
+                          {(l.inputTokens + l.outputTokens).toLocaleString()}
                         </td>
                         <td className="py-2 px-3.5 text-right font-mono num text-fg">
                           ¥{l.estimatedCostYuan.toFixed(4)}
                         </td>
                       </tr>
                     ))}
-                    {logs.length === 0 && (
+                    {activeLogs.length === 0 && (
                       <tr>
                         <td colSpan={5} className="py-8 text-center text-fg-tertiary">
-                          {pick('该时间段暂无代理调用记录', 'No proxy logs in this time range')}
+                          {pick('该时间段暂无调用记录', 'No calls in this time range')}
                         </td>
                       </tr>
                     )}

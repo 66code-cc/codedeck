@@ -574,10 +574,18 @@ async fn get_66code_channel_status(state: State<'_, AppState>) -> Result<Value, 
 }
 
 #[tauri::command]
+async fn stop_running_agent_cmd(agent_id: String) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || agent_registry::stop_running_agent_process(&agent_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn launch_agent_app_cmd(
     state: State<'_, AppState>,
     agent_id: String,
     project_path: Option<String>,
+    restart_if_running: Option<bool>,
 ) -> Result<String, String> {
     // Resolve active API Key + Base URL so EVERY launched CLI / GUI process receives
     // full environment variables (ANTHROPIC_*, OPENAI_*, DEEPSEEK_*, GEMINI_*) automatically!
@@ -634,8 +642,14 @@ async fn launch_agent_app_cmd(
         })
     })();
 
+    let should_restart = restart_if_running.unwrap_or(true);
     tokio::task::spawn_blocking(move || {
-        agent_registry::launch_agent_app(&agent_id, project_path.as_deref(), env_ctx.as_ref())
+        agent_registry::launch_agent_app_with_options(
+            &agent_id,
+            project_path.as_deref(),
+            env_ctx.as_ref(),
+            should_restart,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -653,6 +667,261 @@ async fn get_66code_usage_dashboard(state: State<'_, AppState>) -> Result<Value,
             true,
         )
         .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn get_66code_cloud_usage_cmd(
+    state: State<'_, AppState>,
+    start_date: String,
+    end_date: String,
+    granularity: Option<String>,
+    timezone: Option<String>,
+    since_ts: Option<i64>,
+    until_ts: Option<i64>,
+) -> Result<Value, String> {
+    let gran = granularity.unwrap_or_else(|| "day".into());
+    let tz = timezone.unwrap_or_else(|| "Asia/Shanghai".into());
+    let q_base = format!(
+        "start_date={}&end_date={}&timezone={}",
+        urlencoding::encode(&start_date),
+        urlencoding::encode(&end_date),
+        urlencoding::encode(&tz),
+    );
+    let snap_path = format!(
+        "/usage/dashboard/snapshot-v2?{q_base}&granularity={}&include_trend=true&include_model_stats=true",
+        urlencoding::encode(&gran)
+    );
+    let stats_path = format!("/usage/stats?{q_base}");
+    let logs_path = format!("/usage?{q_base}&page=1&page_size=50");
+
+    let (dash_res, snap_res, stats_res, logs_res) = tokio::join!(
+        state
+            .vault
+            .api_request(&state.db, reqwest::Method::GET, "/usage/dashboard/stats", None, true),
+        state
+            .vault
+            .api_request(&state.db, reqwest::Method::GET, &snap_path, None, true),
+        state
+            .vault
+            .api_request(&state.db, reqwest::Method::GET, &stats_path, None, true),
+        state
+            .vault
+            .api_request(&state.db, reqwest::Method::GET, &logs_path, None, true),
+    );
+
+    if dash_res.is_err() && snap_res.is_err() && stats_res.is_err() && logs_res.is_err() {
+        return Err(dash_res
+            .err()
+            .unwrap_or_else(|| "获取 66code 云端用量失败".to_string()));
+    }
+
+    let dash = dash_res.unwrap_or_else(|_| json!({}));
+    let snap = snap_res.unwrap_or_else(|_| json!({}));
+    let stats = stats_res.unwrap_or_else(|_| json!({}));
+    let logs_raw = logs_res.unwrap_or_else(|_| json!({}));
+
+    let min_ts = since_ts.unwrap_or(0);
+    let max_ts = until_ts.unwrap_or(i64::MAX);
+
+    let mut daily_points: Vec<Value> = Vec::new();
+    let mut sum_trend_req = 0i64;
+    let mut sum_trend_in = 0i64;
+    let mut sum_trend_out = 0i64;
+    let mut sum_trend_cache = 0i64;
+    let mut sum_trend_cost = 0.0f64;
+
+    if let Some(arr) = snap.get("trend").and_then(|v| v.as_array()) {
+        for pt in arr {
+            let date_str = pt.get("date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            // For rolling 24h hourly queries, filter hourly points strictly inside [min_ts, max_ts] when parseable
+            if gran == "hour" && since_ts.is_some() {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&date_str) {
+                    let ts = dt.timestamp();
+                    if ts < min_ts - 3600 || ts > max_ts + 3600 {
+                        continue;
+                    }
+                } else if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(&date_str, "%Y-%m-%d %H:%M:%S")
+                    .or_else(|_| chrono::NaiveDateTime::parse_from_str(&date_str, "%Y-%m-%d %H:%M"))
+                {
+                    if let Some(local_dt) = chrono::TimeZone::from_local_datetime(
+                        chrono::Local::now().offset(),
+                        &naive,
+                    )
+                    .single()
+                    {
+                        let ts = local_dt.timestamp();
+                        if ts < min_ts - 3600 || ts > max_ts + 3600 {
+                            continue;
+                        }
+                    }
+                }
+            }
+            let reqs = pt.get("requests").and_then(|v| v.as_i64()).unwrap_or(0);
+            let inp = pt.get("input_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+            let outp = pt.get("output_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+            let cache_r = pt.get("cache_read_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+            let cost = pt
+                .get("actual_cost")
+                .or_else(|| pt.get("cost"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            sum_trend_req += reqs;
+            sum_trend_in += inp;
+            sum_trend_out += outp;
+            sum_trend_cache += cache_r;
+            sum_trend_cost += cost;
+            daily_points.push(json!({
+                "day": date_str,
+                "requests": reqs,
+                "inputTokens": inp,
+                "outputTokens": outp,
+                "costYuan": cost,
+            }));
+        }
+    }
+
+    let mut by_model: Vec<Value> = Vec::new();
+    if let Some(arr) = snap.get("models").and_then(|v| v.as_array()) {
+        for m in arr {
+            let name = m.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if name.is_empty() {
+                continue;
+            }
+            by_model.push(json!({
+                "model": name,
+                "requests": m.get("requests").and_then(|v| v.as_i64()).unwrap_or(0),
+                "inputTokens": m.get("input_tokens").and_then(|v| v.as_i64()).unwrap_or(0),
+                "outputTokens": m.get("output_tokens").and_then(|v| v.as_i64()).unwrap_or(0),
+                "costYuan": m.get("actual_cost").or_else(|| m.get("cost")).and_then(|v| v.as_f64()).unwrap_or(0.0),
+            }));
+        }
+    }
+
+    let mut parsed_logs: Vec<Value> = Vec::new();
+    if let Some(items) = logs_raw.get("items").and_then(|v| v.as_array()) {
+        for item in items {
+            let created = item.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+            let ts = chrono::DateTime::parse_from_rfc3339(created)
+                .map(|d| d.timestamp())
+                .unwrap_or_else(|_| chrono::Utc::now().timestamp());
+            if since_ts.is_some() && (ts < min_ts || ts > max_ts) {
+                continue;
+            }
+            let model = item.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let ua = item
+                .get("user_agent")
+                .and_then(|v| v.as_str())
+                .unwrap_or("66code-cloud");
+            let agent_guess = {
+                let u = ua.to_ascii_lowercase();
+                if u.contains("codex") {
+                    "codex"
+                } else if u.contains("claude") {
+                    "claude-code"
+                } else if u.contains("cursor") {
+                    "cursor-ide"
+                } else if u.contains("gemini") {
+                    "gemini-cli"
+                } else if u.contains("dsh") || u.contains("deepseek") {
+                    "dsh"
+                } else {
+                    "66code"
+                }
+            };
+            parsed_logs.push(json!({
+                "id": item.get("id").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                "ts": ts,
+                "sessionToken": null,
+                "agentId": agent_guess,
+                "requestedModel": model,
+                "routedModel": model,
+                "providerId": "66code-official",
+                "statusCode": 200,
+                "ttftMs": item.get("first_token_ms").and_then(|v| v.as_i64()).unwrap_or(0),
+                "durationMs": item.get("duration_ms").and_then(|v| v.as_i64()).unwrap_or(0),
+                "inputTokens": item.get("input_tokens").and_then(|v| v.as_i64()).unwrap_or(0),
+                "outputTokens": item.get("output_tokens").and_then(|v| v.as_i64()).unwrap_or(0),
+                "cacheReadTokens": item.get("cache_read_tokens").and_then(|v| v.as_i64()).unwrap_or(0),
+                "cacheWriteTokens": item.get("cache_creation_tokens").and_then(|v| v.as_i64()).unwrap_or(0),
+                "translatedProtocol": null,
+                "estimatedCostYuan": item.get("actual_cost").or_else(|| item.get("total_cost")).and_then(|v| v.as_f64()).unwrap_or(0.0),
+                "routeReason": "66code-cloud",
+                "errorHint": null,
+            }));
+        }
+    }
+
+    // Use rolling-24h filtered trend sums when gran=="hour" && since_ts.is_some(); otherwise authoritative /usage/stats
+    let use_trend_totals = gran == "hour" && since_ts.is_some() && !daily_points.is_empty();
+    let total_requests = if use_trend_totals {
+        sum_trend_req
+    } else {
+        stats.get("total_requests").and_then(|v| v.as_i64()).unwrap_or(sum_trend_req)
+    };
+    let total_input_tokens = if use_trend_totals {
+        sum_trend_in
+    } else {
+        stats.get("total_input_tokens").and_then(|v| v.as_i64()).unwrap_or(sum_trend_in)
+    };
+    let total_output_tokens = if use_trend_totals {
+        sum_trend_out
+    } else {
+        stats.get("total_output_tokens").and_then(|v| v.as_i64()).unwrap_or(sum_trend_out)
+    };
+    let total_cache_read_tokens = if use_trend_totals {
+        sum_trend_cache
+    } else {
+        stats
+            .get("total_cache_read_tokens")
+            .or_else(|| stats.get("total_cache_tokens"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(sum_trend_cache)
+    };
+    let total_cost_yuan = if use_trend_totals {
+        sum_trend_cost
+    } else {
+        stats
+            .get("total_actual_cost")
+            .or_else(|| stats.get("total_cost"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(sum_trend_cost)
+    };
+
+    let today_spend_yuan = dash
+        .get("today_actual_cost")
+        .or_else(|| dash.get("today_cost"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let today_requests = dash
+        .get("today_requests")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let today_tokens = dash
+        .get("today_tokens")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let rpm = dash.get("rpm").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let tpm = dash.get("tpm").and_then(|v| v.as_f64()).unwrap_or(0.0);
+
+    Ok(json!({
+        "todaySpendYuan": today_spend_yuan,
+        "todayRequests": today_requests,
+        "todayTokens": today_tokens,
+        "rpm": rpm,
+        "tpm": tpm,
+        "analytics": {
+            "totalRequests": total_requests,
+            "totalInputTokens": total_input_tokens,
+            "totalOutputTokens": total_output_tokens,
+            "totalCacheReadTokens": total_cache_read_tokens,
+            "totalCostYuan": total_cost_yuan,
+            "daily": daily_points,
+            "byModel": by_model,
+            "byAgent": []
+        },
+        "logs": parsed_logs
+    }))
 }
 
 #[tauri::command]
@@ -1531,6 +1800,7 @@ pub fn run() {
             get_66code_pricing,
             get_66code_channel_status,
             get_66code_usage_dashboard,
+            get_66code_cloud_usage_cmd,
             run_downgrade_question,
             list_providers,
             save_provider,
@@ -1541,6 +1811,7 @@ pub fn run() {
             get_env_doctor,
             install_agent_official,
             install_prerequisite_cmd,
+            stop_running_agent_cmd,
             launch_agent_app_cmd,
             apply_agent_config_cmd,
             list_config_snapshots,
@@ -2109,5 +2380,27 @@ mod regression_v014_tests {
         );
         assert!(custom_cache.join("installers").exists());
         assert!(custom_cache.join("updates").exists());
+    }
+
+    #[test]
+    fn v0114_proxy_path_normalization_and_safe_restart_process_resolution() {
+        // 1. Bare API paths missing `/v1/` must be normalized so Codex/Claude never 404 via local proxy
+        assert_eq!(local_proxy::normalize_upstream_api_path("responses"), "v1/responses");
+        assert_eq!(local_proxy::normalize_upstream_api_path("v1/responses"), "v1/responses");
+        assert_eq!(local_proxy::normalize_upstream_api_path("messages"), "v1/messages");
+        assert_eq!(local_proxy::normalize_upstream_api_path("chat/completions"), "v1/chat/completions");
+        assert_eq!(local_proxy::normalize_upstream_api_path("v1beta/models"), "v1beta/models");
+
+        // 2. Restart process resolver targets exact GUI apps & NEVER allows killing CodeDeck or shells
+        let cg = agent_registry::resolve_agent_process_names("chatgpt-app", Some("startapp:OpenAI.Codex_2p2!App"));
+        assert!(cg.iter().any(|n| n.eq_ignore_ascii_case("Codex.exe")));
+        let cl = agent_registry::resolve_agent_process_names("claude-app", None);
+        assert_eq!(cl, vec!["Claude.exe".to_string()]);
+        let dsh = agent_registry::resolve_agent_process_names("dsh", Some(r"C:\Program Files\DeepSeek Harness\DeepSeek Harness.exe"));
+        assert_eq!(dsh, vec!["DeepSeek Harness.exe".to_string()]);
+        let unsafe_check = agent_registry::resolve_agent_process_names("custom-x", Some(r"C:\Tools\CodeDeck.exe"));
+        assert!(unsafe_check.is_empty());
+        let shell_check = agent_registry::resolve_agent_process_names("custom-y", Some(r"C:\Windows\System32\powershell.exe"));
+        assert!(shell_check.is_empty());
     }
 }

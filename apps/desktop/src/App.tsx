@@ -75,6 +75,7 @@ export const App: React.FC = () => {
 
   const [auth, setAuth] = useState<AuthState | null>(null)
   const [proxy, setProxy] = useState<ProxyStatus | null>(null)
+  const [cloudTodaySpend, setCloudTodaySpend] = useState<number | null>(null)
   const [agents, setAgents] = useState<DetectedAgentStatus[]>(INITIAL_BUILTIN_AGENTS)
   const [agentsDetecting, setAgentsDetecting] = useState(true)
   const [providers, setProviders] = useState<ProviderConfig[]>([])
@@ -99,7 +100,25 @@ export const App: React.FC = () => {
   }, [])
 
   const refreshAuth = useCallback(async () => {
-    setAuth(await ipc.getAuthState())
+    const st = await ipc.getAuthState()
+    setAuth(st)
+    if (st.loggedIn) {
+      void ipc
+        .get66codeUsageDashboard()
+        .then((dash) => {
+          if (!dash) return
+          const raw =
+            typeof dash.today_actual_cost === 'number'
+              ? dash.today_actual_cost
+              : typeof dash.today_cost === 'number'
+                ? dash.today_cost
+                : null
+          if (raw !== null) setCloudTodaySpend(raw)
+        })
+        .catch(() => {})
+    } else {
+      setCloudTodaySpend(null)
+    }
   }, [])
 
   const refreshProxy = useCallback(async () => {
@@ -271,7 +290,7 @@ export const App: React.FC = () => {
       }
     }
     if (!target || !target.hasUpdate) {
-      pushToast(`当前已是最新版本 v${target?.currentVersion || '0.1.13'}`, 'success')
+      pushToast(`当前已是最新版本 v${target?.currentVersion || '0.1.14'}`, 'success')
       return
     }
     if (target.assetUrl && target.assetName) {
@@ -493,6 +512,11 @@ export const App: React.FC = () => {
           onToggleLocale={toggleLocaleQuick}
           auth={auth}
           proxy={proxy}
+          todaySpendYuan={
+            auth?.loggedIn && cloudTodaySpend !== null
+              ? Math.max(cloudTodaySpend, proxy?.todaySpendYuan ?? 0)
+              : proxy?.todaySpendYuan
+          }
           updateInfo={updateInfo}
           checkingUpdate={checkingUpdate}
           updatingApp={updatingApp}
@@ -550,9 +574,11 @@ export const App: React.FC = () => {
           )}
           {activeTab === 'router' && (
             <RouterPage
+              auth={auth}
               proxy={proxy}
               providers={providers}
               onRefreshProxy={refreshProxy}
+              onSyncCloudTodaySpend={setCloudTodaySpend}
               onToast={pushToast}
             />
           )}

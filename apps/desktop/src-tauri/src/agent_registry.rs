@@ -1219,11 +1219,217 @@ fn apply_launch_env(cmd: &mut Command, ctx: Option<&LaunchEnvContext>) {
     }
 }
 
+/// Safe denylist: NEVER terminate CodeDeck itself, Windows shell, terminals, or generic runtimes.
+const PROCESS_KILL_DENYLIST: &[&str] = &[
+    "codedeck.exe",
+    "explorer.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "wt.exe",
+    "conhost.exe",
+    "node.exe",
+    "python.exe",
+    "pythonw.exe",
+    "svchost.exe",
+    "system",
+    "csrss.exe",
+    "wininit.exe",
+];
+
+/// Resolve safe target process image names for an agent when restarting an already-running tool.
+pub(crate) fn resolve_agent_process_names(
+    adapter_id: &str,
+    exe_hint: Option<&str>,
+) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut push_safe = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if PROCESS_KILL_DENYLIST.contains(&lower.as_str()) {
+            return;
+        }
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(trimmed)) {
+            names.push(trimmed.to_string());
+        }
+    };
+
+    // 1. Explicit exact process image names for known GUI desktop apps & dedicated CLIs
+    match adapter_id {
+        "chatgpt-app" => {
+            if let Some(hint) = exe_hint {
+                let hl = hint.to_ascii_lowercase();
+                if hl.contains("codex") {
+                    push_safe("Codex.exe");
+                }
+                if hl.contains("chatgpt") || !hl.contains("codex") {
+                    push_safe("ChatGPT.exe");
+                }
+            } else {
+                push_safe("ChatGPT.exe");
+                push_safe("Codex.exe");
+            }
+        }
+        "claude-app" => push_safe("Claude.exe"),
+        "antigravity" => push_safe("Antigravity.exe"),
+        "cursor-ide" => push_safe("Cursor.exe"),
+        "windsurf" => push_safe("Windsurf.exe"),
+        "gemini-app" => push_safe("Gemini.exe"),
+        "zcode-desktop" => push_safe("ZCode.exe"),
+        "workbuddy" => push_safe("WorkBuddy.exe"),
+        "dsh" => push_safe("DeepSeek Harness.exe"),
+        "kiro" => push_safe("Kiro.exe"),
+        "trae" => push_safe("Trae.exe"),
+        "cherry-studio" => push_safe("Cherry Studio.exe"),
+        "codex" => push_safe("codex.exe"),
+        "claude-code" => push_safe("claude.exe"),
+        _ => {}
+    }
+
+    // 2. Also derive exact `.exe` filename from detected path (if safe and not a script)
+    if let Some(hint) = exe_hint {
+        if !hint.starts_with("startapp:") && !hint.starts_with("msix:") {
+            let p = Path::new(hint);
+            if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                if fname.to_ascii_lowercase().ends_with(".exe") {
+                    push_safe(fname);
+                }
+            }
+        }
+    }
+
+    names
+}
+
+#[cfg(target_os = "windows")]
+fn is_windows_process_running(image_name: &str) -> bool {
+    let mut c = Command::new("tasklist.exe");
+    c.args(["/FI", &format!("IMAGENAME eq {image_name}"), "/NH", "/FO", "CSV"]);
+    c.creation_flags(CREATE_NO_WINDOW);
+    let Ok(out) = c.output() else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    let needle = format!("\"{}\"", image_name.to_ascii_lowercase());
+    text.contains(&needle)
+}
+
+/// Detect if the target AI tool is already running and cleanly close/terminate it so
+/// a subsequent config write + launch reloads the brand-new API key, models, and routing cleanly!
+/// Returns `Ok(true)` if an existing running process was stopped, `Ok(false)` if not running.
+pub fn stop_running_agent_process(agent_id: &str) -> Result<bool, String> {
+    let adapters = load_all_adapters();
+    let Some(adapter) = adapters.into_iter().find(|a| a.id == agent_id) else {
+        return Ok(false);
+    };
+    let start_apps = detect_start_apps_cached(false);
+    let (_installed, exec_path, _) = detect_single_agent(&adapter, &start_apps);
+    let candidates = resolve_agent_process_names(agent_id, exec_path.as_deref());
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let running: Vec<String> = candidates
+            .into_iter()
+            .filter(|img| is_windows_process_running(img))
+            .collect();
+        if running.is_empty() {
+            return Ok(false);
+        }
+
+        // Phase 1: Graceful WM_CLOSE so Electron / desktop apps flush state cleanly
+        for img in &running {
+            let mut c = Command::new("taskkill.exe");
+            c.args(["/IM", img, "/T"]);
+            c.creation_flags(CREATE_NO_WINDOW);
+            let _ = c.output();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+        while std::time::Instant::now() < deadline {
+            if running.iter().all(|img| !is_windows_process_running(img)) {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                return Ok(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+
+        // Phase 2: Force terminate tray-resident apps (e.g., Claude / ChatGPT / Cursor / Harness) that ignore WM_CLOSE
+        for img in &running {
+            if is_windows_process_running(img) {
+                let mut c = Command::new("taskkill.exe");
+                c.args(["/F", "/IM", img, "/T"]);
+                c.creation_flags(CREATE_NO_WINDOW);
+                let _ = c.output();
+            }
+        }
+        let force_deadline = std::time::Instant::now() + std::time::Duration::from_millis(1800);
+        while std::time::Instant::now() < force_deadline {
+            if running.iter().all(|img| !is_windows_process_running(img)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        // Brief settle window for file handles & single-instance mutexes to release
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        return Ok(true);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut stopped = false;
+        for img in &candidates {
+            let base = img.trim_end_matches(".exe");
+            if base.is_empty() {
+                continue;
+            }
+            if Command::new("pkill")
+                .args(["-x", base])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                stopped = true;
+            }
+        }
+        if stopped {
+            std::thread::sleep(std::time::Duration::from_millis(450));
+        }
+        Ok(stopped)
+    }
+}
+
 pub fn launch_agent_app(
     agent_id: &str,
     project_path: Option<&str>,
     env_ctx: Option<&LaunchEnvContext>,
 ) -> Result<String, String> {
+    launch_agent_app_with_options(agent_id, project_path, env_ctx, true)
+}
+
+pub fn launch_agent_app_with_options(
+    agent_id: &str,
+    project_path: Option<&str>,
+    env_ctx: Option<&LaunchEnvContext>,
+    restart_if_running: bool,
+) -> Result<String, String> {
+    let restarted = if restart_if_running {
+        stop_running_agent_process(agent_id).unwrap_or(false)
+    } else {
+        false
+    };
+    let ok_msg = |name: &str| {
+        if restarted {
+            format!("RESTARTED:已自动重启 {name} 并加载最新配置")
+        } else {
+            format!("已启动 {name}")
+        }
+    };
+
     let adapters = load_all_adapters();
     let adapter = adapters
         .into_iter()
@@ -1280,7 +1486,7 @@ pub fn launch_agent_app(
                     apply_launch_env(&mut c, env_ctx);
                     c.spawn()
                         .map_err(|e| format!("启动 {} 失败 ({}): {e}", adapter.name, real_exe.display()))?;
-                    return Ok(format!("已启动 {}", adapter.name));
+                    return Ok(ok_msg(&adapter.name));
                 }
             }
 
@@ -1289,7 +1495,7 @@ pub fn launch_agent_app(
                 .arg(format!("shell:AppsFolder\\{verified_id}"))
                 .spawn()
                 .map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
-            return Ok(format!("已启动 {}", adapter.name));
+            return Ok(ok_msg(&adapter.name));
         }
 
         // Legacy defensive branch: NEVER fabricate `{pfm}!App` blindly!
@@ -1311,7 +1517,7 @@ pub fn launch_agent_app(
                 .arg(format!("shell:AppsFolder\\{verified_id}"))
                 .spawn()
                 .map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
-            return Ok(format!("已启动 {}", adapter.name));
+            return Ok(ok_msg(&adapter.name));
         }
 
         let exe_path = Path::new(&exe);
@@ -1326,11 +1532,7 @@ pub fn launch_agent_app(
                 ));
             }
             let escaped = exe.replace('\'', "''");
-            let ps_cmd = if lower.ends_with(".ps1") {
-                format!("& '{escaped}'")
-            } else {
-                format!("& '{escaped}'")
-            };
+            let ps_cmd = format!("& '{escaped}'");
             let mut c = Command::new("powershell.exe");
             c.args(["-NoExit", "-ExecutionPolicy", "Bypass", "-Command", &ps_cmd]);
             c.creation_flags(CREATE_NEW_CONSOLE);
@@ -1339,7 +1541,7 @@ pub fn launch_agent_app(
                 c.current_dir(dir);
             }
             c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
-            return Ok(format!("已启动 {}", adapter.name));
+            return Ok(ok_msg(&adapter.name));
         }
 
         if !exe_path.is_file() || !is_safe_windows_exe(exe_path) {
@@ -1350,8 +1552,6 @@ pub fn launch_agent_app(
         }
 
         // 3. Native CLI .exe tools (e.g. codex.exe): MUST use CREATE_NEW_CONSOLE so a visible terminal opens!
-        // Note: if a `tier1-cli` adapter fell back to its GUI desktop `.exe` (e.g. `DeepSeek Harness.exe`
-        // when `dsh.cmd` is broken), launch the GUI `.exe` directly instead of wrapping it in PowerShell!
         let lower_exe = exe.to_ascii_lowercase();
         let is_gui_fallback_exe = lower_exe.contains("\\program files")
             || lower_exe.contains("\\programs\\")
@@ -1376,11 +1576,10 @@ pub fn launch_agent_app(
                 c.current_dir(dir);
             }
             c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
-            return Ok(format!("已启动 {}", adapter.name));
+            return Ok(ok_msg(&adapter.name));
         }
 
         // 4. Desktop GUI .exe (Antigravity.exe, Cursor.exe, WorkBuddy.exe, ZCode.exe, Gemini.exe, DeepSeek Harness.exe):
-        // Launch directly with Command::new so OS errors surface immediately and foreground focus is preserved!
         let mut c = Command::new(exe_path);
         if adapter.supports_worktree {
             if let Some(dir) = project_path.filter(|s| !s.trim().is_empty() && Path::new(s).exists()) {
@@ -1393,7 +1592,7 @@ pub fn launch_agent_app(
         apply_launch_env(&mut c, env_ctx);
         c.spawn()
             .map_err(|e| format!("启动 {} 失败 ({}): {e}", adapter.name, exe))?;
-        return Ok(format!("已启动 {}", adapter.name));
+        return Ok(ok_msg(&adapter.name));
     }
 
     #[cfg(target_os = "macos")]
@@ -1411,7 +1610,7 @@ pub fn launch_agent_app(
         }
         apply_launch_env(&mut c, env_ctx);
         c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
-        return Ok(format!("已启动 {}", adapter.name));
+        return Ok(ok_msg(&adapter.name));
     }
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
@@ -1424,7 +1623,7 @@ pub fn launch_agent_app(
         }
         apply_launch_env(&mut c, env_ctx);
         c.spawn().map_err(|e| format!("启动 {} 失败: {e}", adapter.name))?;
-        Ok(format!("已启动 {}", adapter.name))
+        Ok(ok_msg(&adapter.name))
     }
 }
 

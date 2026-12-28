@@ -119,6 +119,8 @@ pub struct LocalProxyState {
     pub today_saved_yuan: Mutex<f64>,
     /// Live per-1M token prices in CNY: model_lowercase -> (input_yuan_per_1m, output_yuan_per_1m)
     pub pricing_cache: Mutex<HashMap<String, (f64, f64)>>,
+    /// Dedicated streaming HTTP client (connect timeout only; NO 30s total cap so long reasoning streams succeed!)
+    pub stream_http: reqwest::Client,
     circuits: Mutex<HashMap<String, ProviderCircuit>>,
 }
 
@@ -139,6 +141,12 @@ impl LocalProxyState {
             .filter(|b| b.date == today_local_date_str())
             .unwrap_or_default();
 
+        let stream_http = reqwest::Client::builder()
+            .user_agent(CODEDECK_UA)
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| vault.http.clone());
+
         Self {
             db,
             vault,
@@ -153,6 +161,7 @@ impl LocalProxyState {
             daily_bonus: Mutex::new(saved_bonus),
             today_saved_yuan: Mutex::new(0.0),
             pricing_cache: Mutex::new(HashMap::new()),
+            stream_http,
             circuits: Mutex::new(HashMap::new()),
         }
     }
@@ -822,9 +831,10 @@ async fn proxy_forward(
     };
 
     let clean_base = upstream_base.trim_end_matches('/').trim_end_matches("/v1");
-    let target_url = format!("{clean_base}/{upstream_rest}");
+    let normalized_rest = normalize_upstream_api_path(&upstream_rest);
+    let target_url = format!("{clean_base}/{normalized_rest}");
 
-    let mut req_builder = state.vault.http.request(method.clone(), &target_url);
+    let mut req_builder = state.stream_http.request(method.clone(), &target_url);
     req_builder = req_builder.header("User-Agent", CODEDECK_UA);
 
     for (name, value) in &incoming_headers {
@@ -1095,11 +1105,28 @@ async fn proxy_forward(
             finalize_usage,
         )),
         BridgeMode::PassThrough => {
-            // Zero-buffer SSE pass-through tap for real token usage extraction
+            // Zero-buffer SSE pass-through tap with Drop guard so even early-aborted streams persist usage!
+            struct SseFinalizeGuard<F: FnOnce(TokenUsage)> {
+                usage: Arc<Mutex<TokenUsage>>,
+                cb: Option<F>,
+            }
+            impl<F: FnOnce(TokenUsage)> Drop for SseFinalizeGuard<F> {
+                fn drop(&mut self) {
+                    if let Some(cb) = self.cb.take() {
+                        let final_u = self.usage.lock().map(|g| g.clone()).unwrap_or_default();
+                        cb(final_u);
+                    }
+                }
+            }
+
             let usage_tap = Arc::clone(&usage_acc);
-            let done_cell = Arc::new(Mutex::new(Some(finalize_usage)));
+            let guard = SseFinalizeGuard {
+                usage: Arc::clone(&usage_acc),
+                cb: Some(finalize_usage),
+            };
             let mut raw_stream = upstream_resp.bytes_stream();
             let tapped = async_stream::stream! {
+                let _finalize_on_drop = guard;
                 let mut line_buf = String::new();
                 while let Some(item) = raw_stream.next().await {
                     match item {
@@ -1125,10 +1152,6 @@ async fn proxy_forward(
                         parse_sse_lines_for_usage(&line_buf, &mut u);
                     }
                 }
-                if let Some(cb) = done_cell.lock().unwrap().take() {
-                    let final_u = usage_tap.lock().unwrap().clone();
-                    cb(final_u);
-                }
             };
             Body::from_stream(tapped)
         }
@@ -1149,6 +1172,22 @@ async fn proxy_forward(
     builder
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+pub(crate) fn normalize_upstream_api_path(raw_rest: &str) -> String {
+    let trimmed = raw_rest.trim_start_matches('/');
+    if matches!(
+        trimmed,
+        "responses" | "messages" | "chat/completions" | "models" | "messages/count_tokens"
+    ) || trimmed.starts_with("responses/")
+        || trimmed.starts_with("messages/")
+        || trimmed.starts_with("chat/completions")
+        || trimmed.starts_with("models?")
+    {
+        format!("v1/{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn record_savings_and_session(

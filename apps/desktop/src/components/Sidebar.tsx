@@ -47,6 +47,7 @@ interface SidebarProps {
   onToggleLocale: () => void
   auth: AuthState | null
   proxy: ProxyStatus | null
+  todaySpendYuan?: number
   updateInfo?: AppUpdateInfo | null
   checkingUpdate?: boolean
   updatingApp?: boolean
@@ -80,6 +81,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleLocale,
   auth,
   proxy,
+  todaySpendYuan,
   updateInfo,
   checkingUpdate,
   updatingApp,
@@ -90,7 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenFeedback,
   onOpenRecharge,
 }) => {
-  const appVer = updateInfo?.currentVersion || '0.1.13'
+  const appVer = updateInfo?.currentVersion || '0.1.14'
   return (
     <aside
       style={{
@@ -367,9 +369,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     ? `¥${Number(auth.user.balance || 0).toFixed(2)}`
                     : t(locale, 'signInNow')}
                 </span>
-                {proxy && (
+                {(proxy || todaySpendYuan !== undefined) && (
                   <span className="num text-[10.5px] text-fg-tertiary shrink-0">
-                    {locale === 'zh' ? '今日' : 'Today'} ¥{proxy.todaySpendYuan.toFixed(2)}
+                    {locale === 'zh' ? '今日' : 'Today'} ¥{(todaySpendYuan ?? proxy?.todaySpendYuan ?? 0).toFixed(2)}
                   </span>
                 )}
               </div>

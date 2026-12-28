@@ -114,6 +114,13 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
     setBusyId(item.adapter.id)
     try {
       let configApplied = false
+      let wasRunning = false
+      try {
+        wasRunning = await ipc.stopRunningAgent(item.adapter.id)
+      } catch {
+        wasRunning = false
+      }
+
       if (item.adapter.config.format !== 'none') {
         let providerId = selectedProviderId
         const selectedProv = providers.find((p) => p.id === providerId && p.enabled && Boolean(p.apiKeyMasked))
@@ -134,7 +141,13 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
           }
         }
         if (!providerId) {
-          onToast('请先登录 66code 或在上方选择已绑定 Key 的供应商，再一键配通启动', 'error')
+          onToast(
+            pick(
+              '请先登录 66code 或在上方选择已绑定 Key 的供应商，再一键配通启动',
+              'Sign in to 66code or select a provider with a valid API key first',
+            ),
+            'error',
+          )
           return
         }
         try {
@@ -149,11 +162,18 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
           return
         }
       }
-      await ipc.launchAgentApp(item.adapter.id)
+      await ipc.launchAgentApp(item.adapter.id, undefined, false)
       onToast(
-        configApplied
-          ? pick(`已自动写好 Key 配置并启动 ${item.adapter.name}`, `Configured key & launched ${item.adapter.name}`)
-          : pick(`已注入环境并启动 ${item.adapter.name}`, `Launched ${item.adapter.name}`),
+        wasRunning
+          ? configApplied
+            ? pick(
+                `检测到 ${item.adapter.name} 正在运行，已自动重启并加载最新 Key 配置`,
+                `Restarted ${item.adapter.name} with updated key config`,
+              )
+            : pick(`已自动重启 ${item.adapter.name}`, `Restarted ${item.adapter.name}`)
+          : configApplied
+            ? pick(`已自动写好 Key 配置并启动 ${item.adapter.name}`, `Configured key & launched ${item.adapter.name}`)
+            : pick(`已注入环境并启动 ${item.adapter.name}`, `Launched ${item.adapter.name}`),
         'success',
       )
     } catch (err) {

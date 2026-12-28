@@ -97,6 +97,16 @@ export interface ModelCatalogEntry {
   isDefault: boolean
 }
 
+export interface CloudUsageBundle {
+  todaySpendYuan: number
+  todayRequests: number
+  todayTokens: number
+  rpm: number
+  tpm: number
+  analytics: ProxyAnalytics
+  logs: ProxyRequestLog[]
+}
+
 export interface ProxyRoutingTestResult {
   proxyRunning: boolean
   proxyBaseUrl: string
@@ -1218,8 +1228,23 @@ export const ipc = {
     return 'INSTALLED'
   },
 
-  async launchAgentApp(agentId: string, projectPath?: string): Promise<string> {
-    if (isTauriRuntime()) return invoke('launch_agent_app_cmd', { agentId, projectPath: projectPath || null })
+  async stopRunningAgent(agentId: string): Promise<boolean> {
+    if (isTauriRuntime()) return invoke('stop_running_agent_cmd', { agentId })
+    return false
+  },
+
+  async launchAgentApp(
+    agentId: string,
+    projectPath?: string,
+    restartIfRunning = true,
+  ): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke('launch_agent_app_cmd', {
+        agentId,
+        projectPath: projectPath || null,
+        restartIfRunning,
+      })
+    }
     return `已启动 ${agentId}`
   },
 
@@ -2092,10 +2117,47 @@ export const ipc = {
     }
     return {
       today_cost: 1.42,
+      today_actual_cost: 1.42,
       today_requests: 38,
       today_tokens: 184200,
+      rpm: 1.2,
+      tpm: 4820,
       month_cost: 28.64,
       month_requests: 742,
+    }
+  },
+
+  async get66codeCloudUsage(params: {
+    startDate: string
+    endDate: string
+    granularity: 'hour' | 'day'
+    timezone?: string
+    sinceTs?: number
+    untilTs?: number
+  }): Promise<CloudUsageBundle> {
+    if (isTauriRuntime()) {
+      return invoke('get_66code_cloud_usage_cmd', {
+        startDate: params.startDate,
+        endDate: params.endDate,
+        granularity: params.granularity,
+        timezone: params.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+        sinceTs: params.sinceTs ?? null,
+        untilTs: params.untilTs ?? null,
+      })
+    }
+    const analytics = await this.getProxyAnalytics({
+      days: params.granularity === 'hour' ? 1 : 7,
+      sinceTs: params.sinceTs,
+      untilTs: params.untilTs,
+    })
+    return {
+      todaySpendYuan: 1.42,
+      todayRequests: 38,
+      todayTokens: 184200,
+      rpm: 1.2,
+      tpm: 4820,
+      analytics,
+      logs: previewState.proxyLogs,
     }
   },
 
@@ -2222,15 +2284,15 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.13',
-      latestVersion: mockUpgrade ? '0.1.14' : '0.1.13',
+      currentVersion: '0.1.14',
+      latestVersion: mockUpgrade ? '0.1.15' : '0.1.14',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck',
-      notes: 'CodeDeck v0.1.14\n• 持续优化应用内一键静默升级体验',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.14_x64-setup.exe' : 'CodeDeck_0.1.13_x64-setup.exe',
+      notes: 'CodeDeck v0.1.15\n• 持续优化应用内一键静默升级体验',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.15_x64-setup.exe' : 'CodeDeck_0.1.14_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.14_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.15_x64-setup.exe'
         : null,
       assetSizeBytes: mockUpgrade ? 9_600_000 : 0,
       publishedAt: new Date().toISOString(),

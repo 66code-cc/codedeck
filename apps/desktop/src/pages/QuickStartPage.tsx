@@ -199,14 +199,32 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
       const needsAutoConfig = item.adapter.config.format !== 'none'
       let configApplied = false
 
+      // 1. If the target AI tool is already running, stop it cleanly FIRST so it won't overwrite
+      //    our newly written config on exit or hold SQLite locks, then auto-restart cleanly!
+      let wasRunning = false
+      try {
+        wasRunning = await ipc.stopRunningAgent(item.adapter.id)
+      } catch {
+        wasRunning = false
+      }
+
       if (needsAutoConfig && !skipConfigWrite) {
         const providerId = await ensureActiveProviderId()
         if (!providerId) {
           setConfigWarningItem({
             item,
-            error: '当前尚未绑定可用的 API Key，请先登录 66code 或填写自定义密钥后再一键配通启动。',
+            error: pick(
+              '当前尚未绑定可用的 API Key，请先登录 66code 或填写自定义密钥后再一键配通启动。',
+              'No active API Key bound yet. Sign in to 66code or add a custom key first.',
+            ),
           })
-          onToast('请先登录 66code 或填写 API Key，以便自动完成配置', 'error')
+          onToast(
+            pick(
+              '请先登录 66code 或填写 API Key，以便自动完成配置',
+              'Please sign in or enter an API Key first',
+            ),
+            'error',
+          )
           return
         }
         try {
@@ -224,20 +242,30 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
         }
       }
 
-      await ipc.launchAgentApp(item.adapter.id)
+      await ipc.launchAgentApp(item.adapter.id, undefined, false)
       setLaunchedToolName(item.adapter.name)
       setLaunchedConfigApplied(configApplied)
       setStep(3)
       onToast(
-        configApplied
-          ? pick(
-              `已自动写好 Key 配置并启动 ${item.adapter.name}`,
-              `Configured key & launched ${item.adapter.name}`,
-            )
-          : pick(
-              `已注入环境并启动 ${item.adapter.name}`,
-              `Injected environment & launched ${item.adapter.name}`,
-            ),
+        wasRunning
+          ? configApplied
+            ? pick(
+                `检测到 ${item.adapter.name} 正在运行，已自动重启并重新加载最新 Key 配置`,
+                `Detected running ${item.adapter.name}; restarted with fresh key config`,
+              )
+            : pick(
+                `检测到 ${item.adapter.name} 正在运行，已自动重启`,
+                `Restarted ${item.adapter.name}`,
+              )
+          : configApplied
+            ? pick(
+                `已自动写好 Key 配置并启动 ${item.adapter.name}`,
+                `Configured key & launched ${item.adapter.name}`,
+              )
+            : pick(
+                `已注入环境并启动 ${item.adapter.name}`,
+                `Injected environment & launched ${item.adapter.name}`,
+              ),
         'success',
       )
     } catch (err) {
