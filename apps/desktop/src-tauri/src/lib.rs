@@ -1094,6 +1094,9 @@ async fn apply_agent_config_cmd(
     // For Codex / ChatGPT Desktop: live-probe the active API Key's REAL `/models` list right before
     // writing `codedeck-model-catalog.json` so switching keys ALWAYS produces the exact callable
     // models of the selected key (with zero stale models from previous keys or wrong groups)!
+    // Self-heal: if a 66code key returns 0 models because an older CodeDeck build mistakenly bound
+    // it to a single-vendor `pool-*` group (e.g. `pool-deepseek-unlimited`), automatically rebind it
+    // to `66code-全量组` via official `PUT /keys/{id}` and immediately re-probe!
     let live_codex_catalog = if matches!(agent_id.as_str(), "codex" | "chatgpt-app") {
         let fmt = if provider.api_format != "auto" {
             Some(provider.api_format.as_str())
@@ -1101,23 +1104,142 @@ async fn apply_agent_config_cmd(
             None
         };
         if let Ok(client) = system_settings::build_http_client(&state.db, 6) {
-            match model_catalog::probe_provider_models(&client, &provider.base_url, &key, fmt, false)
-                .await
-            {
-                Ok(probed) if !probed.is_empty() => {
-                    let saved = model_catalog::load_model_catalog(&state.db, &catalog_scope);
-                    let merged = model_catalog::merge_live_models_with_saved_catalog(
-                        &probed,
-                        &saved,
-                        model.as_deref(),
+            let mut probed = model_catalog::probe_provider_models(
+                &client,
+                &provider.base_url,
+                &key,
+                fmt,
+                false,
+            )
+            .await
+            .unwrap_or_default();
+
+            // Self-heal keys that older CodeDeck builds accidentally bound to a single-vendor `pool-*`
+            // group (e.g. `pool-deepseek-unlimited`), even if `probed` returned 0 or only 1 partial model!
+            if provider.id == "66code-official" {
+                if let Some(kid) = state
+                    .db
+                    .get_setting("sixsixcode_selected_key_id")
+                    .ok()
+                    .flatten()
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                {
+                    let (keys_res, groups_res) = tokio::join!(
+                        state.vault.api_request(
+                            &state.db,
+                            reqwest::Method::GET,
+                            "/keys?page=1&page_size=50",
+                            None,
+                            true,
+                        ),
+                        state.vault.api_request(
+                            &state.db,
+                            reqwest::Method::GET,
+                            "/groups/available",
+                            None,
+                            true,
+                        ),
                     );
-                    if merged.is_empty() {
-                        None
-                    } else {
-                        Some(merged)
+                    if let (Ok(keys_val), Ok(groups_val)) = (keys_res, groups_res) {
+                        let groups_arr = groups_val
+                            .as_array()
+                            .or_else(|| groups_val.get("items").and_then(|v| v.as_array()))
+                            .or_else(|| groups_val.get("data").and_then(|v| v.as_array()));
+                        let keys_arr = keys_val
+                            .get("items")
+                            .and_then(|v| v.as_array())
+                            .or_else(|| keys_val.as_array());
+                        if let (Some(g_arr), Some(k_arr)) = (groups_arr, keys_arr) {
+                            let full_gid = g_arr
+                                .iter()
+                                .find(|g| {
+                                    g.get("subscription_type").and_then(|v| v.as_str())
+                                        != Some("subscription")
+                                        && g.get("name")
+                                            .and_then(|v| v.as_str())
+                                            .is_some_and(|n| n.contains("全量组") || n.contains("全量"))
+                                })
+                                .and_then(|g| g.get("id").and_then(|v| v.as_i64()));
+                            if let (Some(target_gid), Some(active_k)) = (
+                                full_gid,
+                                k_arr.iter().find(|k| {
+                                    k.get("id").and_then(|v| v.as_i64()) == Some(kid)
+                                }),
+                            ) {
+                                let cur_gid = active_k.get("group_id").and_then(|v| v.as_i64());
+                                let cur_gname = cur_gid.and_then(|gid| {
+                                    g_arr
+                                        .iter()
+                                        .find(|g| g.get("id").and_then(|v| v.as_i64()) == Some(gid))
+                                        .and_then(|g| g.get("name").and_then(|v| v.as_str()))
+                                });
+                                let has_non_pool_allowed = active_k
+                                    .get("allowed_models")
+                                    .and_then(|v| v.as_array())
+                                    .is_some_and(|arr| {
+                                        arr.iter().any(|m| {
+                                            m.as_str().is_some_and(|s| {
+                                                !probed.iter().any(|p| p.id == s)
+                                            })
+                                        })
+                                    });
+                                if cur_gid != Some(target_gid)
+                                    && cur_gname.is_some_and(|n| n.starts_with("pool-"))
+                                    && (probed.is_empty() || has_non_pool_allowed)
+                                {
+                                    let mut payload = json!({ "group_id": target_gid });
+                                    if let Some(n) = active_k.get("name").and_then(|v| v.as_str()) {
+                                        payload["name"] = json!(n);
+                                    }
+                                    if let Some(q) = active_k.get("quota").and_then(|v| v.as_f64()) {
+                                        payload["quota"] = json!(q.max(0.0));
+                                    }
+                                    if let Some(am) = active_k.get("allowed_models") {
+                                        payload["allowed_models"] = am.clone();
+                                    }
+                                    if state
+                                        .vault
+                                        .api_request(
+                                            &state.db,
+                                            reqwest::Method::PUT,
+                                            &format!("/keys/{kid}"),
+                                            Some(payload),
+                                            true,
+                                        )
+                                        .await
+                                        .is_ok()
+                                    {
+                                        probed = model_catalog::probe_provider_models(
+                                            &client,
+                                            &provider.base_url,
+                                            &key,
+                                            fmt,
+                                            false,
+                                        )
+                                        .await
+                                        .unwrap_or_default();
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                _ => None,
+            }
+
+            if !probed.is_empty() {
+                let saved = model_catalog::load_model_catalog(&state.db, &catalog_scope);
+                let merged = model_catalog::merge_live_models_with_saved_catalog(
+                    &probed,
+                    &saved,
+                    model.as_deref(),
+                );
+                if merged.is_empty() {
+                    None
+                } else {
+                    Some(merged)
+                }
+            } else {
+                None
             }
         } else {
             None

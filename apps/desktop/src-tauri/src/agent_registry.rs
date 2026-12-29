@@ -2229,6 +2229,21 @@ pub fn apply_agent_config_with_live_catalog(
         return Err(err);
     }
 
+    // Codex Desktop v0.180+ hides the "max" reasoning effort by default in its UI unless
+    // persisted atom `enabled-reasoning-efforts` includes `"max"` (default is
+    // `["low","medium","high","xhigh","ultra","persistent"]`). Enable `"max"` cleanly in
+    // `.codex-global-state.sqlite` (or legacy `.codex-global-state.json`) whenever the active
+    // catalog exposes `"max"`, preserving all other user-selected efforts.
+    if is_codex_adapter
+        && codex_catalog_entries
+            .iter()
+            .any(|e| e.reasoning_levels.iter().any(|l| l == "max"))
+    {
+        if let Some(dir) = cfg_path.parent() {
+            let _ = ensure_codex_desktop_max_reasoning_effort(dir);
+        }
+    }
+
     Ok(ApplyConfigResult {
         agent_id: agent_id.to_string(),
         config_path: cfg_path.to_string_lossy().to_string(),
@@ -2411,6 +2426,194 @@ pub(crate) fn codex_auth_has_official_login(existing: &str) -> bool {
                 .iter()
                 .any(|k| tokens.get(*k).is_some_and(non_empty))
         })
+}
+
+const CODEX_ENABLED_REASONING_EFFORTS_KEY: &str = "enabled-reasoning-efforts";
+const CODEX_DEFAULT_EFFORTS_WITH_MAX: &[&str] = &[
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
+
+/// Merge Codex Desktop's persisted `enabled-reasoning-efforts` JSON array so `"max"` is enabled
+/// between `"xhigh"` and `"ultra"`, while preserving any user-customized efforts (e.g. `"minimal"`).
+pub(crate) fn merge_codex_enabled_reasoning_efforts(existing_json: Option<&str>) -> String {
+    let mut efforts: Vec<String> = existing_json
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+        .map(|arr| {
+            let mut deduped = Vec::new();
+            for item in arr {
+                let clean = item.trim().to_string();
+                if !clean.is_empty() && !deduped.iter().any(|x| x == &clean) {
+                    deduped.push(clean);
+                }
+            }
+            deduped
+        })
+        .unwrap_or_default();
+
+    if efforts.is_empty() {
+        efforts = CODEX_DEFAULT_EFFORTS_WITH_MAX
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    } else if !efforts.iter().any(|e| e == "max") {
+        let insert_idx = efforts
+            .iter()
+            .position(|e| e == "xhigh")
+            .map(|i| i + 1)
+            .or_else(|| efforts.iter().position(|e| e == "ultra"))
+            .or_else(|| efforts.iter().position(|e| e == "persistent"))
+            .unwrap_or(efforts.len());
+        efforts.insert(insert_idx, "max".to_string());
+    }
+
+    serde_json::to_string(&efforts)
+        .unwrap_or_else(|_| r#"["low","medium","high","xhigh","max","ultra","persistent"]"#.into())
+}
+
+/// Enable `"max"` in Codex Desktop's persisted UI preference (`enabled-reasoning-efforts`).
+///
+/// Modern Codex Desktop (v0.180+) reads `settings` from `~/.codex/.codex-global-state.sqlite`
+/// under owner atom scopes (`electron-owner-atoms:<owner>`, defaulting to `signed-out` for API key
+/// sessions) merged with `scope = 'atom'`. Older installs fall back to `.codex-global-state.json`.
+pub(crate) fn ensure_codex_desktop_max_reasoning_effort(codex_dir: &Path) -> Result<bool, String> {
+    let sqlite_path = codex_dir.join(".codex-global-state.sqlite");
+    if sqlite_path.exists() {
+        let conn = rusqlite::Connection::open(&sqlite_path)
+            .map_err(|e| format!("打开 Codex 状态库失败: {e}"))?;
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
+
+        let has_settings: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !has_settings {
+            return Ok(false);
+        }
+
+        let mut owner_scopes: Vec<String> = vec!["electron-owner-atoms:signed-out".to_string()];
+        if let Ok(owner_raw) = conn.query_row::<String, _, _>(
+            "SELECT value FROM settings WHERE scope = 'global' AND key = 'electron-renderer-content-owner'",
+            [],
+            |r| r.get(0),
+        ) {
+            if let Ok(owner) = serde_json::from_str::<String>(&owner_raw) {
+                let clean = owner.trim();
+                if !clean.is_empty() {
+                    let s = format!("electron-owner-atoms:{clean}");
+                    if !owner_scopes.iter().any(|x| x == &s) {
+                        owner_scopes.push(s);
+                    }
+                }
+            }
+        }
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT DISTINCT scope FROM settings WHERE scope LIKE 'electron-owner-atoms:%'",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for scope in rows.flatten() {
+                    if !owner_scopes.iter().any(|x| x == &scope) {
+                        owner_scopes.push(scope);
+                    }
+                }
+            }
+        }
+
+        let mut changed = false;
+        for scope in &owner_scopes {
+            let existing: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM settings WHERE scope = ?1 AND key = ?2",
+                    rusqlite::params![scope, CODEX_ENABLED_REASONING_EFFORTS_KEY],
+                    |r| r.get(0),
+                )
+                .ok();
+            let merged = merge_codex_enabled_reasoning_efforts(existing.as_deref());
+            if existing.as_deref() != Some(merged.as_str()) {
+                conn.execute(
+                    "INSERT INTO settings (scope, key, value) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value
+                     WHERE settings.value IS NOT excluded.value",
+                    rusqlite::params![scope, CODEX_ENABLED_REASONING_EFFORTS_KEY, &merged],
+                )
+                .map_err(|e| format!("写入 Codex 推理档位配置失败: {e}"))?;
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO settings (scope, key, value) VALUES ('global', ?1, '{}')",
+                    rusqlite::params![scope],
+                );
+                changed = true;
+            }
+        }
+
+        // If legacy `atom` scope already has a row for `enabled-reasoning-efforts`, upgrade it too
+        // because Codex merges `atom` entries on top of `electron-owner-atoms:<owner>`.
+        if let Ok(existing_atom) = conn.query_row::<String, _, _>(
+            "SELECT value FROM settings WHERE scope = 'atom' AND key = ?1",
+            [CODEX_ENABLED_REASONING_EFFORTS_KEY],
+            |r| r.get(0),
+        ) {
+            let merged_atom = merge_codex_enabled_reasoning_efforts(Some(&existing_atom));
+            if existing_atom != merged_atom {
+                let _ = conn.execute(
+                    "UPDATE settings SET value = ?1 WHERE scope = 'atom' AND key = ?2",
+                    rusqlite::params![&merged_atom, CODEX_ENABLED_REASONING_EFFORTS_KEY],
+                );
+                changed = true;
+            }
+        }
+
+        return Ok(changed);
+    }
+
+    // Legacy fallback before Codex Desktop SQLite migration
+    let json_path = codex_dir.join(".codex-global-state.json");
+    if !json_path.exists() {
+        return Ok(false);
+    }
+    let raw = read_optional_utf8_file(&json_path)?.unwrap_or_default();
+    if raw.trim().is_empty() {
+        return Ok(false);
+    }
+    let mut root: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let Some(obj) = root.as_object_mut() else {
+        return Ok(false);
+    };
+    let owner = obj
+        .get("electron-renderer-content-owner")
+        .and_then(Value::as_str)
+        .unwrap_or("signed-out")
+        .to_string();
+    let owner_bucket = format!("electron-owner-atoms:{owner}");
+    let target_bucket = if obj.contains_key(&owner_bucket) {
+        owner_bucket
+    } else {
+        "electron-persisted-atom-state".to_string()
+    };
+    let bucket_val = obj.entry(target_bucket).or_insert_with(|| json!({}));
+    if !bucket_val.is_object() {
+        *bucket_val = json!({});
+    }
+    let bucket_obj = bucket_val.as_object_mut().unwrap();
+    let existing_str = bucket_obj
+        .get(CODEX_ENABLED_REASONING_EFFORTS_KEY)
+        .and_then(|v| serde_json::to_string(v).ok());
+    let merged_str = merge_codex_enabled_reasoning_efforts(existing_str.as_deref());
+    if existing_str.as_deref() == Some(merged_str.as_str()) {
+        return Ok(false);
+    }
+    let merged_val: Value = serde_json::from_str(&merged_str).map_err(|e| e.to_string())?;
+    bucket_obj.insert(CODEX_ENABLED_REASONING_EFFORTS_KEY.into(), merged_val);
+    let out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    atomic_write(&json_path, &out)?;
+    Ok(true)
 }
 
 /// CC Switch v4 (MIT) `auth.json` preservation rule:
@@ -4052,5 +4255,108 @@ wire_api = "responses"
             parsed_oauth["model_providers"]["custom"]["requires_openai_auth"].as_bool(),
             Some(true)
         );
+    }
+
+    #[test]
+    fn v0116_codex_desktop_enables_max_reasoning_effort_in_sqlite_and_json() {
+        // 1. Pure merge logic
+        assert_eq!(
+            merge_codex_enabled_reasoning_efforts(None),
+            r#"["low","medium","high","xhigh","max","ultra","persistent"]"#
+        );
+        assert_eq!(
+            merge_codex_enabled_reasoning_efforts(Some(
+                r#"["minimal","low","medium","high","xhigh","ultra","persistent"]"#
+            )),
+            r#"["minimal","low","medium","high","xhigh","max","ultra","persistent"]"#
+        );
+        // Idempotent when max is already enabled
+        assert_eq!(
+            merge_codex_enabled_reasoning_efforts(Some(
+                r#"["low","medium","high","xhigh","max","ultra"]"#
+            )),
+            r#"["low","medium","high","xhigh","max","ultra"]"#
+        );
+
+        // 2. Modern Codex Desktop `.codex-global-state.sqlite`
+        let dir = tempdir().unwrap();
+        let sq_path = dir.path().join(".codex-global-state.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&sq_path).unwrap();
+            conn.execute(
+                "CREATE TABLE settings (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (scope, key)) WITHOUT ROWID",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO settings VALUES ('global', 'electron-renderer-content-owner', '\"signed-out\"')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO settings VALUES ('electron-owner-atoms:user-123', 'composer-auto-context-enabled', 'false')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO settings VALUES ('atom', 'enabled-reasoning-efforts', '[\"low\",\"high\",\"xhigh\",\"ultra\"]')",
+                [],
+            )
+            .unwrap();
+        }
+        assert!(ensure_codex_desktop_max_reasoning_effort(dir.path()).unwrap());
+        // Second call is a no-op (idempotent)
+        assert!(!ensure_codex_desktop_max_reasoning_effort(dir.path()).unwrap());
+        {
+            let conn = rusqlite::Connection::open(&sq_path).unwrap();
+            let v_signed_out: String = conn
+                .query_row(
+                    "SELECT value FROM settings WHERE scope = 'electron-owner-atoms:signed-out' AND key = 'enabled-reasoning-efforts'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                v_signed_out,
+                r#"["low","medium","high","xhigh","max","ultra","persistent"]"#
+            );
+            let v_user: String = conn
+                .query_row(
+                    "SELECT value FROM settings WHERE scope = 'electron-owner-atoms:user-123' AND key = 'enabled-reasoning-efforts'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                v_user,
+                r#"["low","medium","high","xhigh","max","ultra","persistent"]"#
+            );
+            let v_atom: String = conn
+                .query_row(
+                    "SELECT value FROM settings WHERE scope = 'atom' AND key = 'enabled-reasoning-efforts'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(v_atom, r#"["low","high","xhigh","max","ultra"]"#);
+        }
+
+        // 3. Legacy `.codex-global-state.json` fallback when sqlite doesn't exist
+        let legacy_dir = tempdir().unwrap();
+        let json_path = legacy_dir.path().join(".codex-global-state.json");
+        std::fs::write(
+            &json_path,
+            r#"{"electron-renderer-content-owner":"signed-out","electron-persisted-atom-state":{"keep":true}}"#,
+        )
+        .unwrap();
+        assert!(ensure_codex_desktop_max_reasoning_effort(legacy_dir.path()).unwrap());
+        assert!(!ensure_codex_desktop_max_reasoning_effort(legacy_dir.path()).unwrap());
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+        assert_eq!(parsed["electron-persisted-atom-state"]["keep"], true);
+        let arr = parsed["electron-persisted-atom-state"]["enabled-reasoning-efforts"]
+            .as_array()
+            .unwrap();
+        assert!(arr.iter().any(|v| v.as_str() == Some("max")));
     }
 }

@@ -704,20 +704,43 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                               ? pick(`自选 ${allowedCount} 个模型`, `${allowedCount} Custom Models`)
                               : keyGroup?.name || pick('分组默认模型', 'Group Default Models')}
                           </span>
-                          {isUnexpectedPool && (
-                            <span
-                              className="badge-pill"
+                          {isUnexpectedPool && fullGroupId && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await ipc.update66codeKey({
+                                    keyId: k.id,
+                                    name: k.name,
+                                    groupId: fullGroupId,
+                                    quota: k.quota > 0 ? k.quota : 0,
+                                    allowedModels: k.allowed_models || [],
+                                  })
+                                  setKeys(await ipc.list66codeKeys())
+                                  onToast(
+                                    pick(
+                                      `已将「${k.name}」切回全量组，重新点「一键启动」即可生效`,
+                                      `Rebound "${k.name}" to the full group. Re-launch your tool to sync.`,
+                                    ),
+                                    'success',
+                                  )
+                                } catch (err) {
+                                  onToast(String(err), 'error')
+                                }
+                              }}
+                              className="badge-pill cursor-pointer transition-opacity hover:opacity-85"
                               style={{
                                 background: 'var(--warning-soft)',
                                 color: 'var(--warning-text)',
+                                border: '1px solid var(--warning)',
                               }}
                               title={pick(
-                                `当前绑定在单池分组「${keyGroup?.name}」，可能导致部分模型 404；点击右侧「可用模型」重新保存即可切回全量组`,
-                                `Key is bound to pool "${keyGroup?.name}". Click Models -> Save to rebind to the full group.`,
+                                `当前误绑在单池分组「${keyGroup?.name}」，点击一键切回 66code-全量组`,
+                                `Key is bound to pool "${keyGroup?.name}". Click to rebind to the full group.`,
                               )}
                             >
-                              {pick(`单池 ${keyGroup?.name} · 点可用模型修复`, `Pool: ${keyGroup?.name} · Fix via Models`)}
-                            </span>
+                              {pick(`单池 ${keyGroup?.name} · 点击一键修复`, `Pool: ${keyGroup?.name} · Click to Fix`)}
+                            </button>
                           )}
                         </div>
                         <div className="font-mono num text-[12px] text-fg-tertiary mt-1 flex flex-wrap gap-4">

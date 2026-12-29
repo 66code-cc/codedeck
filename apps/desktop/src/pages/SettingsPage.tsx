@@ -312,18 +312,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <h1 className="text-[15px] font-semibold tracking-tight text-fg">
             {pick('系统设置', 'Settings')}
           </h1>
-          <span className="font-mono text-[12px] text-fg-tertiary num inline-flex items-center gap-1.5">
-            <span>v{currentVersion}</span>
-            {updateInfo?.hasUpdate && (
-              <span
-                className="update-breathe-dot"
-                title={pick(
-                  `有新版本 v${updateInfo.latestVersion} 可更新`,
-                  `Update v${updateInfo.latestVersion} available`,
-                )}
-              />
-            )}
-          </span>
+          <span className="font-mono text-[12px] text-fg-tertiary num">v{currentVersion}</span>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -407,19 +396,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                             color: updateInfo?.hasUpdate ? 'var(--accent-text)' : 'var(--success-text)',
                           }}
                         >
-                          {updateInfo?.hasUpdate ? (
-                            <>
-                              <span className="update-breathe-dot" />
-                              <span>
-                                {pick(
-                                  `可升级 v${updateInfo.latestVersion}`,
-                                  `v${updateInfo.latestVersion} available`,
-                                )}
-                              </span>
-                            </>
-                          ) : (
-                            pick(`v${currentVersion} · 已是最新`, `v${currentVersion} · Up to date`)
-                          )}
+                          {updateInfo?.hasUpdate
+                            ? pick(`可升级 v${updateInfo.latestVersion}`, `v${updateInfo.latestVersion} available`)
+                            : pick(`v${currentVersion} · 已是最新`, `v${currentVersion} · Up to date`)}
                         </span>
                       </div>
                       <p className="text-[12.5px] text-fg-secondary mt-1.5">
