@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 pub const CODEDECK_CODEX_CATALOG_FILENAME: &str = "codedeck-model-catalog.json";
 
-/// Canonical Codex reasoning effort levels & descriptions (CC Switch v4 MIT / Codex spec).
+/// Canonical Codex reasoning effort levels & descriptions (aligned with official Codex v0.180.0
+/// `supported_reasoning_levels` spec + CC Switch v4 MIT conventions).
 pub const CANONICAL_REASONING_LEVELS: &[(&str, &str)] = &[
     ("none", "Disable Thinking"),
     ("minimal", "Minimal reasoning"),
@@ -27,7 +28,8 @@ pub const CANONICAL_REASONING_LEVELS: &[(&str, &str)] = &[
     ("high", "Greater reasoning depth for complex problems"),
     ("xhigh", "Extra high reasoning depth for complex problems"),
     ("max", "Maximum reasoning depth for the hardest problems"),
-    ("ultra", "Ultra reasoning depth"),
+    ("ultra", "Maximum reasoning with automatic task delegation"),
+    ("persistent", "Keep working on long-running tasks"),
 ];
 
 /// Non-chat endpoint types reported by new-api / 66code relays.
@@ -110,6 +112,9 @@ fn default_reasoning_levels() -> Vec<String> {
         "medium".into(),
         "high".into(),
         "xhigh".into(),
+        "max".into(),
+        "ultra".into(),
+        "persistent".into(),
     ]
 }
 
@@ -121,22 +126,68 @@ fn default_true() -> bool {
     true
 }
 
+/// Strip 66code public relay tier suffixes (`-lite`, `-ent`, `-promo`, `-ultrafast`, `-unlimited`,
+/// `-轻享`, `-默认`, `-企业`, `-限时`, `-无限`) while preserving vendor-native lite models
+/// such as `gemini-3.5-flash-lite` or `veo-3.1-lite`.
+pub fn strip_relay_tier_suffix(short_lower: &str) -> &str {
+    const VENDOR_NATIVE_LITE: &[&str] = &["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "veo-3.1-lite"];
+    const SUFFIXES: &[&str] = &[
+        "-ultrafast",
+        "-unlimited",
+        "-promo",
+        "-lite",
+        "-ent",
+        "-轻享",
+        "-默认",
+        "-企业",
+        "-限时",
+        "-无限",
+    ];
+    let mut cur = short_lower;
+    loop {
+        let mut stripped = false;
+        for sfx in SUFFIXES {
+            if let Some(base) = cur.strip_suffix(sfx) {
+                if *sfx == "-lite" && (VENDOR_NATIVE_LITE.contains(&cur) || cur.contains("flash-lite")) {
+                    continue;
+                }
+                if !base.is_empty() {
+                    cur = base;
+                    stripped = true;
+                    break;
+                }
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    cur
+}
+
+fn is_modern_codex_gpt(canonical_lower: &str) -> bool {
+    canonical_lower.starts_with("gpt-6")
+        || canonical_lower.starts_with("gpt-5.6")
+        || canonical_lower.starts_with("gpt-5.4")
+        || canonical_lower.starts_with("gpt-5.3")
+        || canonical_lower.starts_with("gpt-5.2")
+        || canonical_lower.starts_with("gpt-5.1")
+        || canonical_lower.starts_with("gpt-5")
+        || canonical_lower.starts_with("codex")
+}
+
 /// Authoritative official capability table (context window, supported reasoning efforts,
-/// default reasoning effort, image & audio input) aligned with official vendor documentation
-/// and MIT CC Switch v4 model presets.
+/// default reasoning effort, image & audio input) aligned with official Codex v0.180.0
+/// bundled catalog, vendor docs, and MIT CC Switch v4 presets.
+/// All models enable `persistent` (持续模式 ∞) by default in `reasoning_levels` while keeping
+/// a safe standard `default_reasoning_level` (users can toggle `persistent` per model in UI).
 pub fn resolve_official_model_spec(
     model_id: &str,
     api_context_window: Option<u64>,
 ) -> OfficialModelSpec {
     let lower = model_id.trim().to_ascii_lowercase();
     let short = lower.rsplit('/').next().unwrap_or(&lower);
-    // Strip 66code relay tier suffixes (`-lite`, `-ent`, `-轻享`, `-默认`, `-企业`) for spec matching
-    let canonical = short
-        .trim_end_matches("-lite")
-        .trim_end_matches("-ent")
-        .trim_end_matches("-轻享")
-        .trim_end_matches("-默认")
-        .trim_end_matches("-企业");
+    let canonical = strip_relay_tier_suffix(short);
 
     let mk = |matched: bool,
               family: &str,
@@ -154,30 +205,78 @@ pub fn resolve_official_model_spec(
         audio_input: aud,
     };
 
-    // OpenAI GPT-6 / GPT-5 / Codex series
-    if canonical.starts_with("gpt-6") || canonical.starts_with("gpt-5.6") {
-        return mk(true, "OpenAI GPT-6/5.6", 272_000, &["low", "medium", "high", "xhigh"], "high", true, false);
+    // OpenAI GPT-6 / GPT-5.6 / Codex series (matched 1:1 to official codex.exe v0.180.0 bundled specs
+    // across ALL 66code groups: default, -lite, -ent, -promo, -Ultrafast)
+    if canonical.starts_with("gpt-6.3-astra") {
+        return mk(
+            true,
+            "OpenAI GPT-6.3 Astra",
+            272_000,
+            &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+            "high",
+            true,
+            true,
+        );
     }
-    if canonical.starts_with("gpt-5.4") || canonical.starts_with("gpt-5.3") || canonical.starts_with("gpt-5.2") || canonical.starts_with("gpt-5.1") || canonical.starts_with("gpt-5") || canonical.starts_with("codex") {
+    if canonical.starts_with("gpt-6.2-sol")
+        || canonical.starts_with("gpt-6.1-sol")
+        || canonical.starts_with("gpt-6.1-terra")
+    {
+        return mk(
+            true,
+            "OpenAI GPT-6 / Sol",
+            500_000,
+            &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+            "high",
+            true,
+            false,
+        );
+    }
+    if canonical.starts_with("gpt-6") || canonical.starts_with("gpt-5.6") {
+        return mk(
+            true,
+            "OpenAI GPT-6/5.6",
+            272_000,
+            &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+            "high",
+            true,
+            false,
+        );
+    }
+    if canonical.starts_with("gpt-5.4")
+        || canonical.starts_with("gpt-5.3")
+        || canonical.starts_with("gpt-5.2")
+        || canonical.starts_with("gpt-5.1")
+        || canonical.starts_with("gpt-5")
+        || canonical.starts_with("codex")
+    {
         let ctx = if canonical.starts_with("gpt-5.4") || canonical.starts_with("gpt-5.3") {
             400_000
         } else {
             272_000
         };
-        return mk(true, "OpenAI GPT-5 / Codex", ctx, &["low", "medium", "high", "xhigh"], "high", true, false);
+        return mk(
+            true,
+            "OpenAI GPT-5 / Codex",
+            ctx,
+            &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+            "high",
+            true,
+            false,
+        );
     }
     if canonical.starts_with("gpt-4.1") {
-        return mk(true, "OpenAI GPT-4.1", 1_047_576, &["none"], "none", true, false);
+        return mk(true, "OpenAI GPT-4.1", 1_047_576, &["none", "persistent"], "none", true, false);
     }
     if canonical.starts_with("gpt-4o-audio") {
-        return mk(true, "OpenAI GPT-4o Audio", 128_000, &["none"], "none", true, true);
+        return mk(true, "OpenAI GPT-4o Audio", 128_000, &["none", "persistent"], "none", true, true);
     }
     if canonical.starts_with("gpt-4o") {
-        return mk(true, "OpenAI GPT-4o", 128_000, &["none"], "none", true, false);
+        return mk(true, "OpenAI GPT-4o", 128_000, &["none", "persistent"], "none", true, false);
     }
     if canonical.starts_with("o3") || canonical.starts_with("o4-mini") || canonical.starts_with("o1") {
         let img = !canonical.starts_with("o1-mini");
-        return mk(true, "OpenAI o-series", 200_000, &["low", "medium", "high"], "high", img, false);
+        return mk(true, "OpenAI o-series", 200_000, &["low", "medium", "high", "persistent"], "high", img, false);
     }
 
     // Anthropic Claude series
@@ -188,86 +287,86 @@ pub fn resolve_official_model_spec(
         || canonical.starts_with("claude-sonnet-4-6")
     {
         let ctx = if canonical.contains("1m") { 1_000_000 } else { 200_000 };
-        return mk(true, "Anthropic Claude 4.6/5.5", ctx, &["none", "low", "medium", "high", "max"], "high", true, false);
+        return mk(true, "Anthropic Claude 4.6/5.5", ctx, &["none", "low", "medium", "high", "max", "persistent"], "high", true, false);
     }
     if canonical.starts_with("claude-") {
         let def = if canonical.contains("haiku") { "medium" } else { "high" };
-        return mk(true, "Anthropic Claude", 200_000, &["none", "low", "medium", "high"], def, true, false);
+        return mk(true, "Anthropic Claude", 200_000, &["none", "low", "medium", "high", "persistent"], def, true, false);
     }
 
     // Google Gemini series (native text + image + audio, 1M context)
     if canonical.starts_with("gemini-") {
-        return mk(true, "Google Gemini", 1_048_576, &["none", "low", "medium", "high"], "high", true, true);
+        return mk(true, "Google Gemini", 1_048_576, &["none", "low", "medium", "high", "persistent"], "high", true, true);
     }
 
     // DeepSeek series
     if canonical.starts_with("deepseek-v4") || canonical == "deepseek-flash" {
         let ctx = if canonical.contains("flash") { 1_000_000 } else { 256_000 };
-        return mk(true, "DeepSeek V4", ctx, &["none", "low", "medium", "high"], "high", true, false);
+        return mk(true, "DeepSeek V4", ctx, &["none", "low", "medium", "high", "persistent"], "high", true, false);
     }
     if canonical.starts_with("deepseek-r1") || canonical.starts_with("deepseek-reasoner") {
-        return mk(true, "DeepSeek R1", 128_000, &["low", "medium", "high"], "high", false, false);
+        return mk(true, "DeepSeek R1", 128_000, &["low", "medium", "high", "persistent"], "high", false, false);
     }
     if canonical.starts_with("deepseek-") {
-        return mk(true, "DeepSeek V3", 128_000, &["none", "low", "medium", "high"], "medium", false, false);
+        return mk(true, "DeepSeek V3", 128_000, &["none", "low", "medium", "high", "persistent"], "medium", false, false);
     }
 
     // xAI Grok series
     if canonical.starts_with("grok-4") {
-        return mk(true, "xAI Grok 4", 256_000, &["none", "low", "medium", "high"], "high", true, false);
+        return mk(true, "xAI Grok 4", 256_000, &["none", "low", "medium", "high", "persistent"], "high", true, false);
     }
     if canonical.starts_with("grok-") {
-        return mk(true, "xAI Grok 3", 131_072, &["none", "low", "medium", "high"], "high", false, false);
+        return mk(true, "xAI Grok 3", 131_072, &["none", "low", "medium", "high", "persistent"], "high", false, false);
     }
 
     // Zhipu GLM series
     if canonical.starts_with("glm-5") {
-        return mk(true, "Zhipu GLM-5", 200_000, &["none", "low", "medium", "high"], "high", true, false);
+        return mk(true, "Zhipu GLM-5", 200_000, &["none", "low", "medium", "high", "persistent"], "high", true, false);
     }
     if canonical.starts_with("glm-4.7") || canonical.starts_with("glm-4.6") {
-        return mk(true, "Zhipu GLM-4.6/4.7", 200_000, &["none", "low", "medium", "high"], "high", canonical.contains('v'), false);
+        return mk(true, "Zhipu GLM-4.6/4.7", 200_000, &["none", "low", "medium", "high", "persistent"], "high", canonical.contains('v'), false);
     }
     if canonical.starts_with("glm-") {
-        return mk(true, "Zhipu GLM", 128_000, &["none", "low", "medium", "high"], "medium", canonical.contains('v'), false);
+        return mk(true, "Zhipu GLM", 128_000, &["none", "low", "medium", "high", "persistent"], "medium", canonical.contains('v'), false);
     }
 
     // Moonshot Kimi series
     if canonical.starts_with("kimi-k3") || canonical.starts_with("kimi-k2.5") {
-        return mk(true, "Moonshot Kimi K2.5/K3", 262_144, &["none", "low", "medium", "high"], "high", true, false);
+        return mk(true, "Moonshot Kimi K2.5/K3", 262_144, &["none", "low", "medium", "high", "persistent"], "high", true, false);
     }
     if canonical.starts_with("kimi-") {
-        return mk(true, "Moonshot Kimi", 131_072, &["none", "low", "medium", "high"], "high", false, false);
+        return mk(true, "Moonshot Kimi", 131_072, &["none", "low", "medium", "high", "persistent"], "high", false, false);
     }
 
     // MiniMax series (aligned with MIT CC Switch presets)
     if canonical.starts_with("minimax-m4") || canonical.starts_with("minimax-m3") {
-        return mk(true, "MiniMax M3/M4", 1_000_000, &["low", "medium", "high", "xhigh", "max"], "high", true, false);
+        return mk(true, "MiniMax M3/M4", 1_000_000, &["low", "medium", "high", "xhigh", "max", "persistent"], "high", true, false);
     }
     if canonical.starts_with("minimax-") {
-        return mk(true, "MiniMax", 204_800, &["low", "medium", "high"], "high", false, false);
+        return mk(true, "MiniMax", 204_800, &["low", "medium", "high", "persistent"], "high", false, false);
     }
 
     // Alibaba Qwen series
     if canonical.starts_with("qwen3-coder") {
-        return mk(true, "Qwen3 Coder", 262_144, &["none", "low", "medium", "high"], "high", false, false);
+        return mk(true, "Qwen3 Coder", 262_144, &["none", "low", "medium", "high", "persistent"], "high", false, false);
     }
     if canonical.starts_with("qwen") && canonical.contains("vl") {
-        return mk(true, "Qwen VL", 262_144, &["none", "low", "medium", "high"], "medium", true, false);
+        return mk(true, "Qwen VL", 262_144, &["none", "low", "medium", "high", "persistent"], "medium", true, false);
     }
     if canonical.starts_with("qwen") {
-        return mk(true, "Qwen", 262_144, &["none", "low", "medium", "high"], "high", false, false);
+        return mk(true, "Qwen", 262_144, &["none", "low", "medium", "high", "persistent"], "high", false, false);
     }
 
     // StepFun series
     if canonical.starts_with("step-5") {
-        return mk(true, "StepFun Step 5", 1_000_000, &["low", "medium", "high", "xhigh", "max"], "high", true, false);
+        return mk(true, "StepFun Step 5", 1_000_000, &["low", "medium", "high", "xhigh", "max", "persistent"], "high", true, false);
     }
     if canonical.starts_with("step-3") {
-        return mk(true, "StepFun Step 3", 262_144, &["low", "medium", "high"], "high", true, false);
+        return mk(true, "StepFun Step 3", 262_144, &["low", "medium", "high", "persistent"], "high", true, false);
     }
 
-    // Unknown custom model fallback (still clean & conservative)
-    mk(false, "Custom", 128_000, &["none", "low", "medium", "high"], "high", true, false)
+    // Unknown custom model fallback (still clean & conservative, with persistent toggle enabled by default)
+    mk(false, "Custom", 128_000, &["none", "low", "medium", "high", "persistent"], "high", true, false)
 }
 
 /// Smart capability inference for probed models so users get accurate defaults out-of-the-box.
@@ -324,7 +423,10 @@ pub fn sanitize_catalog_entries(entries: Vec<ModelCatalogEntry>) -> Vec<ModelCat
         } else {
             e.default_reasoning_level = e
                 .reasoning_levels
-                .last()
+                .iter()
+                .rev()
+                .find(|l| l.as_str() != "persistent")
+                .or_else(|| e.reasoning_levels.last())
                 .cloned()
                 .unwrap_or_else(|| "high".into());
         }
@@ -392,8 +494,100 @@ pub fn save_model_catalog(
     Ok(clean)
 }
 
+/// Built-in 66code multi-tier GPT/Codex catalog used automatically when a user launches Codex
+/// before manually configuring custom models, ensuring ALL groups (`default`, `-lite`, `-ent`,
+/// `-promo`, `-Ultrafast`) immediately unlock full reasoning depth (`low ~ ultra`), Persistent
+/// Mode (`persistent` / 持续模式 ∞), Fast service tier, and extended context out-of-the-box.
+const DEFAULT_66CODE_CODEX_MODELS: &[&str] = &[
+    "gpt-6.3-astra",
+    "gpt-6.3-astra-lite",
+    "gpt-6.3-astra-ent",
+    "gpt-6.3-astra-promo",
+    "gpt-6.3-astra-Ultrafast",
+    "gpt-6.2-sol",
+    "gpt-6.2-sol-lite",
+    "gpt-6.2-sol-ent",
+    "gpt-6.2-sol-Ultrafast",
+    "gpt-6.2-astra",
+    "gpt-6.2-astra-lite",
+    "gpt-6.2-astra-ent",
+    "gpt-6.2-astra-Ultrafast",
+    "gpt-6.1-sol",
+    "gpt-6.1-sol-lite",
+    "gpt-6.1-sol-ent",
+    "gpt-6.1-sol-Ultrafast",
+    "gpt-6.1-terra",
+    "gpt-6.1-terra-ent",
+    "gpt-6-astra",
+    "gpt-6-astra-lite",
+    "gpt-6-astra-ent",
+    "gpt-6-astra-Ultrafast",
+    "gpt-6-sol",
+    "gpt-6-sol-lite",
+    "gpt-6-sol-ent",
+    "gpt-5.6-sol",
+    "gpt-5.6-sol-lite",
+    "gpt-5.6-sol-ent",
+    "gpt-5.6-sol-Ultrafast",
+    "codex-auto-review",
+    "codex-auto-review-ent",
+    "codex-auto-review-Ultrafast",
+];
+
+fn make_official_entry(model_id: &str, is_default: bool) -> ModelCatalogEntry {
+    let spec = resolve_official_model_spec(model_id, None);
+    ModelCatalogEntry {
+        model: model_id.trim().to_string(),
+        display_name: None,
+        follow_official_defaults: true,
+        context_window: spec.context_window,
+        reasoning_levels: spec.reasoning_levels,
+        default_reasoning_level: spec.default_reasoning_level,
+        image_input: spec.image_input,
+        audio_input: spec.audio_input,
+        is_default,
+    }
+}
+
+/// Resolve the effective Codex model catalog to write into `~/.codex/codedeck-model-catalog.json`:
+/// - When user saved custom entries, uses them and ensures `chosen_model` is present.
+/// - When no custom entries are saved yet and using 66code, auto-populates all 66code GPT groups
+///   (`default`, `-lite`, `-ent`, `-promo`, `-Ultrafast`) with full native Codex capabilities.
+/// - When custom BYOK has no saved catalog, creates an entry for `chosen_model` if provided.
+pub fn resolve_effective_codex_catalog(
+    saved: &[ModelCatalogEntry],
+    chosen_model: Option<&str>,
+    is_66code: bool,
+) -> Vec<ModelCatalogEntry> {
+    let chosen = chosen_model.map(str::trim).filter(|s| !s.is_empty());
+    let mut entries: Vec<ModelCatalogEntry> = if !saved.is_empty() {
+        saved.to_vec()
+    } else if is_66code {
+        DEFAULT_66CODE_CODEX_MODELS
+            .iter()
+            .enumerate()
+            .map(|(i, id)| make_official_entry(id, chosen.map_or(i == 0, |c| c == *id)))
+            .collect()
+    } else if let Some(m) = chosen {
+        vec![make_official_entry(m, true)]
+    } else {
+        Vec::new()
+    };
+
+    if let Some(m) = chosen {
+        if !entries.iter().any(|e| e.model == m) {
+            entries.insert(0, make_official_entry(m, entries.is_empty()));
+        }
+    }
+
+    sanitize_catalog_entries(entries)
+}
+
 /// Build Codex-compatible `codedeck-model-catalog.json` content from user-configured entries,
-/// matching CC Switch v4 (MIT) `codex_native_responses_template.json` & `codex_config.rs` schema.
+/// matching official Codex v0.180.0 bundled catalog schema + CC Switch v4 (MIT) conventions so
+/// ALL relay tiers (`-lite`, `-ent`, `-promo`, `-Ultrafast`, default) unlock full reasoning depth
+/// (`low ~ ultra`), Persistent Mode (`persistent` / 持续模式 ∞), Fast (`priority`) service tier,
+/// 872K max context window, `freeform` patch tool, and Multi-Agent v2 natively!
 pub fn build_codex_model_catalog_json(entries: &[ModelCatalogEntry]) -> Option<String> {
     if entries.is_empty() {
         return None;
@@ -401,6 +595,11 @@ pub fn build_codex_model_catalog_json(entries: &[ModelCatalogEntry]) -> Option<S
 
     let mut models = Vec::with_capacity(entries.len());
     for (idx, entry) in entries.iter().enumerate() {
+        let lower = entry.model.trim().to_ascii_lowercase();
+        let short = lower.rsplit('/').next().unwrap_or(&lower);
+        let canonical = strip_relay_tier_suffix(short);
+        let is_modern_gpt = is_modern_codex_gpt(canonical);
+
         let display = entry
             .display_name
             .as_deref()
@@ -425,9 +624,42 @@ pub fn build_codex_model_catalog_json(entries: &[ModelCatalogEntry]) -> Option<S
             modalities.push("audio");
         }
 
+        let max_ctx = if is_modern_gpt && entry.follow_official_defaults {
+            entry.context_window.max(872_000)
+        } else {
+            entry.context_window
+        };
         let compact_limit = (u128::from(entry.context_window) * 9 / 10) as u64;
 
-        models.push(json!({
+        let service_tiers = if is_modern_gpt {
+            json!([
+                {
+                    "id": "priority",
+                    "name": "Fast",
+                    "description": "2x speed, increased usage"
+                }
+            ])
+        } else {
+            json!([])
+        };
+        let speed_tiers = if is_modern_gpt {
+            json!(["fast"])
+        } else {
+            json!([])
+        };
+        let experimental_tools = if is_modern_gpt {
+            json!([
+                "request_user_input_async",
+                "send_message_to_user_async",
+                "clock",
+                "literature_search_query",
+                "multi_agent_v2_in_code_mode"
+            ])
+        } else {
+            json!([])
+        };
+
+        let mut model_obj = json!({
             "slug": entry.model,
             "display_name": display,
             "description": display,
@@ -437,29 +669,45 @@ pub fn build_codex_model_catalog_json(entries: &[ModelCatalogEntry]) -> Option<S
             "shell_type": "shell_command",
             "visibility": "list",
             "supported_in_api": true,
-            "priority": 1000 + idx,
+            "priority": 10 + idx,
             "supports_reasoning_summaries": true,
             "default_reasoning_summary": "none",
-            "support_verbosity": false,
+            "support_verbosity": is_modern_gpt,
+            "default_verbosity": if is_modern_gpt { json!("low") } else { Value::Null },
+            "apply_patch_tool_type": if is_modern_gpt { json!("freeform") } else { Value::Null },
+            "web_search_tool_type": if entry.image_input { "text_and_image" } else { "text" },
             "truncation_policy": {
-                "mode": "bytes",
+                "mode": if is_modern_gpt { "tokens" } else { "bytes" },
                 "limit": 10000
             },
             "supports_parallel_tool_calls": true,
-            "supports_image_detail_original": false,
+            "supports_image_detail_original": entry.image_input,
             "context_window": entry.context_window,
-            "max_context_window": entry.context_window,
+            "max_context_window": max_ctx,
             "auto_compact_token_limit": compact_limit,
             "effective_context_window_percent": 95,
-            "experimental_supported_tools": [],
+            "experimental_supported_tools": experimental_tools,
             "input_modalities": modalities,
             "supports_search_tool": false,
-            "service_tiers": [],
-            "additional_speed_tiers": [],
+            "service_tiers": service_tiers,
+            "additional_speed_tiers": speed_tiers,
             "availability_nux": null,
             "upgrade": null,
-            "use_responses_lite": false
-        }));
+            "use_responses_lite": is_modern_gpt,
+            "supports_reasoning_effort_updates": true,
+            "node_repl_auto_review_required": is_modern_gpt,
+            "node_repl_disabled": false
+        });
+
+        if is_modern_gpt {
+            if let Some(map) = model_obj.as_object_mut() {
+                map.insert("tool_mode".into(), json!("code_mode_only"));
+                map.insert("multi_agent_version".into(), json!("v2"));
+                map.insert("multi_agent_reasoning_effort".into(), json!("xhigh"));
+            }
+        }
+
+        models.push(model_obj);
     }
 
     serde_json::to_string_pretty(&json!({ "models": models })).ok()
@@ -923,9 +1171,60 @@ mod tests {
         assert_eq!(entries[0].context_window, 1_048_576);
         assert!(entries[0].image_input);
         assert!(entries[0].audio_input);
+        assert!(entries[0].reasoning_levels.contains(&"persistent".to_string()));
         assert_eq!(entries[1].context_window, 128_000);
         assert!(!entries[1].image_input);
         assert!(!entries[1].audio_input);
-        assert_eq!(entries[1].reasoning_levels, vec!["low", "medium", "high"]);
+        assert_eq!(entries[1].reasoning_levels, vec!["low", "medium", "high", "persistent"]);
+    }
+
+    #[test]
+    fn v0115_all_gpt_tiers_unlock_full_reasoning_persistent_and_native_codex_fields() {
+        for slug in [
+            "gpt-6.3-astra",
+            "gpt-6.3-astra-lite",
+            "gpt-6.3-astra-ent",
+            "gpt-6.3-astra-promo",
+            "gpt-6.3-astra-Ultrafast",
+            "gpt-6.2-sol-lite",
+            "gpt-6.1-sol-ent",
+            "gpt-5.6-sol-promo",
+        ] {
+            let spec = resolve_official_model_spec(slug, None);
+            assert!(spec.matched, "{slug} should match official spec");
+            assert_eq!(
+                spec.reasoning_levels,
+                vec!["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+                "{slug} should unlock full reasoning + persistent"
+            );
+            assert_eq!(spec.default_reasoning_level, "high");
+        }
+
+        // Default 66code Codex catalog auto-seeds all tiers & renders valid Codex v0.180 JSON
+        let effective = resolve_effective_codex_catalog(&[], Some("gpt-6.3-astra-lite"), true);
+        assert!(effective.iter().any(|e| e.model == "gpt-6.3-astra-lite"));
+        assert!(effective.iter().any(|e| e.model == "gpt-6.3-astra-ent"));
+        assert!(effective.iter().any(|e| e.model == "gpt-6.3-astra-promo"));
+        assert!(effective.iter().any(|e| e.model == "gpt-6.3-astra-Ultrafast"));
+
+        let json_str = build_codex_model_catalog_json(&effective).unwrap();
+        let parsed: Value = serde_json::from_str(&json_str).unwrap();
+        let lite = parsed["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["slug"] == "gpt-6.3-astra-lite")
+            .unwrap();
+        assert_eq!(lite["max_context_window"], 872_000);
+        assert_eq!(lite["tool_mode"], "code_mode_only");
+        assert_eq!(lite["multi_agent_version"], "v2");
+        assert_eq!(lite["use_responses_lite"], true);
+        assert_eq!(lite["supports_reasoning_effort_updates"], true);
+        assert_eq!(lite["service_tiers"][0]["id"], "priority");
+        assert!(lite["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["effort"] == "persistent"));
     }
 }

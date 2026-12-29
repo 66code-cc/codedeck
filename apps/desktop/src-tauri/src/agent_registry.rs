@@ -1915,6 +1915,18 @@ pub fn apply_agent_config_with_catalog(
         .or_else(|| catalog_default_entry.map(|e| e.model.clone()))
         .or_else(|| adapter.config.default_model.clone());
 
+    let is_codex_adapter = matches!(adapter.id.as_str(), "codex" | "chatgpt-app");
+    let is_66code_endpoint = resolved_scope == "66code-official" || base_url.contains("66code.cc");
+    let codex_catalog_entries = if is_codex_adapter {
+        crate::model_catalog::resolve_effective_codex_catalog(
+            &catalog_entries,
+            effective_model.as_deref(),
+            is_66code_endpoint,
+        )
+    } else {
+        Vec::new()
+    };
+
     // Cursor IDE uses VS Code SQLite `state.vscdb` (Cockpit Tools stack)
     if adapter.config.format == "cursor-vscdb" {
         return apply_cursor_vscdb_config_at(
@@ -1954,11 +1966,12 @@ pub fn apply_agent_config_with_catalog(
             }
         }
         // CC Switch v4 (MIT): write ~/.codex/auth.json (preserving official OAuth if present)
-        // and ~/.codex/codedeck-model-catalog.json when custom model catalog entries are configured!
+        // and ~/.codex/codedeck-model-catalog.json with full Codex v0.180 native capabilities
+        // (including max/ultra/persistent across all GPT tiers)!
         "codex" | "chatgpt-app" => {
             if let Some(dir) = cfg_path.parent() {
                 companion_paths.push(dir.join("auth.json"));
-                if !catalog_entries.is_empty() {
+                if !codex_catalog_entries.is_empty() {
                     companion_paths.push(dir.join(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME));
                 }
             }
@@ -2020,7 +2033,7 @@ pub fn apply_agent_config_with_catalog(
                 .unwrap_or_default();
 
             let catalog_json_opt =
-                crate::model_catalog::build_codex_model_catalog_json(&catalog_entries);
+                crate::model_catalog::build_codex_model_catalog_json(&codex_catalog_entries);
             let catalog_file_path_str = if catalog_json_opt.is_some() {
                 cfg_path.parent().map(|d| {
                     d.join(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME)

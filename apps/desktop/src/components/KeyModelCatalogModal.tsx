@@ -38,6 +38,8 @@ const CONTEXT_PRESETS: Array<{ label: string; value: number }> = [
   { label: '200K', value: 200_000 },
   { label: '272K', value: 272_000 },
   { label: '400K', value: 400_000 },
+  { label: '500K', value: 500_000 },
+  { label: '872K', value: 872_000 },
   { label: '1M', value: 1_048_576 },
 ]
 
@@ -50,6 +52,7 @@ const REASONING_LEVEL_OPTIONS: Array<{ id: string; zh: string; en: string }> = [
   { id: 'xhigh', zh: '超高', en: 'XHigh' },
   { id: 'max', zh: '极限', en: 'Max' },
   { id: 'ultra', zh: '极深', en: 'Ultra' },
+  { id: 'persistent', zh: '持续 ∞', en: 'Persistent ∞' },
 ]
 
 function formatCtx(ctx: number): string {
@@ -235,7 +238,9 @@ export const KeyModelCatalogModal: React.FC<KeyModelCatalogModalProps> = ({
           )
           next.reasoningLevels = ordered.length > 0 ? ordered : ['none', 'high']
           if (!next.reasoningLevels.includes(next.defaultReasoningLevel)) {
-            next.defaultReasoningLevel = next.reasoningLevels[next.reasoningLevels.length - 1]
+            const nonPersistent = [...next.reasoningLevels].reverse().find((l) => l !== 'persistent')
+            next.defaultReasoningLevel =
+              nonPersistent || next.reasoningLevels[next.reasoningLevels.length - 1]
           }
         }
         return next
@@ -510,6 +515,36 @@ export const KeyModelCatalogModal: React.FC<KeyModelCatalogModalProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap">
+                        {/* Dedicated 1-click Persistent Mode (持续模式 ∞) switch on every model row */}
+                        <button
+                          type="button"
+                          onClick={() => toggleReasoningLevel(entry, 'persistent')}
+                          title={pick(
+                            '开启后 Codex 桌面端将对该模型解锁「持续模式 ∞ (Persistent)」',
+                            'Unlocks Persistent Mode (∞) for this model in Codex Desktop',
+                          )}
+                          className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[7px] text-[11.5px] font-medium cursor-pointer transition-colors shrink-0"
+                          style={{
+                            background: entry.reasoningLevels.includes('persistent')
+                              ? 'var(--select-bg)'
+                              : 'var(--bg-3)',
+                            border: `1px solid ${
+                              entry.reasoningLevels.includes('persistent')
+                                ? 'var(--accent-border)'
+                                : 'var(--border-subtle)'
+                            }`,
+                            color: entry.reasoningLevels.includes('persistent')
+                              ? 'var(--accent-text)'
+                              : 'var(--text-tertiary)',
+                          }}
+                        >
+                          <span>{pick('持续 ∞', 'Persistent ∞')}</span>
+                          <span className="font-mono text-[10.5px]">
+                            {entry.reasoningLevels.includes('persistent')
+                              ? pick('开', 'ON')
+                              : pick('关', 'OFF')}
+                          </span>
+                        </button>
                         <label
                           className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[7px] text-[11.5px] font-medium cursor-pointer select-none"
                           style={{

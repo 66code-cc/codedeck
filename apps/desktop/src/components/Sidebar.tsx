@@ -92,7 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenFeedback,
   onOpenRecharge,
 }) => {
-  const appVer = updateInfo?.currentVersion || '0.1.14'
+  const appVer = updateInfo?.currentVersion || '0.1.15'
   return (
     <aside
       style={{
@@ -109,20 +109,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
         style={{ height: '56px', borderBottom: '1px solid var(--border-subtle)' }}
       >
         <div className="flex items-center gap-2.5 overflow-hidden">
-          <BrandMark size={26} />
+          <div className="relative shrink-0">
+            <BrandMark size={26} />
+            {collapsed && updateInfo?.hasUpdate && (
+              <span
+                className="update-breathe-dot absolute -top-0.5 -right-0.5"
+                title={
+                  locale === 'zh'
+                    ? `有新版本 v${updateInfo.latestVersion} 可更新`
+                    : `Update v${updateInfo.latestVersion} available`
+                }
+              />
+            )}
+          </div>
           {!collapsed && (
             <div className="flex flex-col leading-tight truncate">
               <span className="text-[14px] font-semibold tracking-tight text-fg flex items-center gap-1.5">
                 CodeDeck
                 <button
                   type="button"
-                  onClick={() => onCheckUpdate?.()}
-                  disabled={checkingUpdate}
-                  title={locale === 'zh' ? '点击检查更新' : 'Check for updates'}
-                  className="font-mono text-[11px] font-normal text-fg-tertiary hover:text-fg transition-colors cursor-pointer inline-flex items-center gap-1"
+                  onClick={() => (updateInfo?.hasUpdate ? onPerformUpdate?.() : onCheckUpdate?.())}
+                  disabled={checkingUpdate || updatingApp}
+                  title={
+                    updateInfo?.hasUpdate
+                      ? locale === 'zh'
+                        ? `发现新版本 v${updateInfo.latestVersion}，点击立即更新`
+                        : `New version v${updateInfo.latestVersion} available — click to update`
+                      : locale === 'zh'
+                        ? '点击检查更新'
+                        : 'Check for updates'
+                  }
+                  className="font-mono text-[11px] font-normal transition-colors cursor-pointer inline-flex items-center gap-1.5 px-1.5 py-0.5 -ml-0.5 rounded-[5px] hover:bg-[var(--bg-2)]"
+                  style={{
+                    color: updateInfo?.hasUpdate ? 'var(--accent-text)' : 'var(--text-tertiary)',
+                  }}
                 >
-                  {checkingUpdate ? <Loader2 size={10} className="animate-spin" /> : null}
-                  <span>v{appVer}</span>
+                  {checkingUpdate || updatingApp ? (
+                    <Loader2 size={10} className="animate-spin" />
+                  ) : null}
+                  <span className="num">v{appVer}</span>
+                  {updateInfo?.hasUpdate && !updatingApp && (
+                    <span
+                      className="update-breathe-dot"
+                      aria-label={locale === 'zh' ? '有新版本可更新' : 'Update available'}
+                    />
+                  )}
                 </button>
               </span>
               <span className="text-[11px] text-fg-tertiary">by 66code</span>
@@ -183,10 +214,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Icon size={16} />
               {!collapsed && <span className="truncate">{t(locale, item.labelKey)}</span>}
               {!collapsed && item.id === 'settings' && updateInfo?.hasUpdate && (
-                <span
-                  className="ml-auto w-2 h-2 rounded-full"
-                  style={{ background: 'var(--brand)' }}
-                />
+                <span className="ml-auto update-breathe-dot" />
               )}
               {!collapsed && item.id === 'router' && proxy?.running && (
                 <span

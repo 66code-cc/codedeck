@@ -2284,17 +2284,17 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.14',
-      latestVersion: mockUpgrade ? '0.1.15' : '0.1.14',
+      currentVersion: '0.1.15',
+      latestVersion: mockUpgrade ? '0.1.16' : '0.1.15',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck',
-      notes: 'CodeDeck v0.1.15\n• 持续优化应用内一键静默升级体验',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.15_x64-setup.exe' : 'CodeDeck_0.1.14_x64-setup.exe',
+      notes: 'CodeDeck v0.1.16\n• 持续优化应用内一键静默升级体验',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.16_x64-setup.exe' : 'CodeDeck_0.1.15_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.15_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.16_x64-setup.exe'
         : null,
-      assetSizeBytes: mockUpgrade ? 9_600_000 : 0,
+      assetSizeBytes: mockUpgrade ? 11_100_000 : 0,
       publishedAt: new Date().toISOString(),
     }
   },
@@ -2462,64 +2462,73 @@ export const DEFAULT_SYSTEM_PREFS: SystemPreferences = {
 export function inferOfficialSpecLocal(modelId: string): OfficialModelSpec {
   const lower = modelId.trim().toLowerCase()
   const short = lower.split('/').pop() || lower
-  const canonical = short
-    .replace(/-(lite|ent|轻享|默认|企业)$/i, '')
+  const isVendorNativeLite = short.includes('flash-lite') || short === 'veo-3.1-lite'
+  const canonical = isVendorNativeLite
+    ? short.replace(/-(ultrafast|unlimited|promo|ent|轻享|默认|企业|限时|无限)$/i, '')
+    : short.replace(/-(ultrafast|unlimited|promo|lite|ent|轻享|默认|企业|限时|无限)$/i, '')
+
+  if (canonical.startsWith('gpt-6.3-astra')) {
+    return { matched: true, family: 'OpenAI GPT-6.3 Astra', contextWindow: 272000, reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: true }
+  }
+  if (canonical.startsWith('gpt-6.2-sol') || canonical.startsWith('gpt-6.1-sol') || canonical.startsWith('gpt-6.1-terra')) {
+    return { matched: true, family: 'OpenAI GPT-6 / Sol', contextWindow: 500000, reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+  }
   if (canonical.startsWith('gpt-6') || canonical.startsWith('gpt-5.6')) {
-    return { matched: true, family: 'OpenAI GPT-6/5.6', contextWindow: 272000, reasoningLevels: ['low', 'medium', 'high', 'xhigh'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+    return { matched: true, family: 'OpenAI GPT-6/5.6', contextWindow: 272000, reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
   }
   if (canonical.startsWith('gpt-5.4') || canonical.startsWith('gpt-5.3')) {
-    return { matched: true, family: 'OpenAI GPT-5', contextWindow: 400000, reasoningLevels: ['low', 'medium', 'high', 'xhigh'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+    return { matched: true, family: 'OpenAI GPT-5', contextWindow: 400000, reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
   }
   if (canonical.startsWith('gpt-5') || canonical.startsWith('codex')) {
-    return { matched: true, family: 'OpenAI GPT-5 / Codex', contextWindow: 272000, reasoningLevels: ['low', 'medium', 'high', 'xhigh'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+    return { matched: true, family: 'OpenAI GPT-5 / Codex', contextWindow: 272000, reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
   }
   if (canonical.startsWith('gpt-4.1')) {
-    return { matched: true, family: 'OpenAI GPT-4.1', contextWindow: 1047576, reasoningLevels: ['none'], defaultReasoningLevel: 'none', imageInput: true, audioInput: false }
+    return { matched: true, family: 'OpenAI GPT-4.1', contextWindow: 1047576, reasoningLevels: ['none', 'persistent'], defaultReasoningLevel: 'none', imageInput: true, audioInput: false }
   }
   if (canonical.startsWith('gpt-4o')) {
-    return { matched: true, family: 'OpenAI GPT-4o', contextWindow: 128000, reasoningLevels: ['none'], defaultReasoningLevel: 'none', imageInput: true, audioInput: canonical.includes('audio') }
+    return { matched: true, family: 'OpenAI GPT-4o', contextWindow: 128000, reasoningLevels: ['none', 'persistent'], defaultReasoningLevel: 'none', imageInput: true, audioInput: canonical.includes('audio') }
   }
   if (canonical.startsWith('o3') || canonical.startsWith('o4-mini') || canonical.startsWith('o1')) {
-    return { matched: true, family: 'OpenAI o-series', contextWindow: 200000, reasoningLevels: ['low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: !canonical.startsWith('o1-mini'), audioInput: false }
+    return { matched: true, family: 'OpenAI o-series', contextWindow: 200000, reasoningLevels: ['low', 'medium', 'high', 'persistent'], defaultReasoningLevel: 'high', imageInput: !canonical.startsWith('o1-mini'), audioInput: false }
   }
   if (canonical.startsWith('claude-opus-5') || canonical.startsWith('claude-sonnet-5') || canonical.startsWith('claude-haiku-5') || canonical.startsWith('claude-opus-4-6') || canonical.startsWith('claude-sonnet-4-6')) {
-    return { matched: true, family: 'Anthropic Claude 4.6/5.5', contextWindow: canonical.includes('1m') ? 1000000 : 200000, reasoningLevels: ['none', 'low', 'medium', 'high', 'max'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+    return { matched: true, family: 'Anthropic Claude 4.6/5.5', contextWindow: canonical.includes('1m') ? 1000000 : 200000, reasoningLevels: ['none', 'low', 'medium', 'high', 'max', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
   }
   if (canonical.startsWith('claude-')) {
-    return { matched: true, family: 'Anthropic Claude', contextWindow: 200000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: canonical.includes('haiku') ? 'medium' : 'high', imageInput: true, audioInput: false }
+    return { matched: true, family: 'Anthropic Claude', contextWindow: 200000, reasoningLevels: ['none', 'low', 'medium', 'high', 'persistent'], defaultReasoningLevel: canonical.includes('haiku') ? 'medium' : 'high', imageInput: true, audioInput: false }
   }
   if (canonical.startsWith('gemini-')) {
-    return { matched: true, family: 'Google Gemini', contextWindow: 1048576, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: true, audioInput: true }
+    return { matched: true, family: 'Google Gemini', contextWindow: 1048576, reasoningLevels: ['none', 'low', 'medium', 'high', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: true }
   }
   if (canonical.startsWith('deepseek-v4') || canonical === 'deepseek-flash') {
-    return { matched: true, family: 'DeepSeek V4', contextWindow: canonical.includes('flash') ? 1000000 : 256000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+    return { matched: true, family: 'DeepSeek V4', contextWindow: canonical.includes('flash') ? 1000000 : 256000, reasoningLevels: ['none', 'low', 'medium', 'high', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
   }
   if (canonical.startsWith('deepseek-r1') || canonical.startsWith('deepseek-reasoner')) {
-    return { matched: true, family: 'DeepSeek R1', contextWindow: 128000, reasoningLevels: ['low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: false, audioInput: false }
+    return { matched: true, family: 'DeepSeek R1', contextWindow: 128000, reasoningLevels: ['low', 'medium', 'high', 'persistent'], defaultReasoningLevel: 'high', imageInput: false, audioInput: false }
   }
   if (canonical.startsWith('deepseek-')) {
-    return { matched: true, family: 'DeepSeek V3', contextWindow: 128000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'medium', imageInput: false, audioInput: false }
+    return { matched: true, family: 'DeepSeek V3', contextWindow: 128000, reasoningLevels: ['none', 'low', 'medium', 'high', 'persistent'], defaultReasoningLevel: 'medium', imageInput: false, audioInput: false }
   }
   if (canonical.startsWith('grok-4')) {
-    return { matched: true, family: 'xAI Grok 4', contextWindow: 256000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+    return { matched: true, family: 'xAI Grok 4', contextWindow: 256000, reasoningLevels: ['none', 'low', 'medium', 'high', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
   }
   if (canonical.startsWith('grok-')) {
-    return { matched: true, family: 'xAI Grok 3', contextWindow: 131072, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: false, audioInput: false }
+    return { matched: true, family: 'xAI Grok 3', contextWindow: 131072, reasoningLevels: ['none', 'low', 'medium', 'high', 'persistent'], defaultReasoningLevel: 'high', imageInput: false, audioInput: false }
   }
   if (canonical.startsWith('glm-5') || canonical.startsWith('glm-4.7') || canonical.startsWith('glm-4.6')) {
-    return { matched: true, family: 'Zhipu GLM', contextWindow: 200000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: canonical.startsWith('glm-5') || canonical.includes('v'), audioInput: false }
+    return { matched: true, family: 'Zhipu GLM', contextWindow: 200000, reasoningLevels: ['none', 'low', 'medium', 'high', 'persistent'], defaultReasoningLevel: 'high', imageInput: canonical.startsWith('glm-5') || canonical.includes('v'), audioInput: false }
   }
   if (canonical.startsWith('kimi-k3') || canonical.startsWith('kimi-k2.5')) {
-    return { matched: true, family: 'Moonshot Kimi', contextWindow: 262144, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+    return { matched: true, family: 'Moonshot Kimi', contextWindow: 262144, reasoningLevels: ['none', 'low', 'medium', 'high', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
   }
   if (canonical.startsWith('minimax-m4') || canonical.startsWith('minimax-m3')) {
-    return { matched: true, family: 'MiniMax M3/M4', contextWindow: 1000000, reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+    return { matched: true, family: 'MiniMax M3/M4', contextWindow: 1000000, reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
   }
   if (canonical.startsWith('qwen3-coder')) {
-    return { matched: true, family: 'Qwen3 Coder', contextWindow: 262144, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: false, audioInput: false }
+    return { matched: true, family: 'Qwen3 Coder', contextWindow: 262144, reasoningLevels: ['none', 'low', 'medium', 'high', 'persistent'], defaultReasoningLevel: 'high', imageInput: false, audioInput: false }
   }
   if (canonical.startsWith('step-5')) {
-    return { matched: true, family: 'StepFun Step 5', contextWindow: 1000000, reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+    return { matched: true, family: 'StepFun Step 5', contextWindow: 1000000, reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
   }
-  return { matched: false, family: 'Custom', contextWindow: 128000, reasoningLevels: ['none', 'low', 'medium', 'high'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
+  return { matched: false, family: 'Custom', contextWindow: 128000, reasoningLevels: ['none', 'low', 'medium', 'high', 'persistent'], defaultReasoningLevel: 'high', imageInput: true, audioInput: false }
 }
