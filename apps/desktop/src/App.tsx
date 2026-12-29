@@ -290,7 +290,7 @@ export const App: React.FC = () => {
       }
     }
     if (!target || !target.hasUpdate) {
-      pushToast(`当前已是最新版本 v${target?.currentVersion || '0.1.16'}`, 'success')
+      pushToast(`当前已是最新版本 v${target?.currentVersion || '0.1.17'}`, 'success')
       return
     }
     if (target.assetUrl && target.assetName) {

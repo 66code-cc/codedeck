@@ -298,7 +298,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   }
 
-  const currentVersion = updateInfo?.currentVersion || '0.1.16'
+  const currentVersion = updateInfo?.currentVersion || '0.1.17'
 
   return (
     <div className="h-full flex flex-col overflow-hidden bg-surface-0">
