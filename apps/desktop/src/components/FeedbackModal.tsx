@@ -11,7 +11,7 @@ interface FeedbackModalProps {
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
-const APP_VERSION = '0.1.15'
+const APP_VERSION = '0.1.16'
 
 export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   open,

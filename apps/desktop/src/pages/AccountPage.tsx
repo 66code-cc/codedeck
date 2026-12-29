@@ -107,6 +107,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   // Key Model Capability Catalog Modal (Probe + Official Defaults / Context / Reasoning / Image & Audio)
   const [catalogTarget, setCatalogTarget] = useState<{
     scopeId: string
+    providerId?: string
+    keyId?: number
     title: string
     baseUrl?: string
     apiKey?: string
@@ -118,6 +120,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     ) {
       return {
         scopeId: '66code-official',
+        providerId: '66code-official',
         title: '66code (主力直连)',
         baseUrl: 'https://api.66code.cc',
       }
@@ -191,11 +194,24 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     }
   }, [customProviders])
 
+  // Exact parity with 66code web console (`keyModelPresets.ts`):
+  // - `defaultGroupId` prefers 常用组/常用 (never blindly picking an arbitrary pool)
+  // - `fullGroupId` prefers 全量组/全量 (prevents assigning keys to single-vendor pools like pool-deepseek-unlimited!)
   const defaultGroupId =
+    groups.find(
+      (g) =>
+        g.subscription_type !== 'subscription' &&
+        (g.name.includes('常用组') || g.name.includes('常用')),
+    )?.id ??
     groups.find((g) => g.is_default && g.subscription_type !== 'subscription')?.id ??
     groups.find((g) => g.subscription_type !== 'subscription')?.id
   const fullGroupId =
-    groups.find((g) => !g.is_default && g.subscription_type !== 'subscription')?.id ?? defaultGroupId
+    groups.find(
+      (g) =>
+        g.subscription_type !== 'subscription' &&
+        (g.name.includes('全量组') || g.name.includes('全量')),
+    )?.id ?? defaultGroupId
+  const groupById = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups])
 
   const openCreateKeyModal = () => {
     setEditingKey(null)
@@ -614,13 +630,20 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                 </div>
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() =>
+                    onClick={() => {
+                      const activeKey =
+                        keys.find((k) => k.id === auth?.selectedKeyId) || keys[0] || null
                       setCatalogTarget({
-                        scopeId: '66code-official',
-                        title: pick('66code 官方直连', '66code Official'),
+                        scopeId: activeKey ? `66code-key:${activeKey.id}` : '66code-official',
+                        providerId: '66code-official',
+                        keyId: activeKey?.id,
+                        title: activeKey
+                          ? `66code · ${activeKey.name}`
+                          : pick('66code 官方直连', '66code Official'),
                         baseUrl: auth?.apiBase || 'https://api.66code.cc',
+                        apiKey: activeKey?.key,
                       })
-                    }
+                    }}
                     className="btn-secondary !h-8 text-[12px]"
                   >
                     <Radar size={12} />
@@ -648,6 +671,13 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                   const isActive =
                     activeProviderId === '66code-official' && auth?.selectedKeyId === k.id
                   const allowedCount = k.allowed_models?.length ?? 0
+                  const keyGroup = k.group_id ? groupById.get(k.group_id) : undefined
+                  const isSubGroup = keyGroup?.subscription_type === 'subscription'
+                  const isUnexpectedPool =
+                    Boolean(keyGroup && !isSubGroup) &&
+                    Boolean(defaultGroupId || fullGroupId) &&
+                    k.group_id !== defaultGroupId &&
+                    k.group_id !== fullGroupId
                   return (
                     <div
                       key={k.id}
@@ -672,8 +702,23 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                           >
                             {allowedCount > 0
                               ? pick(`自选 ${allowedCount} 个模型`, `${allowedCount} Custom Models`)
-                              : pick('分组默认模型', 'Group Default Models')}
+                              : keyGroup?.name || pick('分组默认模型', 'Group Default Models')}
                           </span>
+                          {isUnexpectedPool && (
+                            <span
+                              className="badge-pill"
+                              style={{
+                                background: 'var(--warning-soft)',
+                                color: 'var(--warning-text)',
+                              }}
+                              title={pick(
+                                `当前绑定在单池分组「${keyGroup?.name}」，可能导致部分模型 404；点击右侧「可用模型」重新保存即可切回全量组`,
+                                `Key is bound to pool "${keyGroup?.name}". Click Models -> Save to rebind to the full group.`,
+                              )}
+                            >
+                              {pick(`单池 ${keyGroup?.name} · 点可用模型修复`, `Pool: ${keyGroup?.name} · Fix via Models`)}
+                            </span>
+                          )}
                         </div>
                         <div className="font-mono num text-[12px] text-fg-tertiary mt-1 flex flex-wrap gap-4">
                           <span>
@@ -723,7 +768,9 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                         <button
                           onClick={() =>
                             setCatalogTarget({
-                              scopeId: '66code-official',
+                              scopeId: `66code-key:${k.id}`,
+                              providerId: '66code-official',
+                              keyId: k.id,
                               title: `66code · ${k.name}`,
                               baseUrl: auth?.apiBase || 'https://api.66code.cc',
                               apiKey: k.key,
@@ -1584,13 +1631,15 @@ export const AccountPage: React.FC<AccountPageProps> = ({
         <KeyModelCatalogModal
           open
           scopeId={catalogTarget.scopeId}
+          providerId={catalogTarget.providerId}
+          keyId={catalogTarget.keyId}
           title={catalogTarget.title}
           baseUrl={catalogTarget.baseUrl}
           apiKey={catalogTarget.apiKey}
           apiFormat={catalogTarget.apiFormat}
           onClose={() => setCatalogTarget(null)}
           onSaved={async () => {
-            await onRefreshProviders()
+            await Promise.all([onRefreshAuth(), onRefreshProviders()])
           }}
           onToast={onToast}
         />

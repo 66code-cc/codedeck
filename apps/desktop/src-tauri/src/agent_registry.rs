@@ -1885,6 +1885,29 @@ pub fn apply_agent_config_with_catalog(
     reason: &str,
     catalog_scope: Option<&str>,
 ) -> Result<ApplyConfigResult, String> {
+    apply_agent_config_with_live_catalog(
+        db,
+        agent_id,
+        base_url,
+        api_key,
+        model,
+        reason,
+        catalog_scope,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_agent_config_with_live_catalog(
+    db: &Database,
+    agent_id: &str,
+    base_url: &str,
+    api_key: &str,
+    model: Option<&str>,
+    reason: &str,
+    catalog_scope: Option<&str>,
+    live_codex_override: Option<Vec<crate::model_catalog::ModelCatalogEntry>>,
+) -> Result<ApplyConfigResult, String> {
     let adapters = load_all_adapters();
     let adapter = adapters
         .into_iter()
@@ -1908,7 +1931,7 @@ pub fn apply_agent_config_with_catalog(
 
     let cfg_path = expand_path(&adapter.config.path_template);
     let effective_base = format_effective_base_url(&adapter, base_url);
-    let effective_model = model
+    let mut effective_model = model
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
@@ -1916,16 +1939,38 @@ pub fn apply_agent_config_with_catalog(
         .or_else(|| adapter.config.default_model.clone());
 
     let is_codex_adapter = matches!(adapter.id.as_str(), "codex" | "chatgpt-app");
-    let is_66code_endpoint = resolved_scope == "66code-official" || base_url.contains("66code.cc");
+    let is_66code_endpoint = resolved_scope == "66code-official"
+        || resolved_scope.starts_with("66code-key:")
+        || base_url.contains("66code.cc");
     let codex_catalog_entries = if is_codex_adapter {
-        crate::model_catalog::resolve_effective_codex_catalog(
-            &catalog_entries,
-            effective_model.as_deref(),
-            is_66code_endpoint,
-        )
+        if let Some(live_list) = live_codex_override.filter(|v| !v.is_empty()) {
+            // Live-probed models from the active API Key are authoritative!
+            // If `effective_model` is not supported by this Key, auto-switch to the Key's default model.
+            let model_supported = effective_model
+                .as_deref()
+                .is_some_and(|m| live_list.iter().any(|e| e.model == m));
+            if !model_supported {
+                effective_model = live_list
+                    .iter()
+                    .find(|e| e.is_default)
+                    .or_else(|| live_list.first())
+                    .map(|e| e.model.clone());
+            }
+            live_list
+        } else {
+            crate::model_catalog::resolve_effective_codex_catalog(
+                &catalog_entries,
+                effective_model.as_deref(),
+                is_66code_endpoint,
+            )
+        }
     } else {
         Vec::new()
     };
+    let codex_default_entry = codex_catalog_entries
+        .iter()
+        .find(|e| e.is_default)
+        .or_else(|| codex_catalog_entries.first());
 
     // Cursor IDE uses VS Code SQLite `state.vscdb` (Cockpit Tools stack)
     if adapter.config.format == "cursor-vscdb" {
@@ -2043,7 +2088,9 @@ pub fn apply_agent_config_with_catalog(
             } else {
                 None
             };
-            let default_effort = catalog_default_entry.map(|e| e.default_reasoning_level.as_str());
+            let default_effort = codex_default_entry
+                .or(catalog_default_entry)
+                .map(|e| e.default_reasoning_level.as_str());
 
             let toml_out = build_codex_toml_config_full(
                 &previous,

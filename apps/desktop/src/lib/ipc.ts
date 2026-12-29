@@ -2284,17 +2284,17 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.15',
-      latestVersion: mockUpgrade ? '0.1.16' : '0.1.15',
+      currentVersion: '0.1.16',
+      latestVersion: mockUpgrade ? '0.1.17' : '0.1.16',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck',
-      notes: 'CodeDeck v0.1.16\n• 持续优化应用内一键静默升级体验',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.16_x64-setup.exe' : 'CodeDeck_0.1.15_x64-setup.exe',
+      notes: 'CodeDeck v0.1.17\n• 持续优化应用内一键静默升级体验',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.17_x64-setup.exe' : 'CodeDeck_0.1.16_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.16_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.17_x64-setup.exe'
         : null,
-      assetSizeBytes: mockUpgrade ? 11_100_000 : 0,
+      assetSizeBytes: mockUpgrade ? 11_300_000 : 0,
       publishedAt: new Date().toISOString(),
     }
   },

@@ -1072,7 +1072,7 @@ async fn install_prerequisite_cmd(app: tauri::AppHandle, runtime: String) -> Res
 }
 
 #[tauri::command]
-fn apply_agent_config_cmd(
+async fn apply_agent_config_cmd(
     state: State<'_, AppState>,
     agent_id: String,
     provider_id: String,
@@ -1089,6 +1089,43 @@ fn apply_agent_config_cmd(
         .resolve_provider_key(&state.db, &provider.id)
         .ok_or_else(|| "该供应商尚未配置 API Key，请先选择 66code Key 或填写 BYOK Key".to_string())?;
 
+    let catalog_scope = model_catalog::resolve_scope_for_provider(&state.db, &provider.id);
+
+    // For Codex / ChatGPT Desktop: live-probe the active API Key's REAL `/models` list right before
+    // writing `codedeck-model-catalog.json` so switching keys ALWAYS produces the exact callable
+    // models of the selected key (with zero stale models from previous keys or wrong groups)!
+    let live_codex_catalog = if matches!(agent_id.as_str(), "codex" | "chatgpt-app") {
+        let fmt = if provider.api_format != "auto" {
+            Some(provider.api_format.as_str())
+        } else {
+            None
+        };
+        if let Ok(client) = system_settings::build_http_client(&state.db, 6) {
+            match model_catalog::probe_provider_models(&client, &provider.base_url, &key, fmt, false)
+                .await
+            {
+                Ok(probed) if !probed.is_empty() => {
+                    let saved = model_catalog::load_model_catalog(&state.db, &catalog_scope);
+                    let merged = model_catalog::merge_live_models_with_saved_catalog(
+                        &probed,
+                        &saved,
+                        model.as_deref(),
+                    );
+                    if merged.is_empty() {
+                        None
+                    } else {
+                        Some(merged)
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let (target_base, target_key, reason) = if use_local_proxy {
         let port = *state.proxy.port.lock().unwrap();
         (
@@ -1100,15 +1137,21 @@ fn apply_agent_config_cmd(
         (provider.base_url, key, "apply-direct-config")
     };
 
-    agent_registry::apply_agent_config_with_catalog(
-        &state.db,
-        &agent_id,
-        &target_base,
-        &target_key,
-        model.as_deref(),
-        reason,
-        Some(provider.id.as_str()),
-    )
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        agent_registry::apply_agent_config_with_live_catalog(
+            &db,
+            &agent_id,
+            &target_base,
+            &target_key,
+            model.as_deref(),
+            reason,
+            Some(catalog_scope.as_str()),
+            live_codex_catalog,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

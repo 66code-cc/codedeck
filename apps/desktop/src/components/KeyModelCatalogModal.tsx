@@ -24,6 +24,8 @@ import { useI18n } from '@/lib/i18n'
 interface KeyModelCatalogModalProps {
   open: boolean
   scopeId: string
+  providerId?: string
+  keyId?: number
   title: string
   baseUrl?: string
   apiKey?: string
@@ -95,6 +97,8 @@ export function makeDefaultCatalogEntry(
 export const KeyModelCatalogModal: React.FC<KeyModelCatalogModalProps> = ({
   open,
   scopeId,
+  providerId,
+  keyId,
   title,
   baseUrl,
   apiKey,
@@ -103,6 +107,8 @@ export const KeyModelCatalogModal: React.FC<KeyModelCatalogModalProps> = ({
   onSaved,
   onToast,
 }) => {
+  const effectiveProviderId =
+    providerId || (scopeId.startsWith('66code-key:') ? '66code-official' : scopeId)
   const { locale, pick } = useI18n()
   const [entries, setEntries] = useState<ModelCatalogEntry[]>([])
   const [loading, setLoading] = useState(false)
@@ -125,10 +131,22 @@ export const KeyModelCatalogModal: React.FC<KeyModelCatalogModalProps> = ({
       .getModelCatalog(scopeId)
       .then((list) =>
         setEntries(
-          list.map((item) => ({
-            ...item,
-            followOfficialDefaults: item.followOfficialDefaults ?? true,
-          })),
+          list.map((item) => {
+            const follow = item.followOfficialDefaults ?? true
+            if (follow) {
+              const spec = inferOfficialSpecLocal(item.model)
+              return {
+                ...item,
+                followOfficialDefaults: true,
+                contextWindow: spec.contextWindow,
+                reasoningLevels: [...spec.reasoningLevels],
+                defaultReasoningLevel: spec.defaultReasoningLevel,
+                imageInput: spec.imageInput,
+                audioInput: spec.audioInput,
+              }
+            }
+            return { ...item, followOfficialDefaults: false }
+          }),
         ),
       )
       .catch(() => setEntries([]))
@@ -149,7 +167,7 @@ export const KeyModelCatalogModal: React.FC<KeyModelCatalogModalProps> = ({
     setProbing(true)
     try {
       const list = await ipc.probeProviderModels({
-        providerId: scopeId,
+        providerId: effectiveProviderId,
         baseUrl,
         apiKey,
         apiFormat,
@@ -281,9 +299,12 @@ export const KeyModelCatalogModal: React.FC<KeyModelCatalogModalProps> = ({
       if (alsoSyncCodex) {
         const defModel = saved.find((e) => e.isDefault)?.model || saved[0]?.model
         try {
+          if (effectiveProviderId === '66code-official' && keyId && apiKey) {
+            await ipc.selectActive66codeKey(keyId, apiKey)
+          }
           await ipc.applyAgentConfig({
             agentId: 'codex',
-            providerId: scopeId,
+            providerId: effectiveProviderId,
             model: defModel,
             useLocalProxy: false,
           })
@@ -539,7 +560,7 @@ export const KeyModelCatalogModal: React.FC<KeyModelCatalogModalProps> = ({
                           }}
                         >
                           <span>{pick('持续 ∞', 'Persistent ∞')}</span>
-                          <span className="font-mono text-[10.5px]">
+                          <span className="font-mono text-[11px]">
                             {entry.reasoningLevels.includes('persistent')
                               ? pick('开', 'ON')
                               : pick('关', 'OFF')}

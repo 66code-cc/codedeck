@@ -549,6 +549,163 @@ fn make_official_entry(model_id: &str, is_default: bool) -> ModelCatalogEntry {
     }
 }
 
+/// Resolve the isolated model-catalog scope key for a provider:
+/// - For `66code-official`, isolates per selected API Key (`66code-key:<key_id>`) so switching
+///   keys never leaks one key's saved model list into another key!
+/// - For custom BYOK providers, uses the provider ID directly.
+pub fn resolve_scope_for_provider(db: &Database, provider_id: &str) -> String {
+    let trimmed = provider_id.trim();
+    if trimmed == "66code-official" {
+        if let Ok(Some(kid)) = db.get_setting("sixsixcode_selected_key_id") {
+            let clean = kid.trim();
+            if !clean.is_empty() {
+                return format!("66code-key:{clean}");
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Returns `true` when a model ID is a chat/coding model suitable for Codex's model picker
+/// (filters out image/video/audio-only/embedding/rerank slugs returned by `/v1/models`).
+pub fn is_codex_chat_model(model_id: &str) -> bool {
+    let lower = model_id.trim().to_ascii_lowercase();
+    let short = lower.rsplit('/').next().unwrap_or(&lower);
+    if short.is_empty() {
+        return false;
+    }
+    const NON_CHAT_PREFIXES: &[&str] = &[
+        "gpt-image",
+        "dall-e",
+        "nano-banana",
+        "seedream",
+        "seedance",
+        "minimax-h3",
+        "h3-",
+        "grok-imagine",
+        "veo-",
+        "dola",
+        "sora",
+        "kling",
+        "runway",
+        "midjourney",
+        "mj_",
+        "flux-",
+        "tts-",
+        "whisper",
+        "text-embedding",
+        "omni-moderation",
+    ];
+    if NON_CHAT_PREFIXES.iter().any(|p| short.starts_with(p)) {
+        return false;
+    }
+    if short.contains("embedding")
+        || short.contains("rerank")
+        || short.contains("-tts")
+        || short.contains("image-gen")
+        || short.contains("-tt-sec")
+    {
+        return false;
+    }
+    true
+}
+
+fn codex_model_sort_rank(model_id: &str) -> (u8, String) {
+    let lower = model_id.trim().to_ascii_lowercase();
+    let short = lower.rsplit('/').next().unwrap_or(&lower);
+    let canonical = strip_relay_tier_suffix(short);
+    let rank = if canonical.starts_with("gpt-6.3") {
+        0
+    } else if canonical.starts_with("gpt-6.2") {
+        1
+    } else if canonical.starts_with("gpt-6.1") {
+        2
+    } else if canonical.starts_with("gpt-6") {
+        3
+    } else if canonical.starts_with("gpt-5.6") {
+        4
+    } else if canonical.starts_with("gpt-5") || canonical.starts_with("codex") {
+        5
+    } else if canonical.starts_with("o3") || canonical.starts_with("o4") {
+        6
+    } else if canonical.starts_with("claude-") {
+        7
+    } else if canonical.starts_with("deepseek-") {
+        8
+    } else if canonical.starts_with("gemini-") {
+        9
+    } else {
+        10
+    };
+    (rank, lower)
+}
+
+/// Merge the active API Key's LIVE probed `/v1/models` with any saved per-key capability overrides:
+/// - **Authoritative membership**: strictly keeps models actually returned by the active key's
+///   live `/v1/models` (filtered to chat/coding models), pruning any stale models from previous
+///   keys or hardcoded defaults so Codex NEVER shows uncallable 404 models!
+/// - **Preserves per-key capability overrides**: if the user customized a model's `persistent`
+///   toggle, reasoning levels, context window, or display alias for this key, those overrides are
+///   retained; all other live models receive full official Codex v0.180.0 specs + `persistent`.
+pub fn merge_live_models_with_saved_catalog(
+    live_probed: &[ProbedModelInfo],
+    saved_overrides: &[ModelCatalogEntry],
+    chosen_model: Option<&str>,
+) -> Vec<ModelCatalogEntry> {
+    if live_probed.is_empty() {
+        return Vec::new();
+    }
+
+    let chat_live: Vec<&ProbedModelInfo> = live_probed
+        .iter()
+        .filter(|m| is_codex_chat_model(&m.id))
+        .collect();
+    let source: Vec<&ProbedModelInfo> = if chat_live.is_empty() {
+        live_probed.iter().collect()
+    } else {
+        chat_live
+    };
+
+    let chosen = chosen_model.map(str::trim).filter(|s| !s.is_empty());
+    let mut entries: Vec<ModelCatalogEntry> = Vec::with_capacity(source.len());
+
+    for pm in source {
+        if let Some(existing) = saved_overrides.iter().find(|s| s.model == pm.id) {
+            entries.push(existing.clone());
+        } else {
+            let spec = resolve_official_model_spec(&pm.id, Some(pm.suggested_context_window));
+            entries.push(ModelCatalogEntry {
+                model: pm.id.clone(),
+                display_name: None,
+                follow_official_defaults: true,
+                context_window: spec.context_window,
+                reasoning_levels: spec.reasoning_levels,
+                default_reasoning_level: spec.default_reasoning_level,
+                image_input: spec.image_input,
+                audio_input: spec.audio_input,
+                is_default: false,
+            });
+        }
+    }
+
+    // Sort with flagship GPT/Codex models first (and any saved default promoted cleanly)
+    entries.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| codex_model_sort_rank(&a.model).cmp(&codex_model_sort_rank(&b.model)))
+    });
+
+    if let Some(c) = chosen {
+        if entries.iter().any(|e| e.model == c) {
+            for e in &mut entries {
+                e.is_default = e.model == c;
+            }
+        }
+    }
+
+    sanitize_catalog_entries(entries)
+}
+
 /// Resolve the effective Codex model catalog to write into `~/.codex/codedeck-model-catalog.json`:
 /// - When user saved custom entries, uses them and ensures `chosen_model` is present.
 /// - When no custom entries are saved yet and using 66code, auto-populates all 66code GPT groups
@@ -1226,5 +1383,84 @@ mod tests {
             .unwrap()
             .iter()
             .any(|l| l["effort"] == "persistent"));
+    }
+
+    #[test]
+    fn v0116_live_merge_prunes_stale_key_models_filters_media_and_preserves_overrides() {
+        // Key A had gpt-6.3-astra-lite saved; user switched to Key B which only has
+        // gpt-6.3-astra, gpt-6.3-astra-ent, deepseek-v4.1-flash, and a media model gpt-image-2.6-lite.
+        let live_key_b = vec![
+            ProbedModelInfo {
+                id: "gpt-image-2.6-lite".into(),
+                owned_by: Some("openai".into()),
+                suggested_context_window: 128_000,
+                suggested_reasoning_levels: vec!["none".into()],
+                suggested_default_reasoning: "none".into(),
+                suggested_image_input: true,
+                suggested_audio_input: false,
+                official_spec_matched: false,
+            },
+            ProbedModelInfo {
+                id: "deepseek-v4.1-flash".into(),
+                owned_by: Some("deepseek".into()),
+                suggested_context_window: 1_000_000,
+                suggested_reasoning_levels: vec!["none".into(), "low".into(), "medium".into(), "high".into(), "persistent".into()],
+                suggested_default_reasoning: "high".into(),
+                suggested_image_input: true,
+                suggested_audio_input: false,
+                official_spec_matched: true,
+            },
+            ProbedModelInfo {
+                id: "gpt-6.3-astra-ent".into(),
+                owned_by: Some("openai".into()),
+                suggested_context_window: 272_000,
+                suggested_reasoning_levels: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into(), "ultra".into(), "persistent".into()],
+                suggested_default_reasoning: "high".into(),
+                suggested_image_input: true,
+                suggested_audio_input: true,
+                official_spec_matched: true,
+            },
+        ];
+
+        let saved_overrides = vec![
+            // Stale model not supported by Key B -> MUST be pruned!
+            ModelCatalogEntry {
+                model: "gpt-6.3-astra-lite".into(),
+                display_name: None,
+                follow_official_defaults: true,
+                context_window: 272_000,
+                reasoning_levels: vec!["low".into(), "high".into(), "persistent".into()],
+                default_reasoning_level: "high".into(),
+                image_input: true,
+                audio_input: true,
+                is_default: true,
+            },
+            // User manually disabled persistent on deepseek-v4.1-flash -> MUST be preserved!
+            ModelCatalogEntry {
+                model: "deepseek-v4.1-flash".into(),
+                display_name: Some("DS Flash".into()),
+                follow_official_defaults: false,
+                context_window: 512_000,
+                reasoning_levels: vec!["none".into(), "high".into()],
+                default_reasoning_level: "high".into(),
+                image_input: true,
+                audio_input: false,
+                is_default: false,
+            },
+        ];
+
+        let merged = merge_live_models_with_saved_catalog(
+            &live_key_b,
+            &saved_overrides,
+            Some("gpt-6.3-astra-lite"), // unsupported on Key B!
+        );
+
+        let ids: Vec<&str> = merged.iter().map(|m| m.model.as_str()).collect();
+        assert_eq!(ids, vec!["gpt-6.3-astra-ent", "deepseek-v4.1-flash"]);
+        assert!(merged[0].is_default); // flagship GPT promoted as default
+        assert!(merged[0].reasoning_levels.contains(&"persistent".to_string()));
+        assert_eq!(merged[1].display_name.as_deref(), Some("DS Flash"));
+        assert_eq!(merged[1].context_window, 512_000);
+        assert!(!merged[1].reasoning_levels.contains(&"persistent".to_string()));
     }
 }
