@@ -1260,18 +1260,12 @@ pub(crate) fn resolve_agent_process_names(
     // 1. Explicit exact process image names for known GUI desktop apps & dedicated CLIs
     match adapter_id {
         "chatgpt-app" => {
-            if let Some(hint) = exe_hint {
-                let hl = hint.to_ascii_lowercase();
-                if hl.contains("codex") {
-                    push_safe("Codex.exe");
-                }
-                if hl.contains("chatgpt") || !hl.contains("codex") {
-                    push_safe("ChatGPT.exe");
-                }
-            } else {
-                push_safe("ChatGPT.exe");
-                push_safe("Codex.exe");
-            }
+            // On Windows, OpenAI's official Codex Desktop App (`OpenAI.Codex_*`) runs
+            // `app\ChatGPT.exe` as its main Electron process and `app\resources\codex.exe` as
+            // its app-server child! Always stop BOTH so restarting reloads `config.toml` and
+            // `.codex-global-state.sqlite` cleanly instead of leaving the Electron host alive.
+            push_safe("ChatGPT.exe");
+            push_safe("Codex.exe");
         }
         "claude-app" => push_safe("Claude.exe"),
         "antigravity" => push_safe("Antigravity.exe"),
@@ -2091,6 +2085,9 @@ pub fn apply_agent_config_with_live_catalog(
             let default_effort = codex_default_entry
                 .or(catalog_default_entry)
                 .map(|e| e.default_reasoning_level.as_str());
+            let catalog_has_max = codex_catalog_entries
+                .iter()
+                .any(|e| e.reasoning_levels.iter().any(|l| l == "max"));
 
             let toml_out = build_codex_toml_config_full(
                 &previous,
@@ -2101,6 +2098,7 @@ pub fn apply_agent_config_with_live_catalog(
                 &history_providers,
                 catalog_file_path_str.as_deref(),
                 default_effort,
+                catalog_has_max,
             )?;
             let mut writes = Vec::new();
             for (p, old_txt) in &existing_companions {
@@ -2921,6 +2919,7 @@ pub(crate) fn build_codex_toml_config_with_context(
         history_provider_ids,
         None,
         None,
+        false,
     )
 }
 
@@ -2934,6 +2933,7 @@ pub(crate) fn build_codex_toml_config_full(
     history_provider_ids: &[String],
     catalog_json_path: Option<&str>,
     default_reasoning_effort: Option<&str>,
+    enable_desktop_max_effort: bool,
 ) -> Result<String, String> {
     let chosen_model = match model {
         Some("gpt-5.5") | None => "gpt-6.1-sol",
@@ -2970,6 +2970,36 @@ pub(crate) fn build_codex_toml_config_full(
     {
         // Only remove CodeDeck's own catalog pointer if catalog was cleared; never delete user-owned catalogs
         table.remove("model_catalog_json");
+    }
+
+    // Also persist `enabled-reasoning-efforts` directly under `[desktop]` in `config.toml`
+    // (Codex Desktop `settingsStore` reads `[desktop]` synchronously at T=0 before renderer
+    // content-owner handoff completes, eliminating any startup race with `.codex-global-state.sqlite`!).
+    if enable_desktop_max_effort {
+        let desktop_val = table
+            .entry("desktop")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        if !desktop_val.is_table() {
+            *desktop_val = toml::Value::Table(toml::Table::new());
+        }
+        let desktop_tbl = desktop_val.as_table_mut().unwrap();
+        let existing_json = desktop_tbl
+            .get(CODEX_ENABLED_REASONING_EFFORTS_KEY)
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                let strs: Vec<String> = arr
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect();
+                serde_json::to_string(&strs).unwrap_or_default()
+            });
+        let merged_json = merge_codex_enabled_reasoning_efforts(existing_json.as_deref());
+        if let Ok(efforts) = serde_json::from_str::<Vec<String>>(&merged_json) {
+            desktop_tbl.insert(
+                CODEX_ENABLED_REASONING_EFFORTS_KEY.into(),
+                toml::Value::Array(efforts.into_iter().map(toml::Value::String).collect()),
+            );
+        }
     }
 
     let providers_val = table
@@ -4358,5 +4388,32 @@ wire_api = "responses"
             .as_array()
             .unwrap();
         assert!(arr.iter().any(|v| v.as_str() == Some("max")));
+
+        // 4. `config.toml` `[desktop]` section also persists `enabled-reasoning-efforts` with `"max"`
+        let toml_out = build_codex_toml_config_full(
+            "[desktop]\nmigratedFollowUpQueueToSteer = true\n",
+            "https://api.66code.cc/v1",
+            "sk-66code-live",
+            Some("gpt-6.3-astra"),
+            false,
+            &[],
+            Some(r"C:\Users\Pice\.codex\codedeck-model-catalog.json"),
+            Some("high"),
+            true,
+        )
+        .unwrap();
+        let parsed_toml: toml::Table = toml::from_str(&toml_out).unwrap();
+        let desktop = parsed_toml["desktop"].as_table().unwrap();
+        assert_eq!(desktop["migratedFollowUpQueueToSteer"].as_bool(), Some(true));
+        let effs: Vec<&str> = desktop["enabled-reasoning-efforts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            effs,
+            vec!["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+        );
     }
 }
