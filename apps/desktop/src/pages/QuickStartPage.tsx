@@ -12,9 +12,10 @@ import {
   Terminal,
   ShieldCheck,
 } from 'lucide-react'
-import { ipc, type AuthState } from '@/lib/ipc'
+import { ipc, type AuthState, type CodexOwnershipStatus } from '@/lib/ipc'
 import { useI18n } from '@/lib/i18n'
 import { OfficialDownloadModal } from '@/components/OfficialDownloadModal'
+import { CodexExternalGuardModal } from '@/components/CodexExternalGuardModal'
 import type { NavTab } from '@/components/Sidebar'
 import type { AppUpdateInfo, DetectedAgentStatus, ProviderConfig, ProxyStatus } from '@codedeck/shared/types'
 
@@ -86,6 +87,11 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
   const [downloadTarget, setDownloadTarget] = useState<DetectedAgentStatus | null>(null)
   const [installingId, setInstallingId] = useState<string | null>(null)
   const [progressMap, setProgressMap] = useState<Record<string, number>>({})
+  const [externalGuard, setExternalGuard] = useState<{
+    item: DetectedAgentStatus
+    status: CodexOwnershipStatus
+  } | null>(null)
+  const [cleaningGuard, setCleaningGuard] = useState(false)
 
   // Auto-advance from Step 1 -> Step 2 once key becomes ready
   useEffect(() => {
@@ -192,11 +198,30 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
     return null
   }
 
-  const handleOneClickLaunch = async (item: DetectedAgentStatus, skipConfigWrite = false) => {
+  const handleOneClickLaunch = async (
+    item: DetectedAgentStatus,
+    skipConfigWrite = false,
+    bypassExternalGuard = false,
+  ) => {
+    const needsAutoConfig = item.adapter.config.format !== 'none'
+    const isCodexTool = item.adapter.id === 'codex' || item.adapter.id === 'chatgpt-app'
+
+    // External-config protection: check BEFORE stopping running Codex or overwriting config!
+    if (needsAutoConfig && !skipConfigWrite && isCodexTool && !bypassExternalGuard) {
+      try {
+        const ownership = await ipc.inspectCodexOwnership()
+        if (ownership.ownership === 'external') {
+          setExternalGuard({ item, status: ownership })
+          return
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+
     setLaunchingId(item.adapter.id)
     setConfigWarningItem(null)
     try {
-      const needsAutoConfig = item.adapter.config.format !== 'none'
       let configApplied = false
 
       // 1. If the target AI tool is already running, stop it cleanly FIRST so it won't overwrite
@@ -728,6 +753,31 @@ export const QuickStartPage: React.FC<QuickStartPageProps> = ({
         onClose={() => setDownloadTarget(null)}
         onStartDirectInstall={handleDirectInstall}
         onToast={onToast}
+      />
+
+      <CodexExternalGuardModal
+        status={externalGuard?.status ?? null}
+        busy={cleaningGuard}
+        onCancel={() => setExternalGuard(null)}
+        onCleanResidualsOnly={async () => {
+          setCleaningGuard(true)
+          try {
+            const res = await ipc.releaseCodexTakeover(true)
+            onToast(res.summary, 'success')
+            setExternalGuard(null)
+          } catch (err) {
+            onToast(String(err), 'error')
+          } finally {
+            setCleaningGuard(false)
+          }
+        }}
+        onConfirmTakeover={() => {
+          const pending = externalGuard?.item
+          setExternalGuard(null)
+          if (pending) {
+            void handleOneClickLaunch(pending, false, true)
+          }
+        }}
       />
     </div>
   )

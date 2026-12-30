@@ -16,10 +16,12 @@ import {
 import {
   inferOfficialSpecLocal,
   ipc,
+  type CodexOwnershipStatus,
   type ModelCatalogEntry,
   type ProbedModelInfo,
 } from '@/lib/ipc'
 import { useI18n } from '@/lib/i18n'
+import { CodexExternalGuardModal } from '@/components/CodexExternalGuardModal'
 
 interface KeyModelCatalogModalProps {
   open: boolean
@@ -114,6 +116,8 @@ export const KeyModelCatalogModal: React.FC<KeyModelCatalogModalProps> = ({
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [syncingCodex, setSyncingCodex] = useState(false)
+  const [externalGuardStatus, setExternalGuardStatus] = useState<CodexOwnershipStatus | null>(null)
+  const [cleaningGuard, setCleaningGuard] = useState(false)
 
   // Probing state
   const [probing, setProbing] = useState(false)
@@ -289,7 +293,18 @@ export const KeyModelCatalogModal: React.FC<KeyModelCatalogModalProps> = ({
     })
   }
 
-  const handleSave = async (alsoSyncCodex: boolean) => {
+  const handleSave = async (alsoSyncCodex: boolean, bypassExternalGuard = false) => {
+    if (alsoSyncCodex && !bypassExternalGuard) {
+      try {
+        const ownership = await ipc.inspectCodexOwnership()
+        if (ownership.ownership === 'external') {
+          setExternalGuardStatus(ownership)
+          return
+        }
+      } catch {
+        // non-blocking
+      }
+    }
     setSaving(true)
     if (alsoSyncCodex) setSyncingCodex(true)
     try {
@@ -863,6 +878,28 @@ export const KeyModelCatalogModal: React.FC<KeyModelCatalogModalProps> = ({
           </div>
         </div>
       </div>
+
+      <CodexExternalGuardModal
+        status={externalGuardStatus}
+        busy={cleaningGuard}
+        onCancel={() => setExternalGuardStatus(null)}
+        onCleanResidualsOnly={async () => {
+          setCleaningGuard(true)
+          try {
+            const res = await ipc.releaseCodexTakeover(true)
+            onToast(res.summary, 'success')
+            setExternalGuardStatus(null)
+          } catch (err) {
+            onToast(String(err), 'error')
+          } finally {
+            setCleaningGuard(false)
+          }
+        }}
+        onConfirmTakeover={() => {
+          setExternalGuardStatus(null)
+          void handleSave(true, true)
+        }}
+      />
     </div>
   )
 }

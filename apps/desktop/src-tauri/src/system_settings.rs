@@ -32,6 +32,10 @@ pub struct SystemPreferences {
     pub auto_check_updates: bool,
     #[serde(default = "default_true")]
     pub prefer_china_mirror: bool,
+    #[serde(default = "default_true")]
+    pub restore_codex_on_exit: bool,
+    #[serde(default = "default_true")]
+    pub manage_codex_model_catalog: bool,
     #[serde(default)]
     pub custom_cache_dir: Option<String>,
     #[serde(default)]
@@ -66,6 +70,8 @@ impl Default for SystemPreferences {
             close_to_tray: true,
             auto_check_updates: true,
             prefer_china_mirror: true,
+            restore_codex_on_exit: true,
+            manage_codex_model_catalog: true,
             custom_cache_dir: None,
             custom_http_proxy: None,
         }

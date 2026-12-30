@@ -133,6 +133,32 @@ export interface EnvDoctorReport {
   arch: string
 }
 
+export interface CodexOwnershipStatus {
+  configExists: boolean
+  configPath: string
+  ownership: 'none' | 'official' | 'codedeck' | 'external'
+  currentProviderId: string | null
+  currentProviderName: string | null
+  currentBaseUrl: string | null
+  currentModel: string | null
+  currentCatalogJson: string | null
+  hasCodedeckCatalogRef: boolean
+  codedeckResidualProviders: string[]
+  hasTakeoverBaseline: boolean
+  externalChangeDetected: boolean
+}
+
+export interface CodexReleaseResult {
+  action: 'restored_baseline' | 'cleaned_residuals_only' | 'already_clean'
+  configPath: string
+  preservedExternalProvider: string | null
+  removedCatalogRef: boolean
+  removedCatalogFile: boolean
+  removedProviders: string[]
+  restoredAuthJson: boolean
+  summary: string
+}
+
 export interface ApplyConfigResult {
   agentId: string
   configPath: string
@@ -1293,6 +1319,38 @@ export const ipc = {
     return '~/.claude/settings.json'
   },
 
+  async inspectCodexOwnership(): Promise<CodexOwnershipStatus> {
+    if (isTauriRuntime()) return invoke('inspect_codex_ownership_cmd')
+    return {
+      configExists: true,
+      configPath: '~/.codex/config.toml',
+      ownership: 'official',
+      currentProviderId: null,
+      currentProviderName: null,
+      currentBaseUrl: null,
+      currentModel: null,
+      currentCatalogJson: null,
+      hasCodedeckCatalogRef: false,
+      codedeckResidualProviders: [],
+      hasTakeoverBaseline: false,
+      externalChangeDetected: false,
+    }
+  },
+
+  async releaseCodexTakeover(onlyIfExternal = false): Promise<CodexReleaseResult> {
+    if (isTauriRuntime()) return invoke('release_codex_takeover_cmd', { onlyIfExternal })
+    return {
+      action: 'already_clean',
+      configPath: '~/.codex/config.toml',
+      preservedExternalProvider: null,
+      removedCatalogRef: false,
+      removedCatalogFile: false,
+      removedProviders: [],
+      restoredAuthJson: false,
+      summary: 'Codex 当前已无 CodeDeck 接管残留',
+    }
+  },
+
   async probeAgentConnection(params: {
     providerId: string
     protocol: string
@@ -2284,17 +2342,17 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.17',
-      latestVersion: mockUpgrade ? '0.1.18' : '0.1.17',
+      currentVersion: '0.1.18',
+      latestVersion: mockUpgrade ? '0.1.19' : '0.1.18',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck',
-      notes: 'CodeDeck v0.1.18\n• 持续优化应用内一键静默升级体验',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.18_x64-setup.exe' : 'CodeDeck_0.1.17_x64-setup.exe',
+      notes: 'CodeDeck v0.1.19\n• 持续优化应用内一键静默升级体验',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.19_x64-setup.exe' : 'CodeDeck_0.1.18_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.18_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.19_x64-setup.exe'
         : null,
-      assetSizeBytes: mockUpgrade ? 11_300_000 : 0,
+      assetSizeBytes: mockUpgrade ? 12_200_000 : 0,
       publishedAt: new Date().toISOString(),
     }
   },
@@ -2421,6 +2479,8 @@ export interface SystemPreferences {
   closeToTray: boolean
   autoCheckUpdates: boolean
   preferChinaMirror: boolean
+  restoreCodexOnExit: boolean
+  manageCodexModelCatalog: boolean
   customCacheDir: string | null
   customHttpProxy: string | null
 }
@@ -2455,6 +2515,8 @@ export const DEFAULT_SYSTEM_PREFS: SystemPreferences = {
   closeToTray: true,
   autoCheckUpdates: true,
   preferChinaMirror: true,
+  restoreCodexOnExit: true,
+  manageCodexModelCatalog: true,
   customCacheDir: null,
   customHttpProxy: null,
 }

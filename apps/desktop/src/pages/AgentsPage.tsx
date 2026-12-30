@@ -14,10 +14,11 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react'
-import { ipc, type AuthState, type EnvDoctorReport } from '@/lib/ipc'
+import { ipc, type AuthState, type CodexOwnershipStatus, type EnvDoctorReport } from '@/lib/ipc'
 import { useI18n } from '@/lib/i18n'
 import { OfficialDownloadModal } from '@/components/OfficialDownloadModal'
 import { KeyModelCatalogModal } from '@/components/KeyModelCatalogModal'
+import { CodexExternalGuardModal } from '@/components/CodexExternalGuardModal'
 import type { ConfigSnapshot, DetectedAgentStatus, ProviderConfig, ProxyStatus } from '@codedeck/shared/types'
 
 interface AgentsPageProps {
@@ -58,6 +59,12 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   const [doctor, setDoctor] = useState<EnvDoctorReport | null>(null)
   const [installingRt, setInstallingRt] = useState<string | null>(null)
   const [catalogModalOpen, setCatalogModalOpen] = useState(false)
+  const [externalGuard, setExternalGuard] = useState<{
+    mode: 'launch' | 'apply'
+    item: DetectedAgentStatus
+    status: CodexOwnershipStatus
+  } | null>(null)
+  const [cleaningGuard, setCleaningGuard] = useState(false)
 
   useEffect(() => {
     if (activeProviderId && providers.some((p) => p.id === activeProviderId)) {
@@ -110,7 +117,20 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
       })
   }, [agents, filter, search])
 
-  const handleLaunch = async (item: DetectedAgentStatus) => {
+  const handleLaunch = async (item: DetectedAgentStatus, bypassExternalGuard = false) => {
+    const isCodexTool = item.adapter.id === 'codex' || item.adapter.id === 'chatgpt-app'
+    if (item.adapter.config.format !== 'none' && isCodexTool && !bypassExternalGuard) {
+      try {
+        const ownership = await ipc.inspectCodexOwnership()
+        if (ownership.ownership === 'external') {
+          setExternalGuard({ mode: 'launch', item, status: ownership })
+          return
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+
     setBusyId(item.adapter.id)
     try {
       let configApplied = false
@@ -183,7 +203,20 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
     }
   }
 
-  const handleApplyConfig = async (item: DetectedAgentStatus) => {
+  const handleApplyConfig = async (item: DetectedAgentStatus, bypassExternalGuard = false) => {
+    const isCodexTool = item.adapter.id === 'codex' || item.adapter.id === 'chatgpt-app'
+    if (isCodexTool && !bypassExternalGuard) {
+      try {
+        const ownership = await ipc.inspectCodexOwnership()
+        if (ownership.ownership === 'external') {
+          setExternalGuard({ mode: 'apply', item, status: ownership })
+          return
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+
     setBusyId(`cfg-${item.adapter.id}`)
     try {
       await ipc.applyAgentConfig({
@@ -461,6 +494,34 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
         onClose={() => setDownloadTarget(null)}
         onStartDirectInstall={handleDirectInstall}
         onToast={onToast}
+      />
+
+      <CodexExternalGuardModal
+        status={externalGuard?.status ?? null}
+        busy={cleaningGuard}
+        onCancel={() => setExternalGuard(null)}
+        onCleanResidualsOnly={async () => {
+          setCleaningGuard(true)
+          try {
+            const res = await ipc.releaseCodexTakeover(true)
+            onToast(res.summary, 'success')
+            setExternalGuard(null)
+          } catch (err) {
+            onToast(String(err), 'error')
+          } finally {
+            setCleaningGuard(false)
+          }
+        }}
+        onConfirmTakeover={() => {
+          const pending = externalGuard
+          setExternalGuard(null)
+          if (!pending) return
+          if (pending.mode === 'launch') {
+            void handleLaunch(pending.item, true)
+          } else {
+            void handleApplyConfig(pending.item, true)
+          }
+        }}
       />
 
       {/* Hidden-by-default Runtime Prerequisite Modal */}

@@ -1933,10 +1933,15 @@ pub fn apply_agent_config_with_live_catalog(
         .or_else(|| adapter.config.default_model.clone());
 
     let is_codex_adapter = matches!(adapter.id.as_str(), "codex" | "chatgpt-app");
+    let manage_codex_catalog = if is_codex_adapter {
+        crate::system_settings::load_preferences(db).manage_codex_model_catalog
+    } else {
+        false
+    };
     let is_66code_endpoint = resolved_scope == "66code-official"
         || resolved_scope.starts_with("66code-key:")
         || base_url.contains("66code.cc");
-    let codex_catalog_entries = if is_codex_adapter {
+    let codex_catalog_entries = if is_codex_adapter && manage_codex_catalog {
         if let Some(live_list) = live_codex_override.filter(|v| !v.is_empty()) {
             // Live-probed models from the active API Key are authoritative!
             // If `effective_model` is not supported by this Key, auto-switch to the Key's default model.
@@ -2046,6 +2051,8 @@ pub fn apply_agent_config_with_live_catalog(
     }
     let snapshot_payload = encode_multi_snapshot(&snapshot_entries)?;
 
+    let mut codex_pending_takeover_state: Option<CodexTakeoverState> = None;
+
     let (next_content, companion_writes): (String, Vec<(PathBuf, String)>) = match adapter.id.as_str() {
         "claude-code" | "claude-app" => {
             let settings_out = build_claude_code_config(&previous, &effective_base, api_key, effective_model.as_deref())?;
@@ -2060,19 +2067,22 @@ pub fn apply_agent_config_with_live_catalog(
             (settings_out, writes)
         }
         "codex" | "chatgpt-app" => {
-            let old_auth_txt = existing_companions
+            let auth_entry = existing_companions
                 .iter()
-                .find(|(p, _)| p.file_name().and_then(|n| n.to_str()) == Some("auth.json"))
-                .map(|(_, txt)| txt.as_str())
-                .unwrap_or("");
+                .find(|(p, _)| p.file_name().and_then(|n| n.to_str()) == Some("auth.json"));
+            let old_auth_txt = auth_entry.map(|(_, txt)| txt.as_str()).unwrap_or("");
+            let prior_auth_exists = auth_entry.is_some_and(|(p, _)| p.exists());
             let has_official_login = codex_auth_has_official_login(old_auth_txt);
             let history_providers = cfg_path
                 .parent()
                 .map(discover_codex_history_provider_ids)
                 .unwrap_or_default();
 
-            let catalog_json_opt =
-                crate::model_catalog::build_codex_model_catalog_json(&codex_catalog_entries);
+            let catalog_json_opt = if manage_codex_catalog {
+                crate::model_catalog::build_codex_model_catalog_json(&codex_catalog_entries)
+            } else {
+                None
+            };
             let catalog_file_path_str = if catalog_json_opt.is_some() {
                 cfg_path.parent().map(|d| {
                     d.join(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME)
@@ -2100,6 +2110,15 @@ pub fn apply_agent_config_with_live_catalog(
                 default_effort,
                 catalog_has_max,
             )?;
+            codex_pending_takeover_state = Some(prepare_codex_takeover_state(
+                db,
+                &previous,
+                old_auth_txt,
+                prior_auth_exists,
+                has_official_login,
+                &toml_out,
+                &effective_base,
+            ));
             let mut writes = Vec::new();
             for (p, old_txt) in &existing_companions {
                 let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -2225,6 +2244,18 @@ pub fn apply_agent_config_with_live_catalog(
             }
         }
         return Err(err);
+    }
+
+    if let Some(takeover_state) = codex_pending_takeover_state {
+        save_codex_takeover_state(db, &takeover_state);
+    }
+    if is_codex_adapter && !manage_codex_catalog {
+        if let Some(dir) = cfg_path.parent() {
+            let stale_catalog = dir.join(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME);
+            if stale_catalog.exists() {
+                let _ = std::fs::remove_file(stale_catalog);
+            }
+        }
     }
 
     // Codex Desktop v0.180+ hides the "max" reasoning effort by default in its UI unless
@@ -2966,7 +2997,7 @@ pub(crate) fn build_codex_toml_config_full(
     } else if table
         .get("model_catalog_json")
         .and_then(|v| v.as_str())
-        .is_some_and(|p| p.ends_with(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME))
+        .is_some_and(is_codedeck_catalog_path)
     {
         // Only remove CodeDeck's own catalog pointer if catalog was cleared; never delete user-owned catalogs
         table.remove("model_catalog_json");
@@ -3071,6 +3102,625 @@ pub(crate) fn build_codex_toml_config_full(
     }
 
     toml::to_string_pretty(&table).map_err(|e| e.to_string())
+}
+
+const CODEX_TAKEOVER_STATE_SETTING_KEY: &str = "codex_takeover_state_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexTakeoverState {
+    pub active: bool,
+    pub had_model_provider: Option<String>,
+    pub had_model: Option<String>,
+    pub had_model_catalog_json: Option<String>,
+    pub had_model_reasoning_effort: Option<String>,
+    pub had_custom_provider_toml: Option<String>,
+    pub managed_provider_ids: Vec<String>,
+    pub wrote_auth_apikey: bool,
+    pub prior_auth_exists: bool,
+    pub prior_auth_json: Option<String>,
+    pub applied_base_url: String,
+    pub applied_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexOwnershipStatus {
+    pub config_exists: bool,
+    pub config_path: String,
+    /// "none" | "official" | "codedeck" | "external"
+    pub ownership: String,
+    pub current_provider_id: Option<String>,
+    pub current_provider_name: Option<String>,
+    pub current_base_url: Option<String>,
+    pub current_model: Option<String>,
+    pub current_catalog_json: Option<String>,
+    pub has_codedeck_catalog_ref: bool,
+    pub codedeck_residual_providers: Vec<String>,
+    pub has_takeover_baseline: bool,
+    pub external_change_detected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexReleaseResult {
+    /// "restored_baseline" | "cleaned_residuals_only" | "already_clean"
+    pub action: String,
+    pub config_path: String,
+    pub preserved_external_provider: Option<String>,
+    pub removed_catalog_ref: bool,
+    pub removed_catalog_file: bool,
+    pub removed_providers: Vec<String>,
+    pub restored_auth_json: bool,
+    pub summary: String,
+}
+
+pub(crate) fn is_codedeck_catalog_path(path: &str) -> bool {
+    path.trim()
+        .to_ascii_lowercase()
+        .ends_with(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME)
+}
+
+pub(crate) fn is_codedeck_owned_provider_table(id: &str, tbl: &toml::Table) -> bool {
+    if id == "codedeck_66" {
+        return true;
+    }
+    if tbl
+        .get("name")
+        .and_then(|v| v.as_str())
+        .is_some_and(|n| n.starts_with("CodeDeck"))
+    {
+        return true;
+    }
+    if id == CODEX_PRIMARY_PROVIDER_ID {
+        let name_looks_ours = tbl
+            .get("name")
+            .and_then(|v| v.as_str())
+            .is_none_or(|n| n.starts_with("CodeDeck") || n.contains("66code"));
+        let url_looks_ours = tbl
+            .get("base_url")
+            .and_then(|v| v.as_str())
+            .is_some_and(|u| u.contains("66code.cc") || u.contains("127.0.0.1"));
+        if name_looks_ours && url_looks_ours {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_toml_currently_codedeck_owned(table: &toml::Table) -> bool {
+    let Some(pid) = table
+        .get("model_provider")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    if pid == "codedeck_66" {
+        return true;
+    }
+    table
+        .get("model_providers")
+        .and_then(|v| v.as_table())
+        .and_then(|m| m.get(pid))
+        .and_then(|v| v.as_table())
+        .is_some_and(|t| is_codedeck_owned_provider_table(pid, t))
+}
+
+fn collect_codedeck_provider_ids(table: &toml::Table) -> Vec<String> {
+    let Some(providers) = table.get("model_providers").and_then(|v| v.as_table()) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = providers
+        .iter()
+        .filter_map(|(k, v)| {
+            v.as_table()
+                .filter(|t| is_codedeck_owned_provider_table(k, t))
+                .map(|_| k.clone())
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+pub(crate) fn load_codex_takeover_state(db: &Database) -> Option<CodexTakeoverState> {
+    db.get_setting(CODEX_TAKEOVER_STATE_SETTING_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<CodexTakeoverState>(&raw).ok())
+}
+
+pub(crate) fn save_codex_takeover_state(db: &Database, state: &CodexTakeoverState) {
+    if let Ok(json) = serde_json::to_string(state) {
+        let _ = db.set_setting(CODEX_TAKEOVER_STATE_SETTING_KEY, &json);
+    }
+}
+
+pub(crate) fn clear_codex_takeover_state(db: &Database) {
+    let _ = db.delete_setting(CODEX_TAKEOVER_STATE_SETTING_KEY);
+}
+
+pub(crate) fn prepare_codex_takeover_state(
+    db: &Database,
+    previous_toml: &str,
+    previous_auth: &str,
+    prior_auth_exists: bool,
+    has_official_login: bool,
+    next_toml: &str,
+    applied_base_url: &str,
+) -> CodexTakeoverState {
+    let prev_table: toml::Table = if previous_toml.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        toml::from_str(previous_toml).unwrap_or_default()
+    };
+    let next_table: toml::Table = toml::from_str(next_toml).unwrap_or_default();
+    let prev_is_ours = is_toml_currently_codedeck_owned(&prev_table);
+    let next_managed = collect_codedeck_provider_ids(&next_table);
+    let now = chrono::Utc::now().timestamp();
+
+    // If CodeDeck already owns `config.toml` AND we already captured the true pre-takeover baseline,
+    // preserve that original baseline instead of overwriting it with CodeDeck's own prior write!
+    if prev_is_ours {
+        if let Some(mut existing) = load_codex_takeover_state(db).filter(|s| s.active) {
+            let mut merged: std::collections::BTreeSet<String> =
+                existing.managed_provider_ids.into_iter().collect();
+            for id in next_managed {
+                merged.insert(id);
+            }
+            existing.managed_provider_ids = merged.into_iter().collect();
+            existing.applied_base_url = applied_base_url.to_string();
+            existing.applied_at = now;
+            return existing;
+        }
+    }
+
+    let had_model_provider = if prev_is_ours {
+        None
+    } else {
+        prev_table
+            .get("model_provider")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let had_model = if prev_is_ours {
+        None
+    } else {
+        prev_table
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let had_model_catalog_json = prev_table
+        .get("model_catalog_json")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !is_codedeck_catalog_path(s));
+    let had_model_reasoning_effort = if prev_is_ours {
+        None
+    } else {
+        prev_table
+            .get("model_reasoning_effort")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let had_custom_provider_toml = prev_table
+        .get("model_providers")
+        .and_then(|v| v.as_table())
+        .and_then(|m| m.get(CODEX_PRIMARY_PROVIDER_ID))
+        .and_then(|v| v.as_table())
+        .filter(|t| !is_codedeck_owned_provider_table(CODEX_PRIMARY_PROVIDER_ID, t))
+        .and_then(|t| toml::to_string(t).ok());
+
+    let wrote_auth_apikey = !has_official_login;
+    let prior_auth_json = if wrote_auth_apikey && prior_auth_exists {
+        Some(previous_auth.to_string())
+    } else {
+        None
+    };
+
+    CodexTakeoverState {
+        active: true,
+        had_model_provider,
+        had_model,
+        had_model_catalog_json,
+        had_model_reasoning_effort,
+        had_custom_provider_toml,
+        managed_provider_ids: next_managed,
+        wrote_auth_apikey,
+        prior_auth_exists,
+        prior_auth_json,
+        applied_base_url: applied_base_url.to_string(),
+        applied_at: now,
+    }
+}
+
+pub fn inspect_codex_config_ownership(db: &Database) -> CodexOwnershipStatus {
+    inspect_codex_config_ownership_at(db, &expand_path("~/.codex"))
+}
+
+pub(crate) fn inspect_codex_config_ownership_at(
+    db: &Database,
+    codex_dir: &Path,
+) -> CodexOwnershipStatus {
+    let config_path = codex_dir.join("config.toml");
+    let config_path_str = config_path.to_string_lossy().to_string();
+    let has_takeover_baseline = load_codex_takeover_state(db).is_some_and(|s| s.active);
+
+    let raw = match read_optional_utf8_file(&config_path) {
+        Ok(Some(txt)) => txt,
+        _ => {
+            return CodexOwnershipStatus {
+                config_exists: false,
+                config_path: config_path_str,
+                ownership: "none".into(),
+                current_provider_id: None,
+                current_provider_name: None,
+                current_base_url: None,
+                current_model: None,
+                current_catalog_json: None,
+                has_codedeck_catalog_ref: false,
+                codedeck_residual_providers: Vec::new(),
+                has_takeover_baseline,
+                external_change_detected: false,
+            };
+        }
+    };
+
+    let table: toml::Table = toml::from_str(&raw).unwrap_or_default();
+    let current_provider_id = table
+        .get("model_provider")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let current_model = table
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let current_catalog_json = table
+        .get("model_catalog_json")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let has_codedeck_catalog_ref = current_catalog_json
+        .as_deref()
+        .is_some_and(is_codedeck_catalog_path);
+    let codedeck_residual_providers = collect_codedeck_provider_ids(&table);
+
+    let active_provider_tbl = current_provider_id.as_deref().and_then(|pid| {
+        table
+            .get("model_providers")
+            .and_then(|v| v.as_table())
+            .and_then(|m| m.get(pid))
+            .and_then(|v| v.as_table())
+    });
+    let current_provider_name = active_provider_tbl
+        .and_then(|t| t.get("name"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let current_base_url = active_provider_tbl
+        .and_then(|t| t.get("base_url"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let ownership = match current_provider_id.as_deref() {
+        None | Some("openai") => "official",
+        Some(_) if is_toml_currently_codedeck_owned(&table) => "codedeck",
+        Some(_) => "external",
+    };
+
+    let external_change_detected = ownership == "external"
+        && (has_takeover_baseline
+            || has_codedeck_catalog_ref
+            || !codedeck_residual_providers.is_empty());
+
+    CodexOwnershipStatus {
+        config_exists: true,
+        config_path: config_path_str,
+        ownership: ownership.into(),
+        current_provider_id,
+        current_provider_name,
+        current_base_url,
+        current_model,
+        current_catalog_json,
+        has_codedeck_catalog_ref,
+        codedeck_residual_providers,
+        has_takeover_baseline,
+        external_change_detected,
+    }
+}
+
+/// Ownership-verified surgical release / restoration of CodeDeck's Codex takeover.
+/// - When `model_provider` is still CodeDeck-owned (and `only_if_external == false`), restores
+///   the exact pre-takeover `model_provider`, `model`, `model_catalog_json`, `model_reasoning_effort`,
+///   any prior third-party `[model_providers.custom]`, and non-OAuth `auth.json`, removing all
+///   CodeDeck provider tables and `codedeck-model-catalog.json`.
+/// - When an external tool (e.g. Cockpit Tools or CC Switch) has ALREADY changed `model_provider`,
+///   NEVER overwrites their `model_provider`, `model`, `auth.json`, or provider tables; ONLY strips
+///   CodeDeck's stale `codedeck-model-catalog.json` reference/file and CodeDeck-owned `[model_providers.*]`.
+pub fn release_codex_takeover(
+    db: &Database,
+    only_if_external: bool,
+) -> Result<CodexReleaseResult, String> {
+    release_codex_takeover_at(db, &expand_path("~/.codex"), only_if_external)
+}
+
+pub(crate) fn release_codex_takeover_at(
+    db: &Database,
+    codex_dir: &Path,
+    only_if_external: bool,
+) -> Result<CodexReleaseResult, String> {
+    let config_path = codex_dir.join("config.toml");
+    let config_path_str = config_path.to_string_lossy().to_string();
+    let catalog_file = codex_dir.join(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME);
+
+    let Some(raw) = read_optional_utf8_file(&config_path)? else {
+        clear_codex_takeover_state(db);
+        let mut removed_catalog_file = false;
+        if catalog_file.exists() && std::fs::remove_file(&catalog_file).is_ok() {
+            removed_catalog_file = true;
+        }
+        return Ok(CodexReleaseResult {
+            action: "already_clean".into(),
+            config_path: config_path_str,
+            preserved_external_provider: None,
+            removed_catalog_ref: false,
+            removed_catalog_file,
+            removed_providers: Vec::new(),
+            restored_auth_json: false,
+            summary: "未检测到 Codex 配置文件，无需恢复".into(),
+        });
+    };
+
+    let mut table: toml::Table = if raw.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        toml::from_str(&raw).map_err(|e| format!("解析 Codex config.toml 失败，已取消修改: {e}"))?
+    };
+
+    let is_current_ours = is_toml_currently_codedeck_owned(&table);
+    let cur_provider_id = table
+        .get("model_provider")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    // When `only_if_external` is set (e.g. user disabled restore_codex_on_exit), leave active
+    // CodeDeck direct configs intact, but STILL clean up stale CodeDeck residuals if another tool took over!
+    if only_if_external && is_current_ours {
+        return Ok(CodexReleaseResult {
+            action: "already_clean".into(),
+            config_path: config_path_str,
+            preserved_external_provider: None,
+            removed_catalog_ref: false,
+            removed_catalog_file: false,
+            removed_providers: Vec::new(),
+            restored_auth_json: false,
+            summary: "当前仍为 CodeDeck 直连模式且未开启退出还原，已保留配置".into(),
+        });
+    }
+
+    let ledger = load_codex_takeover_state(db);
+    let mut changed = false;
+    let mut removed_catalog_ref = false;
+    let mut removed_providers: Vec<String> = Vec::new();
+    let mut restored_auth_json = false;
+
+    // 1. Clean or restore `model_catalog_json` ONLY when it points to CodeDeck's own catalog file
+    if table
+        .get("model_catalog_json")
+        .and_then(|v| v.as_str())
+        .is_some_and(is_codedeck_catalog_path)
+    {
+        if is_current_ours {
+            if let Some(orig_cat) = ledger
+                .as_ref()
+                .and_then(|l| l.had_model_catalog_json.as_deref())
+                .filter(|s| !s.trim().is_empty() && !is_codedeck_catalog_path(s))
+            {
+                table.insert(
+                    "model_catalog_json".into(),
+                    toml::Value::String(orig_cat.to_string()),
+                );
+            } else {
+                table.remove("model_catalog_json");
+            }
+        } else {
+            // External tool or official Codex is active: strip CodeDeck's stale global catalog ref
+            table.remove("model_catalog_json");
+        }
+        removed_catalog_ref = true;
+        changed = true;
+    }
+
+    // 2. Remove ONLY CodeDeck-owned `[model_providers.*]` tables (never remove third-party providers!)
+    let mut should_remove_providers_section = false;
+    if let Some(providers_tbl) = table.get_mut("model_providers").and_then(|v| v.as_table_mut()) {
+        let keys_to_remove: Vec<String> = providers_tbl
+            .iter()
+            .filter_map(|(k, v)| {
+                v.as_table()
+                    .filter(|t| is_codedeck_owned_provider_table(k, t))
+                    .map(|_| k.clone())
+            })
+            .collect();
+        for k in keys_to_remove {
+            providers_tbl.remove(&k);
+            removed_providers.push(k);
+            changed = true;
+        }
+        removed_providers.sort();
+
+        // If CodeDeck previously overwrote a third-party `[model_providers.custom]` (e.g. CC Switch),
+        // restore it cleanly when releasing our own active takeover!
+        if is_current_ours {
+            if let Some(orig_custom_toml) = ledger
+                .as_ref()
+                .and_then(|l| l.had_custom_provider_toml.as_deref())
+            {
+                if let Ok(orig_tbl) = toml::from_str::<toml::Table>(orig_custom_toml) {
+                    providers_tbl.insert(
+                        CODEX_PRIMARY_PROVIDER_ID.into(),
+                        toml::Value::Table(orig_tbl),
+                    );
+                    changed = true;
+                }
+            }
+        }
+
+        if providers_tbl.is_empty() {
+            should_remove_providers_section = true;
+        }
+    }
+    if should_remove_providers_section {
+        table.remove("model_providers");
+        changed = true;
+    }
+
+    // 3. Restore top-level `model_provider`, `model`, `model_reasoning_effort` ONLY when CodeDeck still owns config
+    if is_current_ours {
+        if let Some(ref l) = ledger {
+            match l.had_model_provider.as_deref().filter(|s| !s.is_empty()) {
+                Some(orig) => {
+                    table.insert("model_provider".into(), toml::Value::String(orig.to_string()));
+                }
+                None => {
+                    table.remove("model_provider");
+                }
+            }
+            match l.had_model.as_deref().filter(|s| !s.is_empty()) {
+                Some(orig) => {
+                    table.insert("model".into(), toml::Value::String(orig.to_string()));
+                }
+                None => {
+                    table.remove("model");
+                }
+            }
+            match l
+                .had_model_reasoning_effort
+                .as_deref()
+                .filter(|s| !s.is_empty())
+            {
+                Some(orig) => {
+                    table.insert(
+                        "model_reasoning_effort".into(),
+                        toml::Value::String(orig.to_string()),
+                    );
+                }
+                None => {
+                    table.remove("model_reasoning_effort");
+                }
+            }
+        } else {
+            // Upgrading from <= v0.1.17 with no baseline ledger: return cleanly to Codex native defaults
+            table.remove("model_provider");
+            table.remove("model");
+            table.remove("model_reasoning_effort");
+        }
+        changed = true;
+    }
+
+    if changed {
+        let out = toml::to_string_pretty(&table).map_err(|e| e.to_string())?;
+        atomic_write(&config_path, &out)?;
+    }
+
+    // 4. Delete `~/.codex/codedeck-model-catalog.json` AFTER config.toml no longer points to it
+    let still_refs_codedeck_catalog = table
+        .get("model_catalog_json")
+        .and_then(|v| v.as_str())
+        .is_some_and(is_codedeck_catalog_path);
+    let mut removed_catalog_file = false;
+    if !still_refs_codedeck_catalog && catalog_file.exists() {
+        if std::fs::remove_file(&catalog_file).is_ok() {
+            removed_catalog_file = true;
+        }
+    }
+
+    // 5. Clean/restore `~/.codex/auth.json` ONLY when CodeDeck still owned config AND never touch official OAuth!
+    if is_current_ours {
+        let auth_path = codex_dir.join("auth.json");
+        let cur_auth = read_optional_utf8_file(&auth_path)?.unwrap_or_default();
+        if !codex_auth_has_official_login(&cur_auth) {
+            if let Some(ref l) = ledger {
+                if l.wrote_auth_apikey {
+                    if l.prior_auth_exists {
+                        if let Some(ref orig_auth) = l.prior_auth_json {
+                            atomic_write(&auth_path, orig_auth)?;
+                            restored_auth_json = true;
+                        }
+                    } else if auth_path.exists() {
+                        let _ = std::fs::remove_file(&auth_path);
+                        restored_auth_json = true;
+                    }
+                }
+            } else if auth_path.exists() {
+                if let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(&cur_auth) {
+                    if obj.get("auth_mode").and_then(Value::as_str) == Some("apikey") {
+                        obj.remove("OPENAI_API_KEY");
+                        obj.remove("auth_mode");
+                        if obj.is_empty() {
+                            let _ = std::fs::remove_file(&auth_path);
+                        } else if let Ok(out) = serde_json::to_string_pretty(&Value::Object(obj)) {
+                            atomic_write(&auth_path, &out)?;
+                        }
+                        restored_auth_json = true;
+                    }
+                }
+            }
+        }
+    }
+
+    clear_codex_takeover_state(db);
+
+    let preserved_external_provider = if !is_current_ours {
+        cur_provider_id
+            .as_deref()
+            .filter(|p| *p != "openai")
+            .map(str::to_string)
+    } else {
+        None
+    };
+
+    let (action, summary) = if is_current_ours {
+        (
+            "restored_baseline".to_string(),
+            "已解除 CodeDeck 接管并恢复 Codex 原生/接管前默认配置".to_string(),
+        )
+    } else if removed_catalog_ref || removed_catalog_file || !removed_providers.is_empty() {
+        let ext_label = preserved_external_provider
+            .as_deref()
+            .unwrap_or("官方/默认");
+        (
+            "cleaned_residuals_only".to_string(),
+            format!(
+                "已清理 CodeDeck 残留模型目录与节点，完整保留当前外部服务商（{ext_label}）"
+            ),
+        )
+    } else {
+        (
+            "already_clean".to_string(),
+            "Codex 当前已无 CodeDeck 接管残留".to_string(),
+        )
+    };
+
+    Ok(CodexReleaseResult {
+        action,
+        config_path: config_path_str,
+        preserved_external_provider,
+        removed_catalog_ref,
+        removed_catalog_file,
+        removed_providers,
+        restored_auth_json,
+        summary,
+    })
 }
 
 #[cfg(test)]
@@ -3220,7 +3870,6 @@ fn build_generic_toml_config(
     table.insert("codedeck_provider".into(), toml::Value::Table(provider));
     toml::to_string_pretty(&table).map_err(|e| e.to_string())
 }
-
 fn merge_dotenv_vars(existing_env: &str, updates: &[(&str, String)]) -> String {
     let mut seen_keys = std::collections::HashSet::new();
     let mut out_lines: Vec<String> = Vec::new();
@@ -3322,7 +3971,6 @@ fn build_kimi_toml_config(
     }
     toml::to_string_pretty(&table).map_err(|e| e.to_string())
 }
-
 fn build_goose_yaml_config(base_url: &str, api_key: &str, model: Option<&str>) -> String {
     let m = model.unwrap_or("claude-sonnet-5-5");
     format!(
@@ -4415,5 +5063,315 @@ wire_api = "responses"
             effs,
             vec!["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
         );
+    }
+
+    #[test]
+    fn codex_takeover_release_restores_native_official_and_preserves_oauth() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_at(&dir.path().join("test.db")).unwrap();
+        let codex_dir = dir.path().join(".codex");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+
+        let official_auth = r#"{"tokens":{"access_token":"oauth-live-token","refresh_token":"oauth-refresh"}}"#;
+        std::fs::write(codex_dir.join("auth.json"), official_auth).unwrap();
+        let orig_cfg = "[desktop]\nmigratedFollowUpQueueToSteer = true\n";
+        std::fs::write(codex_dir.join("config.toml"), orig_cfg).unwrap();
+
+        let catalog_path = codex_dir.join(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME);
+        let catalog_path_str = catalog_path.to_string_lossy().to_string();
+        let next_toml = build_codex_toml_config_full(
+            orig_cfg,
+            "https://api.66code.cc/v1",
+            "sk-66code-test",
+            Some("gpt-6.3-astra-lite"),
+            true,
+            &[],
+            Some(&catalog_path_str),
+            Some("ultra"),
+            true,
+        )
+        .unwrap();
+        let state = prepare_codex_takeover_state(
+            &db,
+            orig_cfg,
+            official_auth,
+            true,
+            true,
+            &next_toml,
+            "https://api.66code.cc/v1",
+        );
+        std::fs::write(codex_dir.join("config.toml"), &next_toml).unwrap();
+        std::fs::write(&catalog_path, r#"{"models":[]}"#).unwrap();
+        save_codex_takeover_state(&db, &state);
+
+        let status = inspect_codex_config_ownership_at(&db, &codex_dir);
+        assert_eq!(status.ownership, "codedeck");
+        assert!(status.has_codedeck_catalog_ref);
+        assert!(status.has_takeover_baseline);
+        assert!(!status.external_change_detected);
+
+        let released = release_codex_takeover_at(&db, &codex_dir, false).unwrap();
+        assert_eq!(released.action, "restored_baseline");
+        assert!(released.removed_catalog_ref);
+        assert!(released.removed_catalog_file);
+        assert!(!catalog_path.exists());
+        assert!(!released.restored_auth_json);
+        assert_eq!(std::fs::read_to_string(codex_dir.join("auth.json")).unwrap(), official_auth);
+
+        let after: toml::Table =
+            toml::from_str(&std::fs::read_to_string(codex_dir.join("config.toml")).unwrap())
+                .unwrap();
+        assert!(after.get("model_provider").is_none());
+        assert!(after.get("model").is_none());
+        assert!(after.get("model_catalog_json").is_none());
+        assert!(after.get("model_reasoning_effort").is_none());
+        assert!(after.get("model_providers").is_none());
+        assert_eq!(
+            after["desktop"]["migratedFollowUpQueueToSteer"].as_bool(),
+            Some(true)
+        );
+
+        // Idempotent second release
+        let second = release_codex_takeover_at(&db, &codex_dir, false).unwrap();
+        assert_eq!(second.action, "already_clean");
+    }
+
+    #[test]
+    fn codex_external_cockpit_switch_cleans_only_codedeck_residuals_without_clobbering() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_at(&dir.path().join("test.db")).unwrap();
+        let codex_dir = dir.path().join(".codex");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+
+        let catalog_path = codex_dir.join(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME);
+        let catalog_path_str = catalog_path.to_string_lossy().to_string();
+
+        // 1. CodeDeck writes config with catalog + bridge providers
+        let cd_toml = build_codex_toml_config_full(
+            "",
+            "https://api.66code.cc/v1",
+            "sk-66code-test",
+            Some("gpt-6.3-astra"),
+            false,
+            &["rkshadow".into(), "shep_api".into(), "codedeck_66".into()],
+            Some(&catalog_path_str),
+            Some("ultra"),
+            false,
+        )
+        .unwrap();
+        let state = prepare_codex_takeover_state(
+            &db,
+            "",
+            "",
+            false,
+            false,
+            &cd_toml,
+            "https://api.66code.cc/v1",
+        );
+        std::fs::write(codex_dir.join("config.toml"), &cd_toml).unwrap();
+        std::fs::write(&catalog_path, r#"{"models":[{"slug":"gpt-6.3-astra"}]}"#).unwrap();
+        save_codex_takeover_state(&db, &state);
+
+        // 2. Cockpit switches `model_provider` to `codex_local_access` (`sub.xiiqtg.vip`)
+        //    WITHOUT touching `model_catalog_json` (exact bug scenario!)
+        let mut tbl: toml::Table = toml::from_str(&cd_toml).unwrap();
+        tbl.insert("model_provider".into(), toml::Value::String("codex_local_access".into()));
+        tbl.insert("model".into(), toml::Value::String("gpt-6.2-sol".into()));
+        let mut cockpit_p = toml::Table::new();
+        cockpit_p.insert("name".into(), toml::Value::String("sub.xiiqtg.vip".into()));
+        cockpit_p.insert("base_url".into(), toml::Value::String("https://sub.xiiqtg.vip".into()));
+        cockpit_p.insert("experimental_bearer_token".into(), toml::Value::String("sk-cockpit".into()));
+        tbl["model_providers"]
+            .as_table_mut()
+            .unwrap()
+            .insert("codex_local_access".into(), toml::Value::Table(cockpit_p));
+        std::fs::write(codex_dir.join("config.toml"), toml::to_string_pretty(&tbl).unwrap()).unwrap();
+
+        // 3. Ownership inspector detects external switch + stale CodeDeck catalog
+        let status = inspect_codex_config_ownership_at(&db, &codex_dir);
+        assert_eq!(status.ownership, "external");
+        assert_eq!(status.current_provider_id.as_deref(), Some("codex_local_access"));
+        assert_eq!(status.current_base_url.as_deref(), Some("https://sub.xiiqtg.vip"));
+        assert!(status.has_codedeck_catalog_ref);
+        assert!(status.external_change_detected);
+        assert!(status.codedeck_residual_providers.contains(&"custom".to_string()));
+        assert!(status.codedeck_residual_providers.contains(&"rkshadow".to_string()));
+
+        // 4. Even with `only_if_external = true`, CodeDeck sweeps stale catalog & CodeDeck bridges
+        //    while preserving Cockpit's `codex_local_access` 100% untouched!
+        let released = release_codex_takeover_at(&db, &codex_dir, true).unwrap();
+        assert_eq!(released.action, "cleaned_residuals_only");
+        assert_eq!(released.preserved_external_provider.as_deref(), Some("codex_local_access"));
+        assert!(released.removed_catalog_ref);
+        assert!(released.removed_catalog_file);
+        assert!(!catalog_path.exists());
+
+        let after: toml::Table =
+            toml::from_str(&std::fs::read_to_string(codex_dir.join("config.toml")).unwrap())
+                .unwrap();
+        assert_eq!(after["model_provider"].as_str(), Some("codex_local_access"));
+        assert_eq!(after["model"].as_str(), Some("gpt-6.2-sol"));
+        assert!(after.get("model_catalog_json").is_none());
+        let providers = after["model_providers"].as_table().unwrap();
+        assert!(providers.contains_key("codex_local_access"));
+        assert_eq!(
+            providers["codex_local_access"]["base_url"].as_str(),
+            Some("https://sub.xiiqtg.vip")
+        );
+        assert!(!providers.contains_key("custom"));
+        assert!(!providers.contains_key("codedeck_66"));
+        assert!(!providers.contains_key("rkshadow"));
+        assert!(!providers.contains_key("shep_api"));
+    }
+
+    #[test]
+    fn codex_alternating_cockpit_to_codedeck_repeated_apply_restores_cockpit_and_cc_switch() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_at(&dir.path().join("test.db")).unwrap();
+        let codex_dir = dir.path().join(".codex");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+
+        // Part A: Cockpit -> CodeDeck (applied twice) -> Exit restores exact Cockpit baseline
+        let cockpit_toml = r#"
+model = "gpt-6.2-sol"
+model_provider = "codex_local_access"
+model_catalog_json = 'C:\Users\Pice\.codex\cockpit-catalog.json'
+model_reasoning_effort = "high"
+
+[model_providers.codex_local_access]
+name = "sub.xiiqtg.vip"
+base_url = "https://sub.xiiqtg.vip"
+experimental_bearer_token = "sk-cockpit"
+wire_api = "responses"
+"#;
+        std::fs::write(codex_dir.join("config.toml"), cockpit_toml).unwrap();
+        let cd_cat = codex_dir.join(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME);
+        let cd_cat_str = cd_cat.to_string_lossy().to_string();
+
+        // First CodeDeck apply captures Cockpit baseline
+        let apply1 = build_codex_toml_config_full(
+            cockpit_toml,
+            "https://api.66code.cc/v1",
+            "sk-66-1",
+            Some("gpt-6.3-astra"),
+            false,
+            &[],
+            Some(&cd_cat_str),
+            Some("ultra"),
+            false,
+        )
+        .unwrap();
+        let st1 = prepare_codex_takeover_state(
+            &db,
+            cockpit_toml,
+            "",
+            false,
+            false,
+            &apply1,
+            "https://api.66code.cc/v1",
+        );
+        save_codex_takeover_state(&db, &st1);
+        std::fs::write(codex_dir.join("config.toml"), &apply1).unwrap();
+        std::fs::write(codex_dir.join("auth.json"), build_codex_auth_json("", "sk-66-1").unwrap()).unwrap();
+        std::fs::write(&cd_cat, "{}").unwrap();
+
+        // Second CodeDeck apply MUST keep original Cockpit baseline (not overwrite with CodeDeck!)
+        let apply2 = build_codex_toml_config_full(
+            &apply1,
+            "https://api.66code.cc/v1",
+            "sk-66-2",
+            Some("gpt-6.3-astra-lite"),
+            false,
+            &[],
+            Some(&cd_cat_str),
+            Some("max"),
+            false,
+        )
+        .unwrap();
+        let st2 = prepare_codex_takeover_state(
+            &db,
+            &apply1,
+            &std::fs::read_to_string(codex_dir.join("auth.json")).unwrap(),
+            true,
+            false,
+            &apply2,
+            "https://api.66code.cc/v1",
+        );
+        assert_eq!(st2.had_model_provider.as_deref(), Some("codex_local_access"));
+        assert_eq!(st2.had_model.as_deref(), Some("gpt-6.2-sol"));
+        assert!(!st2.prior_auth_exists);
+        save_codex_takeover_state(&db, &st2);
+        std::fs::write(codex_dir.join("config.toml"), &apply2).unwrap();
+
+        // Exit with restore_codex_on_exit = false (only_if_external = true) preserves active CodeDeck
+        let keep = release_codex_takeover_at(&db, &codex_dir, true).unwrap();
+        assert_eq!(keep.action, "already_clean");
+
+        // Exit with restore_codex_on_exit = true restores Cockpit baseline + removes synthetic auth.json
+        let restored = release_codex_takeover_at(&db, &codex_dir, false).unwrap();
+        assert_eq!(restored.action, "restored_baseline");
+        assert!(restored.restored_auth_json);
+        assert!(!codex_dir.join("auth.json").exists());
+        assert!(!cd_cat.exists());
+        let after: toml::Table =
+            toml::from_str(&std::fs::read_to_string(codex_dir.join("config.toml")).unwrap())
+                .unwrap();
+        assert_eq!(after["model_provider"].as_str(), Some("codex_local_access"));
+        assert_eq!(after["model"].as_str(), Some("gpt-6.2-sol"));
+        assert_eq!(
+            after["model_catalog_json"].as_str(),
+            Some(r"C:\Users\Pice\.codex\cockpit-catalog.json")
+        );
+        assert_eq!(after["model_reasoning_effort"].as_str(), Some("high"));
+        assert!(!after["model_providers"].as_table().unwrap().contains_key("custom"));
+
+        // Part B: CC Switch custom provider -> CodeDeck -> Exit restores CC Switch `[model_providers.custom]`
+        let ccswitch_toml = r#"
+model = "gpt-6.1-sol"
+model_provider = "custom"
+
+[model_providers.custom]
+name = "CCSwitch Relay"
+base_url = "https://ccswitch.example/v1"
+experimental_bearer_token = "sk-ccswitch"
+wire_api = "responses"
+"#;
+        std::fs::write(codex_dir.join("config.toml"), ccswitch_toml).unwrap();
+        let cd_over_cc = build_codex_toml_config_full(
+            ccswitch_toml,
+            "https://api.66code.cc/v1",
+            "sk-66-3",
+            Some("gpt-6.3-astra"),
+            false,
+            &[],
+            Some(&cd_cat_str),
+            Some("high"),
+            false,
+        )
+        .unwrap();
+        let st_cc = prepare_codex_takeover_state(
+            &db,
+            ccswitch_toml,
+            "",
+            false,
+            false,
+            &cd_over_cc,
+            "https://api.66code.cc/v1",
+        );
+        assert!(st_cc.had_custom_provider_toml.is_some());
+        save_codex_takeover_state(&db, &st_cc);
+        std::fs::write(codex_dir.join("config.toml"), &cd_over_cc).unwrap();
+
+        let rel_cc = release_codex_takeover_at(&db, &codex_dir, false).unwrap();
+        assert_eq!(rel_cc.action, "restored_baseline");
+        let after_cc: toml::Table =
+            toml::from_str(&std::fs::read_to_string(codex_dir.join("config.toml")).unwrap())
+                .unwrap();
+        assert_eq!(after_cc["model_provider"].as_str(), Some("custom"));
+        assert_eq!(after_cc["model"].as_str(), Some("gpt-6.1-sol"));
+        assert!(after_cc.get("model_catalog_json").is_none());
+        let custom_tbl = after_cc["model_providers"]["custom"].as_table().unwrap();
+        assert_eq!(custom_tbl["name"].as_str(), Some("CCSwitch Relay"));
+        assert_eq!(custom_tbl["base_url"].as_str(), Some("https://ccswitch.example/v1"));
     }
 }

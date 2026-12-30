@@ -482,6 +482,16 @@ impl LocalProxyState {
         let mut failed_map: HashMap<String, String> = HashMap::new();
         let mut failed_msgs = Vec::new();
         for (aid, snap_id) in existing_map {
+            // External-config protection: if another tool (e.g. Cockpit Tools / CC Switch)
+            // already switched Codex's `model_provider` away from CodeDeck, NEVER clobber
+            // their config with an old whole-file snapshot — only clean CodeDeck residuals!
+            if matches!(aid.as_str(), "codex" | "chatgpt-app") {
+                let status = crate::agent_registry::inspect_codex_config_ownership(&self.db);
+                if status.ownership == "external" {
+                    let _ = crate::agent_registry::release_codex_takeover(&self.db, true);
+                    continue;
+                }
+            }
             if let Err(e) = restore_config_snapshot(&self.db, &snap_id) {
                 failed_map.insert(aid, snap_id);
                 failed_msgs.push(e);

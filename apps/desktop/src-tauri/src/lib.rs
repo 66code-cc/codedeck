@@ -1196,9 +1196,10 @@ async fn apply_agent_config_cmd(
     }
 
     // For Codex / ChatGPT Desktop: live-probe the active API Key's REAL `/models` list right before
-    // writing `codedeck-model-catalog.json` so switching keys ALWAYS produces the exact callable
-    // models of the selected key (with zero stale models from previous keys or wrong groups)!
-    let live_codex_catalog = if matches!(agent_id.as_str(), "codex" | "chatgpt-app") {
+    // writing `codedeck-model-catalog.json` (when model catalog management is enabled) so switching
+    // keys ALWAYS produces the exact callable models of the selected key!
+    let manage_codex_catalog = system_settings::load_preferences(&state.db).manage_codex_model_catalog;
+    let live_codex_catalog = if matches!(agent_id.as_str(), "codex" | "chatgpt-app") && manage_codex_catalog {
         let fmt = if provider.api_format != "auto" {
             Some(provider.api_format.as_str())
         } else {
@@ -1279,6 +1280,21 @@ fn restore_config_snapshot_cmd(
     snapshot_id: String,
 ) -> Result<String, String> {
     agent_registry::restore_config_snapshot(&state.db, &snapshot_id)
+}
+
+#[tauri::command]
+fn inspect_codex_ownership_cmd(
+    state: State<'_, AppState>,
+) -> agent_registry::CodexOwnershipStatus {
+    agent_registry::inspect_codex_config_ownership(&state.db)
+}
+
+#[tauri::command]
+fn release_codex_takeover_cmd(
+    state: State<'_, AppState>,
+    only_if_external: Option<bool>,
+) -> Result<agent_registry::CodexReleaseResult, String> {
+    agent_registry::release_codex_takeover(&state.db, only_if_external.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -1838,6 +1854,7 @@ pub fn run() {
     let db_for_archiver = Arc::clone(&db);
     let db_for_boot = Arc::clone(&db);
     let db_for_window = Arc::clone(&db);
+    let db_for_exit = Arc::clone(&db);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -1880,7 +1897,7 @@ pub fn run() {
 
             // System Tray setup for lightweight always-on control tower
             let show_i = MenuItem::with_id(app, "show", "打开 CodeDeck", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "彻底退出并还原直连配置", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "彻底退出并恢复默认配置", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
 
             let _tray = TrayIconBuilder::new()
@@ -1896,7 +1913,7 @@ pub fn run() {
                     }
                     "quit" => {
                         let st = app_handle.state::<AppState>();
-                        st.proxy.restore_direct_on_exit();
+                        handle_app_exit_cleanup(&st.db, &st.proxy);
                         app_handle.exit(0);
                     }
                     _ => {}
@@ -1970,6 +1987,8 @@ pub fn run() {
             apply_agent_config_cmd,
             list_config_snapshots,
             restore_config_snapshot_cmd,
+            inspect_codex_ownership_cmd,
+            release_codex_takeover_cmd,
             probe_agent_connection,
             import_custom_adapter_cmd,
             get_proxy_status,
@@ -2031,9 +2050,16 @@ pub fn run() {
         .expect("error while building CodeDeck")
         .run(move |_app_handle, event| {
             if let tauri::RunEvent::Exit = event {
-                let _ = proxy_for_exit.restore_direct_on_exit();
+                handle_app_exit_cleanup(&db_for_exit, &proxy_for_exit);
             }
         });
+}
+
+fn handle_app_exit_cleanup(db: &Database, proxy: &LocalProxyState) {
+    let _ = proxy.restore_direct_on_exit();
+    let prefs = system_settings::load_preferences(db);
+    let only_if_external = !prefs.restore_codex_on_exit;
+    let _ = agent_registry::release_codex_takeover(db, only_if_external);
 }
 
 #[cfg(test)]

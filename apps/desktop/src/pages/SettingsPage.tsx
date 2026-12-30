@@ -25,6 +25,7 @@ import {
 import {
   ipc,
   type AccentPreset,
+  type CodexOwnershipStatus,
   type StorageOverview,
   type SystemPreferences,
   type ThemeMode,
@@ -131,6 +132,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [cleaningCache, setCleaningCache] = useState(false)
   const [compactingDb, setCompactingDb] = useState(false)
   const [rescanning, setRescanning] = useState(false)
+  const [codexStatus, setCodexStatus] = useState<CodexOwnershipStatus | null>(null)
+  const [releasingCodex, setReleasingCodex] = useState(false)
 
   // Custom proxy draft input
   const [proxyInput, setProxyInput] = useState(prefs.customHttpProxy || '')
@@ -157,11 +160,35 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   }, [onToast])
 
+  const refreshCodexStatus = useCallback(async () => {
+    try {
+      setCodexStatus(await ipc.inspectCodexOwnership())
+    } catch {
+      // ignore inspection error
+    }
+  }, [])
+
   useEffect(() => {
     if (section === 'storage' && !storage) {
       void refreshStorage()
     }
-  }, [section, storage, refreshStorage])
+    if (section === 'general') {
+      void refreshCodexStatus()
+    }
+  }, [section, storage, refreshStorage, refreshCodexStatus])
+
+  const handleReleaseCodex = async () => {
+    setReleasingCodex(true)
+    try {
+      const res = await ipc.releaseCodexTakeover(false)
+      await refreshCodexStatus()
+      onToast(res.summary, 'success')
+    } catch (err) {
+      onToast(pick(`恢复 Codex 配置失败：${String(err)}`, `Failed to restore Codex config: ${String(err)}`), 'error')
+    } finally {
+      setReleasingCodex(false)
+    }
+  }
 
   const handlePickCacheDir = async () => {
     try {
@@ -298,7 +325,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   }
 
-  const currentVersion = updateInfo?.currentVersion || '0.1.17'
+  const currentVersion = updateInfo?.currentVersion || '0.1.18'
 
   return (
     <div className="h-full flex flex-col overflow-hidden bg-surface-0">
@@ -731,6 +758,98 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     checked={prefs.preferChinaMirror}
                     onChange={(v) => void onUpdatePrefs({ preferChinaMirror: v })}
                   />
+                </section>
+
+                <section className="surface-card px-6 py-4 flex flex-col gap-1">
+                  <div className="flex items-start justify-between gap-4 pb-2">
+                    <div className="min-w-0 flex-1">
+                      <h2 className="text-[15px] font-semibold text-fg">
+                        {pick('Codex 配置接管与多工具兼容', 'Codex Takeover & Compatibility')}
+                      </h2>
+                      <p className="text-[12px] text-fg-secondary mt-0.5">
+                        {pick(
+                          '控制 CodeDeck 对 ~/.codex/config.toml 的接管范围，与 Cockpit / CC Switch 或官方账号切换互不污染',
+                          'Manage how CodeDeck writes ~/.codex/config.toml so switching to other tools leaves zero residuals',
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={releasingCodex}
+                      onClick={() => void handleReleaseCodex()}
+                      className="btn-secondary !h-8 !px-3 text-[12px] shrink-0"
+                    >
+                      <RotateCcw size={12} className={releasingCodex ? 'animate-spin' : ''} />
+                      <span>
+                        {releasingCodex
+                          ? pick('处理中...', 'Restoring...')
+                          : codexStatus?.ownership === 'external'
+                            ? pick('清理残留目录与节点', 'Clean Residuals Only')
+                            : pick('恢复 Codex 原生配置', 'Restore Codex Default')}
+                      </span>
+                    </button>
+                  </div>
+
+                  {codexStatus && (
+                    <div
+                      className="mb-1 px-3.5 py-2.5 rounded-[9px] flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                      style={{ background: 'var(--bg-2)', border: '1px solid var(--border-subtle)' }}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{
+                            background:
+                              codexStatus.ownership === 'codedeck'
+                                ? 'var(--brand)'
+                                : codexStatus.externalChangeDetected
+                                  ? 'var(--warning-text)'
+                                  : 'var(--success-text)',
+                          }}
+                        />
+                        <span className="text-fg font-medium truncate">
+                          {codexStatus.ownership === 'codedeck'
+                            ? pick('当前状态：由 CodeDeck 接管中', 'Status: Managed by CodeDeck')
+                            : codexStatus.ownership === 'external'
+                              ? pick(
+                                  `当前状态：由外部工具接管（${codexStatus.currentProviderName || codexStatus.currentProviderId || '第三方'}）`,
+                                  `Status: External (${codexStatus.currentProviderName || codexStatus.currentProviderId || '3rd-party'})`,
+                                )
+                              : pick('当前状态：Codex 原生默认（无接管残留）', 'Status: Native Codex Default (Clean)')}
+                        </span>
+                      </div>
+                      {(codexStatus.hasCodedeckCatalogRef || codexStatus.codedeckResidualProviders.length > 0) &&
+                        codexStatus.ownership !== 'codedeck' && (
+                          <span
+                            className="text-[11px] font-medium px-2 py-0.5 rounded-full"
+                            style={{ background: 'var(--warning-soft)', color: 'var(--warning-text)' }}
+                          >
+                            {pick('检测到残留模型目录/节点，可点右上角清理', 'Stale CodeDeck catalog detected')}
+                          </span>
+                        )}
+                    </div>
+                  )}
+
+                  <div className="divide-subtle">
+                    <ToggleRow
+                      title={pick('退出 CodeDeck 时自动恢复 Codex 默认配置', 'Restore Codex Config on Exit')}
+                      desc={pick(
+                        '最小化到托盘保持 66code 接管；彻底退出时自动还原接管前配置（若已被外部工具切走，则仅清理 CodeDeck 残留不覆盖对方）',
+                        'Minimizing to tray keeps CodeDeck active; fully quitting restores pre-takeover config without overwriting external tools',
+                      )}
+                      checked={prefs.restoreCodexOnExit}
+                      onChange={(v) => void onUpdatePrefs({ restoreCodexOnExit: v })}
+                    />
+                    <ToggleRow
+                      title={pick('接管 Codex 自定义模型目录', 'Manage Codex Model Catalog')}
+                      desc={pick(
+                        '写入 codedeck-model-catalog.json 以展示全档位模型并解锁完整思考深度；关闭后只写标准接口地址，完全不改模型目录',
+                        'Write codedeck-model-catalog.json to expose custom tiers & reasoning levels; turn off to keep Codex native model catalog',
+                      )}
+                      checked={prefs.manageCodexModelCatalog}
+                      onChange={(v) => void onUpdatePrefs({ manageCodexModelCatalog: v })}
+                    />
+                  </div>
                 </section>
 
                 <section className="surface-card p-6">
