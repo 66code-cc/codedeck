@@ -14,6 +14,7 @@ pub const CODEDECK_UA: &str = "CodeDeck/0.1.12 (Desktop; MIT; +https://github.co
 pub const DEFAULT_66CODE_API: &str = "https://api.66code.cc";
 pub const DEFAULT_66CODE_WEB: &str = "https://www.66code.cc";
 const KEYRING_SERVICE: &str = "cc.66code.codedeck";
+pub const CACHED_USER_SETTING_KEY: &str = "sixsixcode_cached_user_v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +26,20 @@ pub struct AuthStateView {
     pub selected_key_id: Option<i64>,
     #[serde(default)]
     pub keychain_fallback_warning: bool,
+    #[serde(default)]
+    pub cached: bool,
+    #[serde(default)]
+    pub auth_expired: bool,
+}
+
+/// Returns `true` when an `/auth/me` error is a transient network/server issue
+/// (so we keep the cached logged-in session instead of bouncing to LoginScreen),
+/// and `false` only on explicit HTTP 401/403 authentication rejection.
+pub fn should_keep_session_on_auth_error(err: &str) -> bool {
+    let trimmed = err.trim();
+    !(trimmed.starts_with("HTTP 401:")
+        || trimmed.starts_with("HTTP 403:")
+        || trimmed == "未登录 66code 账号，请先登录")
 }
 
 pub struct AccountVault {
@@ -189,6 +204,72 @@ impl AccountVault {
         self.read_secret("66code:access_token")
     }
 
+    pub fn save_cached_user(&self, db: &Database, user: &Value) {
+        if !user.is_object() {
+            return;
+        }
+        // Only cache non-secret display profile fields (never persist tokens or secrets here)
+        if let Ok(json_str) = serde_json::to_string(user) {
+            let _ = db.set_setting(CACHED_USER_SETTING_KEY, &json_str);
+        }
+    }
+
+    pub fn load_cached_user(&self, db: &Database) -> Option<Value> {
+        db.get_setting(CACHED_USER_SETTING_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(|v| v.is_object())
+    }
+
+    pub fn clear_cached_user(&self, db: &Database) {
+        let _ = db.delete_setting(CACHED_USER_SETTING_KEY);
+    }
+
+    /// Zero-network instant startup auth snapshot from Keychain/memory cache + SQLite.
+    pub fn build_cached_auth_state(&self, db: &Database) -> AuthStateView {
+        let api_base = self.api_base(db);
+        let web_base = self.web_base(db);
+        let selected_key_id = db
+            .get_setting("sixsixcode_selected_key_id")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<i64>().ok());
+        let keychain_fallback_warning = self.is_using_fallback_storage();
+
+        if self.get_access_token().is_none() {
+            self.clear_cached_user(db);
+            return AuthStateView {
+                logged_in: false,
+                user: None,
+                api_base,
+                web_base,
+                selected_key_id: None,
+                keychain_fallback_warning,
+                cached: false,
+                auth_expired: false,
+            };
+        }
+
+        let cached_user = self.load_cached_user(db);
+        AuthStateView {
+            logged_in: true,
+            user: cached_user,
+            api_base,
+            web_base,
+            selected_key_id,
+            keychain_fallback_warning,
+            cached: true,
+            auth_expired: false,
+        }
+    }
+
+    /// Pre-warm OS Keychain token reads into memory cache on a background thread during app boot.
+    pub fn prewarm_token_cache(&self) {
+        let _ = self.read_secret("66code:access_token");
+        let _ = self.read_secret("66code:refresh_token");
+    }
+
     pub fn save_tokens(&self, access_token: &str, refresh_token: Option<&str>) -> Result<(), String> {
         self.store_secret("66code:access_token", access_token)?;
         if let Some(rt) = refresh_token {
@@ -211,10 +292,11 @@ impl AccountVault {
         let _ = db.clear_66code_provider_binding();
     }
 
-    /// P0-1: Full logout cleanup — revokes local tokens + selected key + builtin 66code provider binding.
+    /// P0-1: Full logout cleanup — revokes local tokens + selected key + cached profile + builtin 66code provider binding.
     pub fn clear_66code_session_binding(&self, db: &Database) {
         self.clear_tokens();
         self.clear_selected_66code_key(db);
+        self.clear_cached_user(db);
     }
 
     pub async fn api_request(
@@ -310,6 +392,11 @@ impl AccountVault {
         if let Some(at) = data.get("access_token").and_then(|v| v.as_str()) {
             let rt = data.get("refresh_token").and_then(|v| v.as_str());
             self.save_tokens(at, rt)?;
+            if let Some(user) = data.get("user").filter(|v| v.is_object()) {
+                self.save_cached_user(db, user);
+            } else {
+                self.clear_cached_user(db);
+            }
         }
         Ok(data)
     }
@@ -327,6 +414,11 @@ impl AccountVault {
         if let Some(at) = data.get("access_token").and_then(|v| v.as_str()) {
             let rt = data.get("refresh_token").and_then(|v| v.as_str());
             self.save_tokens(at, rt)?;
+            if let Some(user) = data.get("user").filter(|v| v.is_object()) {
+                self.save_cached_user(db, user);
+            } else {
+                self.clear_cached_user(db);
+            }
         }
         Ok(data)
     }
@@ -407,6 +499,11 @@ impl AccountVault {
                                             let at = d.get("access_token")?.as_str()?.to_string();
                                             let rt = d.get("refresh_token").and_then(|v| v.as_str()).map(str::to_string);
                                             vault.clear_selected_66code_key(&db);
+                                            if let Some(user) = d.get("user").filter(|v| v.is_object()) {
+                                                vault.save_cached_user(&db, user);
+                                            } else {
+                                                vault.clear_cached_user(&db);
+                                            }
                                             vault.save_tokens(&at, rt.as_deref()).ok()
                                         })
                                         .is_some()
@@ -680,4 +777,60 @@ async fn parse_sub2api_envelope_from_response(
         }
     }
     Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn instant_cached_auth_snapshot_roundtrips_and_clears_on_logout() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_at(&dir.path().join("auth_cache.db")).unwrap();
+        let vault = AccountVault::new_isolated(dir.path()).unwrap();
+
+        // Empty state -> logged out immediately
+        let empty = vault.build_cached_auth_state(&db);
+        assert!(!empty.logged_in);
+        assert!(empty.user.is_none());
+
+        // Save token + user profile snapshot -> instant zero-network logged-in state
+        vault.save_tokens("tok_access_1", Some("tok_refresh_1")).unwrap();
+        vault.save_cached_user(
+            &db,
+            &json!({ "id": 7, "email": "u@66code.cc", "username": "u7", "balance": 88.5 }),
+        );
+        db.set_setting("sixsixcode_selected_key_id", "42").unwrap();
+
+        let snap = vault.build_cached_auth_state(&db);
+        assert!(snap.logged_in);
+        assert!(snap.cached);
+        assert!(!snap.auth_expired);
+        assert_eq!(snap.selected_key_id, Some(42));
+        assert_eq!(snap.user.as_ref().unwrap()["email"], "u@66code.cc");
+        // Verify cached setting contains zero tokens
+        let raw_setting = db.get_setting(CACHED_USER_SETTING_KEY).unwrap().unwrap();
+        assert!(!raw_setting.contains("tok_access_1"));
+        assert!(!raw_setting.contains("tok_refresh_1"));
+
+        // Logout clears token + cached profile + key binding
+        vault.clear_66code_session_binding(&db);
+        let after = vault.build_cached_auth_state(&db);
+        assert!(!after.logged_in);
+        assert!(after.user.is_none());
+        assert!(db.get_setting(CACHED_USER_SETTING_KEY).unwrap().is_none());
+    }
+
+    #[test]
+    fn transient_network_errors_preserve_cached_session_while_401_403_expire_it() {
+        assert!(should_keep_session_on_auth_error(
+            "请求 66code 失败 (/auth/me): error sending request for url"
+        ));
+        assert!(should_keep_session_on_auth_error("HTTP 502: Bad Gateway"));
+        assert!(should_keep_session_on_auth_error("HTTP 503: Service Unavailable"));
+        assert!(!should_keep_session_on_auth_error("HTTP 401: invalid token"));
+        assert!(!should_keep_session_on_auth_error("HTTP 403: forbidden"));
+        assert!(!should_keep_session_on_auth_error("未登录 66code 账号，请先登录"));
+    }
 }

@@ -1,7 +1,14 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { ipc, SEEDED_PLAZA_ITEMS, type ProtocolDiagnosticEvent } from './ipc'
+import {
+  clearLocalAuthSnapshot,
+  ipc,
+  readLocalAuthSnapshot,
+  SEEDED_PLAZA_ITEMS,
+  writeLocalAuthSnapshot,
+  type ProtocolDiagnosticEvent,
+} from './ipc'
 import { I18nProvider } from './i18n'
 import {
   getIncidentTitleZh,
@@ -84,5 +91,51 @@ describe('CodeDeck desktop IPC & adapter integration', () => {
     expect(html).toContain('80.0 KB')
     expect(html).not.toContain('previous_response_id is only supported')
     expect(html).not.toContain('SECRET_PROMPT_CANARY')
+  })
+
+  it('persists only non-secret auth snapshot in localStorage and clears cleanly on logout', () => {
+    const store = new Map<string, string>()
+    const origWin = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = {
+      location: { search: '' },
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v)
+        },
+        removeItem: (k: string) => {
+          store.delete(k)
+        },
+      },
+    }
+    try {
+      expect(readLocalAuthSnapshot()).toBeNull()
+      writeLocalAuthSnapshot({
+        loggedIn: true,
+        user: {
+          id: 9,
+          email: 'fast@66code.cc',
+          username: 'fast_user',
+          role: 'user',
+          balance: 42.5,
+          concurrency: 20,
+          status: 'active',
+        },
+        apiBase: 'https://api.66code.cc',
+        webBase: 'https://www.66code.cc',
+        selectedKeyId: 12,
+      })
+      const snap = readLocalAuthSnapshot()
+      expect(snap?.loggedIn).toBe(true)
+      expect(snap?.cached).toBe(true)
+      expect(snap?.user?.email).toBe('fast@66code.cc')
+      expect(snap?.selectedKeyId).toBe(12)
+      // Ensure clearing removes everything
+      clearLocalAuthSnapshot()
+      expect(readLocalAuthSnapshot()).toBeNull()
+      expect(store.size).toBe(0)
+    } finally {
+      ;(globalThis as { window?: unknown }).window = origWin
+    }
   })
 })

@@ -14,8 +14,13 @@ import { SessionsPage } from '@/pages/SessionsPage'
 import { AccountPage } from '@/pages/AccountPage'
 import { SettingsPage } from '@/pages/SettingsPage'
 import {
+  clearLocalAuthSnapshot,
   DEFAULT_SYSTEM_PREFS,
   ipc,
+  readLocalAuthSnapshot,
+  readLocalCloudSpend,
+  writeLocalAuthSnapshot,
+  writeLocalCloudSpend,
   type AuthState,
   type ProtocolDiagnosticEvent,
   type SystemPreferences,
@@ -75,9 +80,11 @@ export const App: React.FC = () => {
   )
   const [skippedLogin, setSkippedLogin] = useState(false)
 
-  const [auth, setAuth] = useState<AuthState | null>(null)
+  const [auth, setAuth] = useState<AuthState | null>(() => readLocalAuthSnapshot())
   const [proxy, setProxy] = useState<ProxyStatus | null>(null)
-  const [cloudTodaySpend, setCloudTodaySpend] = useState<number | null>(null)
+  const [cloudTodaySpend, setCloudTodaySpend] = useState<number | null>(() =>
+    readLocalCloudSpend(),
+  )
   const [agents, setAgents] = useState<DetectedAgentStatus[]>(INITIAL_BUILTIN_AGENTS)
   const [agentsDetecting, setAgentsDetecting] = useState(true)
   const [providers, setProviders] = useState<ProviderConfig[]>([])
@@ -106,6 +113,7 @@ export const App: React.FC = () => {
     const st = await ipc.getAuthState()
     setAuth(st)
     if (st.loggedIn) {
+      writeLocalAuthSnapshot(st)
       void ipc
         .get66codeUsageDashboard()
         .then((dash) => {
@@ -116,13 +124,20 @@ export const App: React.FC = () => {
               : typeof dash.today_cost === 'number'
                 ? dash.today_cost
                 : null
-          if (raw !== null) setCloudTodaySpend(raw)
+          if (raw !== null) {
+            setCloudTodaySpend(raw)
+            writeLocalCloudSpend(raw)
+          }
         })
         .catch(() => {})
     } else {
+      clearLocalAuthSnapshot()
       setCloudTodaySpend(null)
+      if (st.authExpired) {
+        pushToast('登录状态已过期，请重新登录', 'info')
+      }
     }
-  }, [])
+  }, [pushToast])
 
   const refreshProxy = useCallback(async () => {
     setProxy(await ipc.getProxyStatus())
@@ -294,9 +309,29 @@ export const App: React.FC = () => {
         setPrefs(effective)
       })
       .catch(() => {})
-    void Promise.all([refreshAuth(), refreshProxy(), refreshProviders(), refreshProtocolIncidents()]).finally(() => {
+    // Instant boot (<10ms): hydrate cached auth snapshot from SQLite/Keychain with zero network blocking,
+    // then silently revalidate `/auth/me` (with auto-refresh) in the background!
+    const cachedAuthPromise = ipc
+      .getCachedAuthState()
+      .then((snap) => {
+        setAuth((prev) => {
+          // Never overwrite a fresher live `/auth/me` result that already resolved
+          if (prev && prev.cached === false) return prev
+          return snap
+        })
+        if (snap.loggedIn) {
+          writeLocalAuthSnapshot(snap)
+        } else {
+          clearLocalAuthSnapshot()
+          setCloudTodaySpend(null)
+        }
+      })
+      .catch(() => {})
+
+    void Promise.all([cachedAuthPromise, refreshProxy(), refreshProviders(), refreshProtocolIncidents()]).finally(() => {
       setBootChecked(true)
     })
+    void refreshAuth().catch(() => {})
     void refreshAgents(false).catch(() => {})
     const updateTimer = setTimeout(() => {
       if (autoCheck) {
@@ -368,7 +403,7 @@ export const App: React.FC = () => {
       }
     }
     if (!target || !target.hasUpdate) {
-      pushToast(`当前已是最新版本 v${target?.currentVersion || '0.1.19'}`, 'success')
+      pushToast(`当前已是最新版本 v${target?.currentVersion || '0.1.20'}`, 'success')
       return
     }
     if (target.assetUrl && target.assetName) {
@@ -537,14 +572,18 @@ export const App: React.FC = () => {
           onOpenFeedback={() => setFeedbackOpen(true)}
           onComplete={async (loginUser) => {
             if (loginUser) {
-              setAuth((prev) => ({
+              const nextAuth: AuthState = {
                 loggedIn: true,
                 user: loginUser,
-                apiBase: prev?.apiBase || 'https://api.66code.cc',
-                webBase: prev?.webBase || 'https://www.66code.cc',
-                selectedKeyId: prev?.selectedKeyId ?? null,
-                keychainFallbackWarning: prev?.keychainFallbackWarning,
-              }))
+                apiBase: auth?.apiBase || 'https://api.66code.cc',
+                webBase: auth?.webBase || 'https://www.66code.cc',
+                selectedKeyId: auth?.selectedKeyId ?? null,
+                keychainFallbackWarning: auth?.keychainFallbackWarning,
+                cached: false,
+                authExpired: false,
+              }
+              setAuth(nextAuth)
+              writeLocalAuthSnapshot(nextAuth)
               void refreshProviders()
               // Skip redundant /auth/me & expensive agent re-scan on login for instant transition!
               setForceLoginScreen(false)

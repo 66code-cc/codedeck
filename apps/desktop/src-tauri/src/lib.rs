@@ -45,6 +45,11 @@ pub struct AppState {
 // ==================== 66code Account & BYOK Commands ====================
 
 #[tauri::command]
+fn get_cached_auth_state(state: State<'_, AppState>) -> AuthStateView {
+    state.vault.build_cached_auth_state(&state.db)
+}
+
+#[tauri::command]
 async fn get_auth_state(state: State<'_, AppState>) -> Result<AuthStateView, String> {
     let api_base = state.vault.api_base(&state.db);
     let web_base = state.vault.web_base(&state.db);
@@ -55,6 +60,7 @@ async fn get_auth_state(state: State<'_, AppState>) -> Result<AuthStateView, Str
 
     let keychain_fallback_warning = state.vault.is_using_fallback_storage();
     if state.vault.get_access_token().is_none() {
+        state.vault.clear_cached_user(&state.db);
         return Ok(AuthStateView {
             logged_in: false,
             user: None,
@@ -62,6 +68,8 @@ async fn get_auth_state(state: State<'_, AppState>) -> Result<AuthStateView, Str
             web_base,
             selected_key_id: None,
             keychain_fallback_warning,
+            cached: false,
+            auth_expired: false,
         });
     }
 
@@ -70,22 +78,48 @@ async fn get_auth_state(state: State<'_, AppState>) -> Result<AuthStateView, Str
         .api_request(&state.db, reqwest::Method::GET, "/auth/me", None, true)
         .await
     {
-        Ok(user) => Ok(AuthStateView {
-            logged_in: true,
-            user: Some(user),
-            api_base,
-            web_base,
-            selected_key_id,
-            keychain_fallback_warning,
-        }),
-        Err(_) => Ok(AuthStateView {
-            logged_in: false,
-            user: None,
-            api_base,
-            web_base,
-            selected_key_id: None,
-            keychain_fallback_warning,
-        }),
+        Ok(user) => {
+            state.vault.save_cached_user(&state.db, &user);
+            Ok(AuthStateView {
+                logged_in: true,
+                user: Some(user),
+                api_base,
+                web_base,
+                selected_key_id,
+                keychain_fallback_warning,
+                cached: false,
+                auth_expired: false,
+            })
+        }
+        Err(err) => {
+            if account_vault::should_keep_session_on_auth_error(&err) {
+                // Transient offline / timeout / 5xx: keep cached session seamlessly!
+                Ok(AuthStateView {
+                    logged_in: true,
+                    user: state.vault.load_cached_user(&state.db),
+                    api_base,
+                    web_base,
+                    selected_key_id,
+                    keychain_fallback_warning,
+                    cached: true,
+                    auth_expired: false,
+                })
+            } else {
+                // Explicit 401/403 after refresh failed: clear session & signal authExpired
+                state.vault.clear_66code_session_binding(&state.db);
+                state.proxy.invalidate_provider_sessions("66code-official");
+                Ok(AuthStateView {
+                    logged_in: false,
+                    user: None,
+                    api_base,
+                    web_base,
+                    selected_key_id: None,
+                    keychain_fallback_warning,
+                    cached: false,
+                    auth_expired: true,
+                })
+            }
+        }
     }
 }
 
@@ -1945,6 +1979,7 @@ pub fn run() {
 
     let proxy_for_boot = Arc::clone(&proxy);
     let proxy_for_exit = Arc::clone(&proxy);
+    let vault_for_prewarm = Arc::clone(&vault);
     let db_for_archiver = Arc::clone(&db);
     let db_for_boot = Arc::clone(&db);
     let db_for_window = Arc::clone(&db);
@@ -1962,6 +1997,11 @@ pub fn run() {
             pty,
         })
         .setup(move |app| {
+            // Pre-warm OS Keychain tokens into memory cache immediately on a background thread
+            std::thread::spawn(move || {
+                vault_for_prewarm.prewarm_token_cache();
+            });
+
             // Attach Tauri AppHandle so proxy can emit real-time sanitized `protocol:incident` events
             proxy_for_boot.attach_app_handle(app.handle().clone());
 
@@ -2043,6 +2083,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_cached_auth_state,
             get_auth_state,
             login_66code,
             login_66code_2fa,

@@ -47,6 +47,9 @@ export const isTauriRuntime = (): boolean =>
 
 export const PLAZA_DEFAULT_BASE = 'https://api.66code.cc'
 
+export const AUTH_SNAPSHOT_STORAGE_KEY = 'codedeck.auth.snapshot.v1'
+export const CLOUD_SPEND_STORAGE_KEY = 'codedeck.cloud_today_spend.v1'
+
 export interface AuthState {
   loggedIn: boolean
   user: SixSixCodeUser | null
@@ -54,6 +57,88 @@ export interface AuthState {
   webBase: string
   selectedKeyId: number | null
   keychainFallbackWarning?: boolean
+  cached?: boolean
+  authExpired?: boolean
+}
+
+export function readLocalAuthSnapshot(): AuthState | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null
+  if (new URLSearchParams(window.location.search).get('screen') === 'login') return null
+  try {
+    const raw = window.localStorage.getItem(AUTH_SNAPSHOT_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<AuthState>
+    if (!parsed || parsed.loggedIn !== true) return null
+    return {
+      loggedIn: true,
+      user: parsed.user ?? null,
+      apiBase: typeof parsed.apiBase === 'string' && parsed.apiBase ? parsed.apiBase : 'https://api.66code.cc',
+      webBase: typeof parsed.webBase === 'string' && parsed.webBase ? parsed.webBase : 'https://www.66code.cc',
+      selectedKeyId: typeof parsed.selectedKeyId === 'number' ? parsed.selectedKeyId : null,
+      cached: true,
+      authExpired: false,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function writeLocalAuthSnapshot(st: AuthState): void {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    if (!st.loggedIn) {
+      window.localStorage.removeItem(AUTH_SNAPSHOT_STORAGE_KEY)
+      window.localStorage.removeItem(CLOUD_SPEND_STORAGE_KEY)
+      return
+    }
+    // Strictly non-secret display fields only — never persist tokens or API keys in localStorage
+    const safe: AuthState = {
+      loggedIn: true,
+      user: st.user,
+      apiBase: st.apiBase,
+      webBase: st.webBase,
+      selectedKeyId: st.selectedKeyId,
+      cached: true,
+    }
+    window.localStorage.setItem(AUTH_SNAPSHOT_STORAGE_KEY, JSON.stringify(safe))
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
+
+export function clearLocalAuthSnapshot(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    window.localStorage.removeItem(AUTH_SNAPSHOT_STORAGE_KEY)
+    window.localStorage.removeItem(CLOUD_SPEND_STORAGE_KEY)
+  } catch {
+    // ignore
+  }
+}
+
+export function readLocalCloudSpend(): number | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null
+  try {
+    const raw = window.localStorage.getItem(CLOUD_SPEND_STORAGE_KEY)
+    if (raw === null) return null
+    const num = Number(raw)
+    return Number.isFinite(num) && num >= 0 ? num : null
+  } catch {
+    return null
+  }
+}
+
+export function writeLocalCloudSpend(yuan: number | null): void {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    if (yuan === null || !Number.isFinite(yuan)) {
+      window.localStorage.removeItem(CLOUD_SPEND_STORAGE_KEY)
+    } else {
+      window.localStorage.setItem(CLOUD_SPEND_STORAGE_KEY, String(yuan))
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export interface SixSixCodeGroup {
@@ -769,6 +854,18 @@ export const ipc = {
   },
 
   // ---- Account & 66code ----
+  async getCachedAuthState(): Promise<AuthState> {
+    if (isTauriRuntime()) return invoke('get_cached_auth_state')
+    return {
+      loggedIn: previewState.loggedIn,
+      user: previewState.loggedIn ? previewState.user : null,
+      apiBase: 'https://api.66code.cc',
+      webBase: 'https://www.66code.cc',
+      selectedKeyId: previewState.selectedKeyId,
+      cached: true,
+    }
+  },
+
   async getAuthState(): Promise<AuthState> {
     if (isTauriRuntime()) return invoke('get_auth_state')
     return {
@@ -799,6 +896,7 @@ export const ipc = {
   },
 
   async logout66code(): Promise<void> {
+    clearLocalAuthSnapshot()
     if (isTauriRuntime()) return invoke('logout_66code')
     previewState.loggedIn = false
     previewState.selectedKeyId = null as unknown as number
@@ -2342,17 +2440,17 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.19',
-      latestVersion: mockUpgrade ? '0.1.20' : '0.1.19',
+      currentVersion: '0.1.20',
+      latestVersion: mockUpgrade ? '0.1.21' : '0.1.20',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck.html',
-      notes: 'CodeDeck v0.1.20\n• 持续优化应用内一键静默升级体验',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.20_x64-setup.exe' : 'CodeDeck_0.1.19_x64-setup.exe',
+      notes: 'CodeDeck v0.1.21\n• 持续优化应用内一键静默升级体验',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.21_x64-setup.exe' : 'CodeDeck_0.1.20_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.20_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.21_x64-setup.exe'
         : null,
-      assetSizeBytes: mockUpgrade ? 12_600_000 : 0,
+      assetSizeBytes: mockUpgrade ? 13_000_000 : 0,
       publishedAt: new Date().toISOString(),
     }
   },
