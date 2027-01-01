@@ -2342,17 +2342,17 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.18',
-      latestVersion: mockUpgrade ? '0.1.19' : '0.1.18',
+      currentVersion: '0.1.19',
+      latestVersion: mockUpgrade ? '0.1.20' : '0.1.19',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
-      releaseUrl: 'https://www.66code.cc/codedeck',
-      notes: 'CodeDeck v0.1.19\n• 持续优化应用内一键静默升级体验',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.19_x64-setup.exe' : 'CodeDeck_0.1.18_x64-setup.exe',
+      releaseUrl: 'https://www.66code.cc/codedeck.html',
+      notes: 'CodeDeck v0.1.20\n• 持续优化应用内一键静默升级体验',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.20_x64-setup.exe' : 'CodeDeck_0.1.19_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.19_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.20_x64-setup.exe'
         : null,
-      assetSizeBytes: mockUpgrade ? 12_200_000 : 0,
+      assetSizeBytes: mockUpgrade ? 12_600_000 : 0,
       publishedAt: new Date().toISOString(),
     }
   },
@@ -2463,6 +2463,119 @@ export const ipc = {
     const selected = await openDialog({ directory: true, multiple: false, title })
     return typeof selected === 'string' ? selected : null
   },
+
+  // ---- Protocol Sanitizer, Integrity Repair & Redacted Diagnostics ----
+  async listProtocolDiagnostics(
+    limit = 50,
+    onlyUnresolved = false,
+  ): Promise<ProtocolDiagnosticEvent[]> {
+    if (isTauriRuntime()) {
+      return invoke('list_protocol_diagnostics_cmd', { limit, onlyUnresolved })
+    }
+    return []
+  },
+
+  async resolveProtocolIncident(id?: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('resolve_protocol_incident_cmd', { id: id ?? null })
+    }
+  },
+
+  async scanCodexSessionIntegrity(): Promise<CodexSessionIntegrityFile[]> {
+    if (isTauriRuntime()) {
+      return invoke('scan_codex_session_integrity_cmd')
+    }
+    return []
+  },
+
+  async repairCodexSessionHistory(targetPath?: string): Promise<CodexSessionRepairReport> {
+    if (isTauriRuntime()) {
+      return invoke('repair_codex_session_history_cmd', { targetPath: targetPath ?? null })
+    }
+    return {
+      scannedFiles: 0,
+      repairedFiles: 0,
+      convertedInjections: 0,
+      removedOrphans: 0,
+      backupPaths: [],
+      remainingViolations: 0,
+      itemsMeta: [],
+    }
+  },
+
+  async buildCleanSessionHandoff(targetPath?: string): Promise<CleanSessionHandoffResult> {
+    if (isTauriRuntime()) {
+      return invoke('build_clean_session_handoff_cmd', { targetPath: targetPath ?? null })
+    }
+    return {
+      sourcePath: null,
+      title: '新开干净会话',
+      summaryPrompt: '原会话因异常工具输出已停止重试，请基于此干净会话继续任务。',
+      keptTurns: 0,
+      skippedCorruptItems: 0,
+    }
+  },
+}
+
+export interface SanitizedItemMeta {
+  action: string
+  itemType: string
+  name?: string | null
+  namespace?: string | null
+  keys: string[]
+  callIdKind: string
+  outputType: string
+  outputLen: number
+}
+
+export interface ProtocolDiagnosticEvent {
+  id: string
+  ts: number
+  eventKind:
+    | 'sanitizer_hit'
+    | 'snapshot_repair'
+    | 'snapshot_rollback'
+    | 'http_400_breaker'
+    | 'model_case_normalized'
+    | 'history_repaired'
+  appVersion: string
+  agentId: string
+  clientUa: string
+  inputLen: number
+  bodyBytes: number
+  justCompacted: boolean
+  errorKind?: string | null
+  retryCount: number
+  itemsMeta: SanitizedItemMeta[]
+  summaryZh: string
+}
+
+export interface CodexSessionIntegrityFile {
+  path: string
+  fileName: string
+  totalLines: number
+  injectionWithoutCallId: number
+  orphanOrInvalidOutputs: number
+  healthyPairedOutputs: number
+  itemsMeta: SanitizedItemMeta[]
+}
+
+export interface CodexSessionRepairReport {
+  scannedFiles: number
+  repairedFiles: number
+  convertedInjections: number
+  removedOrphans: number
+  backupPaths: string[]
+  remainingViolations: number
+  itemsMeta: SanitizedItemMeta[]
+}
+
+export interface CleanSessionHandoffResult {
+  sourcePath: string | null
+  title: string
+  summaryPrompt: string
+  keptTurns: number
+  skippedCorruptItems: number
 }
 
 export type ThemeMode = 'dark' | 'light' | 'system'

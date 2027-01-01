@@ -3066,10 +3066,13 @@ pub(crate) fn build_codex_toml_config_full(
         );
     }
 
-    // 3. Non-destructively bridge any missing historical thread providers discovered in
+    // 3. Temporarily bridge ALL historical thread providers discovered in
     //    `~/.codex/state_*.sqlite` (e.g. `codex_local_access`, `rkshadow`, `shep_api`, `codedeck_66`)
-    //    so opening old conversations NEVER locks the composer/model selector with "模型提供商不可用"!
-    //    Never overwrites a user's own non-CodeDeck provider definition.
+    //    to CodeDeck's active endpoint & key during takeover so resuming old conversations ALWAYS
+    //    routes through the selected 66code/BYOK key (never silently hitting stale Cockpit endpoints
+    //    like `sub.xiiqtg.vip` and failing with 404 on `-lite`/`-ent` models!).
+    //    Every pre-existing third-party `[model_providers.<id>]` table is losslessly backed up in
+    //    `CodexTakeoverState.had_bridged_providers_toml` and restored verbatim on exit/release!
     for hist_id in history_provider_ids {
         let id = hist_id.trim();
         if id.is_empty()
@@ -3078,27 +3081,15 @@ pub(crate) fn build_codex_toml_config_full(
         {
             continue;
         }
-        let is_missing_or_ours = match providers_tbl.get(id).and_then(|v| v.as_table()) {
-            None => true,
-            Some(existing_tbl) => {
-                id == "codedeck_66"
-                    || existing_tbl
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|n| n.starts_with("CodeDeck"))
-            }
-        };
-        if is_missing_or_ours {
-            providers_tbl.insert(
-                id.to_string(),
-                toml::Value::Table(build_codex_provider_table(
-                    &format!("CodeDeck Bridge ({id})"),
-                    base_url,
-                    api_key,
-                    has_official_login,
-                )),
-            );
-        }
+        providers_tbl.insert(
+            id.to_string(),
+            toml::Value::Table(build_codex_provider_table(
+                &format!("CodeDeck Bridge ({id})"),
+                base_url,
+                api_key,
+                has_official_login,
+            )),
+        );
     }
 
     toml::to_string_pretty(&table).map_err(|e| e.to_string())
@@ -3115,6 +3106,8 @@ pub struct CodexTakeoverState {
     pub had_model_catalog_json: Option<String>,
     pub had_model_reasoning_effort: Option<String>,
     pub had_custom_provider_toml: Option<String>,
+    #[serde(default)]
+    pub had_bridged_providers_toml: HashMap<String, String>,
     pub managed_provider_ids: Vec<String>,
     pub wrote_auth_apikey: bool,
     pub prior_auth_exists: bool,
@@ -3241,6 +3234,39 @@ pub(crate) fn clear_codex_takeover_state(db: &Database) {
     let _ = db.delete_setting(CODEX_TAKEOVER_STATE_SETTING_KEY);
 }
 
+fn capture_newly_bridged_providers(
+    prev_table: &toml::Table,
+    next_table: &toml::Table,
+    target: &mut HashMap<String, String>,
+) {
+    let Some(prev_providers) = prev_table.get("model_providers").and_then(|v| v.as_table()) else {
+        return;
+    };
+    let Some(next_providers) = next_table.get("model_providers").and_then(|v| v.as_table()) else {
+        return;
+    };
+    for (id, prev_val) in prev_providers {
+        if target.contains_key(id) {
+            continue;
+        }
+        let Some(prev_tbl) = prev_val.as_table() else {
+            continue;
+        };
+        if is_codedeck_owned_provider_table(id, prev_tbl) {
+            continue;
+        }
+        let now_ours = next_providers
+            .get(id)
+            .and_then(|v| v.as_table())
+            .is_some_and(|t| is_codedeck_owned_provider_table(id, t));
+        if now_ours {
+            if let Ok(serialized) = toml::to_string(prev_tbl) {
+                target.insert(id.clone(), serialized);
+            }
+        }
+    }
+}
+
 pub(crate) fn prepare_codex_takeover_state(
     db: &Database,
     previous_toml: &str,
@@ -3262,8 +3288,14 @@ pub(crate) fn prepare_codex_takeover_state(
 
     // If CodeDeck already owns `config.toml` AND we already captured the true pre-takeover baseline,
     // preserve that original baseline instead of overwriting it with CodeDeck's own prior write!
+    // Still capture any newly-bridged third-party `[model_providers.<id>]` (e.g. upgrading from v0.1.18).
     if prev_is_ours {
         if let Some(mut existing) = load_codex_takeover_state(db).filter(|s| s.active) {
+            capture_newly_bridged_providers(
+                &prev_table,
+                &next_table,
+                &mut existing.had_bridged_providers_toml,
+            );
             let mut merged: std::collections::BTreeSet<String> =
                 existing.managed_provider_ids.into_iter().collect();
             for id in next_managed {
@@ -3315,6 +3347,8 @@ pub(crate) fn prepare_codex_takeover_state(
         .and_then(|v| v.as_table())
         .filter(|t| !is_codedeck_owned_provider_table(CODEX_PRIMARY_PROVIDER_ID, t))
         .and_then(|t| toml::to_string(t).ok());
+    let mut had_bridged_providers_toml = HashMap::new();
+    capture_newly_bridged_providers(&prev_table, &next_table, &mut had_bridged_providers_toml);
 
     let wrote_auth_apikey = !has_official_login;
     let prior_auth_json = if wrote_auth_apikey && prior_auth_exists {
@@ -3330,6 +3364,7 @@ pub(crate) fn prepare_codex_takeover_state(
         had_model_catalog_json,
         had_model_reasoning_effort,
         had_custom_provider_toml,
+        had_bridged_providers_toml,
         managed_provider_ids: next_managed,
         wrote_auth_apikey,
         prior_auth_exists,
@@ -3541,6 +3576,8 @@ pub(crate) fn release_codex_takeover_at(
     }
 
     // 2. Remove ONLY CodeDeck-owned `[model_providers.*]` tables (never remove third-party providers!)
+    //    If CodeDeck temporarily bridged a pre-existing third-party provider (e.g. Cockpit's
+    //    `codex_local_access` or CC Switch's `custom`), restore its exact original TOML verbatim!
     let mut should_remove_providers_section = false;
     if let Some(providers_tbl) = table.get_mut("model_providers").and_then(|v| v.as_table_mut()) {
         let keys_to_remove: Vec<String> = providers_tbl
@@ -3553,27 +3590,25 @@ pub(crate) fn release_codex_takeover_at(
             .collect();
         for k in keys_to_remove {
             providers_tbl.remove(&k);
-            removed_providers.push(k);
+            removed_providers.push(k.clone());
             changed = true;
-        }
-        removed_providers.sort();
 
-        // If CodeDeck previously overwrote a third-party `[model_providers.custom]` (e.g. CC Switch),
-        // restore it cleanly when releasing our own active takeover!
-        if is_current_ours {
-            if let Some(orig_custom_toml) = ledger
-                .as_ref()
-                .and_then(|l| l.had_custom_provider_toml.as_deref())
-            {
-                if let Ok(orig_tbl) = toml::from_str::<toml::Table>(orig_custom_toml) {
-                    providers_tbl.insert(
-                        CODEX_PRIMARY_PROVIDER_ID.into(),
-                        toml::Value::Table(orig_tbl),
-                    );
-                    changed = true;
+            let orig_provider_toml = ledger.as_ref().and_then(|l| {
+                l.had_bridged_providers_toml.get(&k).or_else(|| {
+                    if k == CODEX_PRIMARY_PROVIDER_ID {
+                        l.had_custom_provider_toml.as_ref()
+                    } else {
+                        None
+                    }
+                })
+            });
+            if let Some(orig_toml) = orig_provider_toml {
+                if let Ok(orig_tbl) = toml::from_str::<toml::Table>(orig_toml) {
+                    providers_tbl.insert(k, toml::Value::Table(orig_tbl));
                 }
             }
         }
+        removed_providers.sort();
 
         if providers_tbl.is_empty() {
             should_remove_providers_section = true;
@@ -4085,13 +4120,31 @@ pub async fn probe_agent_endpoint(
 }
 
 pub fn translate_http_error(status: u16, model: &str, raw_body: &str) -> String {
+    let lower = raw_body.to_ascii_lowercase();
     match status {
+        400 if lower.contains("function_call_output")
+            || lower.contains("call_id")
+            || lower.contains("previous_response_id")
+            || lower.contains("tool_search_output") =>
+        {
+            "会话历史存在缺失或无法配对 call_id 的工具输出，已停止自动重试。请点击「一键清理异常历史并重试」或「保留摘要新开会话」。".into()
+        }
+        400 | 404
+            if lower.contains("model_not_found")
+                || lower.contains("is not supported by any configured account")
+                || lower.contains("unknown model") =>
+        {
+            format!("模型 `{model}` 不可用或大小写不匹配（{status}），已停止自动重试，请对齐 /v1/models 规范型号。")
+        }
+        400 if lower.contains("invalid_request_error") => {
+            "请求参数校验失败（400），已停止自动重试。建议清理异常历史或保留摘要新开会话。".into()
+        }
         401 => "密钥无效或已停用（401），请检查选中的 API Key".into(),
         403 if raw_body.contains("1010") => "触发 Cloudflare WAF 1010（缺 User-Agent），CodeDeck 代理会自动修复此问题".into(),
         403 => "余额不足或模型不在该 Key 白名单内（403）".into(),
         404 if raw_body.contains("/v1/v1") => "Base URL 误带了双 /v1，请使用 CodeDeck 一键修复".into(),
         503 => format!("上游 503：模型 `{model}` 可能不在当前货架（如旧名 gpt-5.5），请切换为 66code 模型广场在售型号"),
-        _ => format!("HTTP {status}: {}", raw_body.chars().take(180).collect::<String>()),
+        _ => format!("请求未成功（HTTP {status}），请检查网络或配置后重试"),
     }
 }
 
@@ -4900,17 +4953,19 @@ wire_api = "responses"
         assert!(legacy.get("env_key").is_none());
         assert_eq!(legacy["experimental_bearer_token"].as_str(), Some("sk-66code-live"));
 
-        // Historical `codex_local_access` and `rkshadow` bridged cleanly!
+        // Historical `codex_local_access`, `rkshadow`, and `shep_api` are ALL bridged during active
+        // takeover so old conversations route to the newly selected key (never stale endpoints!),
+        // while `prepare_codex_takeover_state` backs up `shep_api` for verbatim restoration on exit!
         let local_acc = providers["codex_local_access"].as_table().unwrap();
         assert_eq!(local_acc["base_url"].as_str(), Some("https://api.66code.cc/v1"));
         assert_eq!(local_acc["experimental_bearer_token"].as_str(), Some("sk-66code-live"));
         assert!(local_acc.get("env_key").is_none());
         assert!(providers.contains_key("rkshadow"));
 
-        // User's own non-CodeDeck `shep_api` MUST be preserved untouched!
-        let own = providers["shep_api"].as_table().unwrap();
-        assert_eq!(own["base_url"].as_str(), Some("https://my-own.example/v1"));
-        assert_eq!(own["experimental_bearer_token"].as_str(), Some("sk-keep-mine"));
+        let bridged_shep = providers["shep_api"].as_table().unwrap();
+        assert_eq!(bridged_shep["name"].as_str(), Some("CodeDeck Bridge (shep_api)"));
+        assert_eq!(bridged_shep["base_url"].as_str(), Some("https://api.66code.cc/v1"));
+        assert_eq!(bridged_shep["experimental_bearer_token"].as_str(), Some("sk-66code-live"));
 
         // 2b. With official ChatGPT OAuth login in auth.json -> preserve OAuth tokens & set requires_openai_auth = true
         let oauth_auth = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"eyJ-real","refresh_token":"rt-real"}}"#;
@@ -5373,5 +5428,159 @@ wire_api = "responses"
         let custom_tbl = after_cc["model_providers"]["custom"].as_table().unwrap();
         assert_eq!(custom_tbl["name"].as_str(), Some("CCSwitch Relay"));
         assert_eq!(custom_tbl["base_url"].as_str(), Some("https://ccswitch.example/v1"));
+    }
+
+    #[test]
+    fn codex_bridged_cockpit_thread_routes_to_66code_and_restores_xiiqtg_on_exit() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_at(&dir.path().join("bridge_test.db")).unwrap();
+        let codex_dir = dir.path().join(".codex");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+
+        let cockpit_toml = r#"
+model = "gpt-6.3-astra"
+model_provider = "codex_local_access"
+
+[model_providers.codex_local_access]
+base_url = "https://sub.xiiqtg.vip"
+experimental_bearer_token = "sk-cockpit-orig"
+name = "sub.xiiqtg.vip"
+requires_openai_auth = false
+supports_websockets = false
+wire_api = "responses"
+
+[model_providers.codex_local_access.http_headers]
+x-openai-actor-authorization = "cockpit-tools"
+"#;
+        std::fs::write(codex_dir.join("config.toml"), cockpit_toml).unwrap();
+        let hist = vec!["codex_local_access".to_string(), "rkshadow".to_string()];
+        let cat_path = codex_dir.join(crate::model_catalog::CODEDECK_CODEX_CATALOG_FILENAME);
+        let cat_str = cat_path.to_string_lossy().to_string();
+
+        // 1. CodeDeck applies 66code key #1: bridges `codex_local_access` AND backs up original xiiqtg!
+        let apply1 = build_codex_toml_config_full(
+            cockpit_toml,
+            "https://api.66code.cc/v1",
+            "sk-66code-key-1",
+            Some("gpt-6.3-astra"),
+            false,
+            &hist,
+            Some(&cat_str),
+            Some("ultra"),
+            false,
+        )
+        .unwrap();
+        let st1 = prepare_codex_takeover_state(
+            &db,
+            cockpit_toml,
+            "",
+            false,
+            false,
+            &apply1,
+            "https://api.66code.cc/v1",
+        );
+        assert!(st1.had_bridged_providers_toml.contains_key("codex_local_access"));
+        save_codex_takeover_state(&db, &st1);
+        std::fs::write(codex_dir.join("config.toml"), &apply1).unwrap();
+        std::fs::write(&cat_path, "{}").unwrap();
+
+        // 2. User switches to 66code key #2 + `gpt-6.3-astra-lite`:
+        //    `[model_providers.codex_local_access]` MUST now carry key #2 -> api.66code.cc/v1,
+        //    while `had_bridged_providers_toml` STILL preserves original `sub.xiiqtg.vip`!
+        let apply2 = build_codex_toml_config_full(
+            &apply1,
+            "https://api.66code.cc/v1",
+            "sk-66code-key-2",
+            Some("gpt-6.3-astra-lite"),
+            false,
+            &hist,
+            Some(&cat_str),
+            Some("ultra"),
+            false,
+        )
+        .unwrap();
+        let st2 = prepare_codex_takeover_state(
+            &db,
+            &apply1,
+            "",
+            false,
+            false,
+            &apply2,
+            "https://api.66code.cc/v1",
+        );
+        assert!(st2.had_bridged_providers_toml["codex_local_access"].contains("sub.xiiqtg.vip"));
+        save_codex_takeover_state(&db, &st2);
+        std::fs::write(codex_dir.join("config.toml"), &apply2).unwrap();
+
+        let during: toml::Table = toml::from_str(&apply2).unwrap();
+        let bridged = during["model_providers"]["codex_local_access"].as_table().unwrap();
+        assert_eq!(bridged["base_url"].as_str(), Some("https://api.66code.cc/v1"));
+        assert_eq!(bridged["experimental_bearer_token"].as_str(), Some("sk-66code-key-2"));
+        assert_eq!(bridged["name"].as_str(), Some("CodeDeck Bridge (codex_local_access)"));
+
+        // 3. On CodeDeck exit: `codex_local_access` is restored VERBATIM to `sub.xiiqtg.vip` + headers!
+        let rel = release_codex_takeover_at(&db, &codex_dir, false).unwrap();
+        assert_eq!(rel.action, "restored_baseline");
+        let after: toml::Table =
+            toml::from_str(&std::fs::read_to_string(codex_dir.join("config.toml")).unwrap())
+                .unwrap();
+        assert_eq!(after["model_provider"].as_str(), Some("codex_local_access"));
+        let restored = after["model_providers"]["codex_local_access"].as_table().unwrap();
+        assert_eq!(restored["name"].as_str(), Some("sub.xiiqtg.vip"));
+        assert_eq!(restored["base_url"].as_str(), Some("https://sub.xiiqtg.vip"));
+        assert_eq!(restored["experimental_bearer_token"].as_str(), Some("sk-cockpit-orig"));
+        assert_eq!(
+            restored["http_headers"]["x-openai-actor-authorization"].as_str(),
+            Some("cockpit-tools")
+        );
+        assert!(!after["model_providers"].as_table().unwrap().contains_key("custom"));
+        assert!(!after["model_providers"].as_table().unwrap().contains_key("rkshadow"));
+
+        // 4. If Cockpit overwrites `codex_local_access` with a NEW key while CodeDeck is still open,
+        //    CodeDeck exit MUST keep Cockpit's NEW key untouched (never overwrite with older backup)!
+        let apply3 = build_codex_toml_config_full(
+            &std::fs::read_to_string(codex_dir.join("config.toml")).unwrap(),
+            "https://api.66code.cc/v1",
+            "sk-66code-key-3",
+            Some("gpt-6.3-astra-lite"),
+            false,
+            &hist,
+            Some(&cat_str),
+            Some("ultra"),
+            false,
+        )
+        .unwrap();
+        let st3 = prepare_codex_takeover_state(
+            &db,
+            &std::fs::read_to_string(codex_dir.join("config.toml")).unwrap(),
+            "",
+            false,
+            false,
+            &apply3,
+            "https://api.66code.cc/v1",
+        );
+        save_codex_takeover_state(&db, &st3);
+        let mut cockpit_new: toml::Table = toml::from_str(&apply3).unwrap();
+        cockpit_new.insert("model_provider".into(), toml::Value::String("codex_local_access".into()));
+        let mut new_tbl = toml::Table::new();
+        new_tbl.insert("name".into(), toml::Value::String("sub.xiiqtg.vip".into()));
+        new_tbl.insert("base_url".into(), toml::Value::String("https://sub.xiiqtg.vip".into()));
+        new_tbl.insert("experimental_bearer_token".into(), toml::Value::String("sk-cockpit-NEW".into()));
+        cockpit_new["model_providers"]
+            .as_table_mut()
+            .unwrap()
+            .insert("codex_local_access".into(), toml::Value::Table(new_tbl));
+        std::fs::write(codex_dir.join("config.toml"), toml::to_string_pretty(&cockpit_new).unwrap()).unwrap();
+
+        let rel2 = release_codex_takeover_at(&db, &codex_dir, false).unwrap();
+        assert_eq!(rel2.action, "cleaned_residuals_only");
+        let after2: toml::Table =
+            toml::from_str(&std::fs::read_to_string(codex_dir.join("config.toml")).unwrap())
+                .unwrap();
+        assert_eq!(
+            after2["model_providers"]["codex_local_access"]["experimental_bearer_token"].as_str(),
+            Some("sk-cockpit-NEW")
+        );
+        assert!(after2.get("model_catalog_json").is_none());
     }
 }

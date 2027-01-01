@@ -1,5 +1,12 @@
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { ipc, SEEDED_PLAZA_ITEMS } from './ipc'
+import { ipc, SEEDED_PLAZA_ITEMS, type ProtocolDiagnosticEvent } from './ipc'
+import { I18nProvider } from './i18n'
+import {
+  getIncidentTitleZh,
+  ProtocolIncidentBanner,
+} from '../components/ProtocolIncidentBanner'
 
 describe('CodeDeck desktop IPC & adapter integration', () => {
   it('loads all 23 built-in agent adapters including major desktop AI apps and CLI agents', async () => {
@@ -34,5 +41,48 @@ describe('CodeDeck desktop IPC & adapter integration', () => {
     expect(blocked.verdict).toBe('blocked')
     const safe = await ipc.scanAssetSecurity('SKILL.md', '# Clean Skill\nUse strict TypeScript.\n')
     expect(safe.verdict).toBe('safe')
+  })
+
+  it('renders Chinese actionable protocol incident banner with both recovery buttons and zero raw stack/body leak', () => {
+    const ev: ProtocolDiagnosticEvent = {
+      id: 'inc-1',
+      ts: 1700000000,
+      eventKind: 'http_400_breaker',
+      appVersion: '0.1.18',
+      agentId: 'codex',
+      clientUa: 'Codex Desktop/0.180.0-alpha.5.1',
+      inputLen: 42,
+      bodyBytes: 81920,
+      justCompacted: true,
+      errorKind: 'missing_call_id',
+      retryCount: 0,
+      itemsMeta: [],
+      summaryZh:
+        '当前对话上下文中包含缺少或无法配对 call_id 的工具输出记录，已停止自动重试。',
+    }
+    expect(getIncidentTitleZh(ev)).toContain('已停止自动重试')
+    expect(
+      getIncidentTitleZh({ ...ev, errorKind: 'model_not_found' }),
+    ).toContain('大小写不匹配')
+
+    const html = renderToStaticMarkup(
+      React.createElement(I18nProvider, {
+        locale: 'zh',
+        children: React.createElement(ProtocolIncidentBanner, {
+          incidents: [ev],
+          onRepairAndRetry: async () => {},
+          onStartCleanSession: async () => {},
+          onDismiss: async () => {},
+        }),
+      }),
+    )
+
+    expect(html).toContain('一键清理异常历史并重试')
+    expect(html).toContain('保留摘要新开会话')
+    expect(html).toContain('自动重试: 0')
+    expect(html).toContain('刚刚发生上下文压缩')
+    expect(html).toContain('80.0 KB')
+    expect(html).not.toContain('previous_response_id is only supported')
+    expect(html).not.toContain('SECRET_PROMPT_CANARY')
   })
 })

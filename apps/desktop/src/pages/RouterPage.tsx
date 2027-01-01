@@ -22,6 +22,7 @@ import {
   type AuthState,
   type ChannelHealthSummary,
   type CloudUsageBundle,
+  type ProtocolDiagnosticEvent,
   type ProxyRoutingTestResult,
 } from '@/lib/ipc'
 import { useI18n } from '@/lib/i18n'
@@ -195,6 +196,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
   const [logs, setLogs] = useState<ProxyRequestLog[]>([])
   const [analytics, setAnalytics] = useState<ProxyAnalytics | null>(null)
   const [health, setHealth] = useState<ChannelHealthSummary | null>(null)
+  const [diagnostics, setDiagnostics] = useState<ProtocolDiagnosticEvent[]>([])
 
   // Live Routing Rule Tester
   const [testModel, setTestModel] = useState('claude-sonnet-5-5')
@@ -243,7 +245,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
             .catch(() => null)
         : Promise.resolve(null)
 
-      const [r, b, l, an, h, cloud] = await Promise.all([
+      const [r, b, l, an, h, diag, cloud] = await Promise.all([
         ipc.listRoutingRules(),
         ipc.getProxyBudget(),
         ipc.listProxyLogs(50, timeWindow.sinceTs, timeWindow.untilTs),
@@ -253,6 +255,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
           untilTs: timeWindow.untilTs,
         }),
         ipc.get66codeChannelStatus(),
+        ipc.listProtocolDiagnostics(20, false).catch(() => []),
         cloudPromise,
         onRefreshProxy(),
       ])
@@ -261,6 +264,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
       setLogs(l)
       setAnalytics(an)
       setHealth(h)
+      setDiagnostics(diag)
       setCloudData(cloud)
       if (cloud && onSyncCloudTodaySpend) {
         onSyncCloudTodaySpend(cloud.todaySpendYuan)
@@ -1222,13 +1226,23 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                         </td>
                         <td className="py-2 px-3 font-mono text-fg-secondary">{l.agentId}</td>
                         <td className="py-2 px-3 font-mono text-fg">
-                          {l.requestedModel !== l.routedModel ? (
-                            <>
-                              <span className="text-fg-tertiary">{l.requestedModel}</span> →{' '}
-                              <span style={{ color: 'var(--accent-text)' }}>{l.routedModel}</span>
-                            </>
-                          ) : (
-                            l.routedModel
+                          <div>
+                            {l.requestedModel !== l.routedModel ? (
+                              <>
+                                <span className="text-fg-tertiary">{l.requestedModel}</span> →{' '}
+                                <span style={{ color: 'var(--accent-text)' }}>{l.routedModel}</span>
+                              </>
+                            ) : (
+                              l.routedModel
+                            )}
+                          </div>
+                          {l.statusCode >= 400 && l.errorHint && (
+                            <div
+                              className="text-[11px] font-sans mt-0.5"
+                              style={{ color: 'var(--danger-text)' }}
+                            >
+                              {l.errorHint}
+                            </div>
                           )}
                         </td>
                         <td className="py-2 px-3 text-right font-mono num text-fg-secondary">
@@ -1248,6 +1262,51 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                     )}
                   </tbody>
                 </table>
+              </div>
+            </div>
+
+            {/* Strictly Redacted Protocol Sanitizer & 4xx Breaker Diagnostics */}
+            <div className="surface-card overflow-hidden">
+              <div
+                className="px-4 py-3 flex items-center justify-between"
+                style={{ borderBottom: '1px solid var(--border-subtle)' }}
+              >
+                <span className="text-[13.5px] font-semibold text-fg">
+                  {pick(
+                    `协议校验与脱敏诊断（最近 ${diagnostics.length} 条）`,
+                    `Redacted Protocol Diagnostics (${diagnostics.length})`,
+                  )}
+                </span>
+                <span className="text-[11px] font-mono text-fg-tertiary">
+                  {pick('仅含结构元数据 · 零正文', 'Metadata only · Zero body')}
+                </span>
+              </div>
+              <div className="max-h-[220px] overflow-y-auto divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {diagnostics.map((d) => (
+                  <div key={d.id} className="px-4 py-2.5 flex flex-col gap-1 text-[12px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-fg">{d.summaryZh}</span>
+                      <span className="font-mono num text-[11px] text-fg-tertiary shrink-0">
+                        {new Date(d.ts * 1000).toLocaleTimeString()} · retries={d.retryCount}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2 font-mono num text-[11px] text-fg-tertiary">
+                      <span>{d.eventKind}</span>
+                      <span>{d.clientUa}</span>
+                      <span>input_len={d.inputLen}</span>
+                      {d.bodyBytes > 0 && <span>body={d.bodyBytes}B</span>}
+                      {d.justCompacted && (
+                        <span style={{ color: 'var(--warning-text)' }}>just_compacted=true</span>
+                      )}
+                      {d.errorKind && <span>kind={d.errorKind}</span>}
+                    </div>
+                  </div>
+                ))}
+                {diagnostics.length === 0 && (
+                  <div className="py-6 text-center text-[12px] text-fg-tertiary">
+                    {pick('暂无协议异常或自愈记录', 'No protocol sanitizer or breaker events')}
+                  </div>
+                )}
               </div>
             </div>
           </div>

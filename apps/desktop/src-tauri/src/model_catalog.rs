@@ -669,9 +669,21 @@ pub fn merge_live_models_with_saved_catalog(
     let chosen = chosen_model.map(str::trim).filter(|s| !s.is_empty());
     let mut entries: Vec<ModelCatalogEntry> = Vec::with_capacity(source.len());
 
+    // Build canonical lookup from live `/v1/models` so custom case variants never survive
+    let live_canonical_map: std::collections::HashMap<String, String> = source
+        .iter()
+        .map(|pm| (pm.id.to_ascii_lowercase(), pm.id.clone()))
+        .collect();
+
     for pm in source {
-        if let Some(existing) = saved_overrides.iter().find(|s| s.model == pm.id) {
-            entries.push(existing.clone());
+        if let Some(existing) = saved_overrides
+            .iter()
+            .find(|s| s.model.eq_ignore_ascii_case(&pm.id))
+        {
+            let mut normalized = existing.clone();
+            // Enforce exact server-canonical casing (never preserve drifted variants like `GPT-6.3-Astra`)
+            normalized.model = pm.id.clone();
+            entries.push(normalized);
         } else {
             let spec = resolve_official_model_spec(&pm.id, Some(pm.suggested_context_window));
             entries.push(ModelCatalogEntry {
@@ -696,9 +708,13 @@ pub fn merge_live_models_with_saved_catalog(
     });
 
     if let Some(c) = chosen {
-        if entries.iter().any(|e| e.model == c) {
+        let canonical_chosen = live_canonical_map
+            .get(&c.to_ascii_lowercase())
+            .map(String::as_str)
+            .unwrap_or(c);
+        if entries.iter().any(|e| e.model == canonical_chosen) {
             for e in &mut entries {
-                e.is_default = e.model == c;
+                e.is_default = e.model == canonical_chosen;
             }
         }
     }

@@ -3,6 +3,7 @@ import { Sidebar, type NavTab } from '@/components/Sidebar'
 import { CommandPalette } from '@/components/CommandPalette'
 import { FeedbackModal } from '@/components/FeedbackModal'
 import { RechargeModal } from '@/components/RechargeModal'
+import { ProtocolIncidentBanner } from '@/components/ProtocolIncidentBanner'
 import { LoginScreen } from '@/pages/LoginScreen'
 import { QuickStartPage } from '@/pages/QuickStartPage'
 import { WorkspacePage } from '@/pages/WorkspacePage'
@@ -16,6 +17,7 @@ import {
   DEFAULT_SYSTEM_PREFS,
   ipc,
   type AuthState,
+  type ProtocolDiagnosticEvent,
   type SystemPreferences,
 } from '@/lib/ipc'
 import { INITIAL_BUILTIN_AGENTS } from '@/lib/builtinAdapters'
@@ -79,6 +81,7 @@ export const App: React.FC = () => {
   const [agents, setAgents] = useState<DetectedAgentStatus[]>(INITIAL_BUILTIN_AGENTS)
   const [agentsDetecting, setAgentsDetecting] = useState(true)
   const [providers, setProviders] = useState<ProviderConfig[]>([])
+  const [protocolIncidents, setProtocolIncidents] = useState<ProtocolDiagnosticEvent[]>([])
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [updatingApp, setUpdatingApp] = useState(false)
@@ -124,6 +127,67 @@ export const App: React.FC = () => {
   const refreshProxy = useCallback(async () => {
     setProxy(await ipc.getProxyStatus())
   }, [])
+
+  const refreshProtocolIncidents = useCallback(async () => {
+    try {
+      const list = await ipc.listProtocolDiagnostics(10, true)
+      setProtocolIncidents(list)
+    } catch {
+      // ignore in preview
+    }
+  }, [])
+
+  const handleRepairProtocolHistory = useCallback(
+    async (_incidentId: string) => {
+      try {
+        const rep = await ipc.repairCodexSessionHistory()
+        await refreshProtocolIncidents()
+        await refreshProxy()
+        if (rep.repairedFiles > 0) {
+          pushToast(
+            `已备份并修复 ${rep.repairedFiles} 个异常会话（转换 ${rep.convertedInjections} 项注入、清理 ${rep.removedOrphans} 项孤儿输出），现在可以重试`,
+            'success',
+          )
+        } else {
+          pushToast('已清除重试熔断标记，本地会话未发现更多孤儿输出，可直接重试', 'success')
+        }
+      } catch (err) {
+        pushToast(`清理异常历史失败：${String(err)}`, 'error')
+      }
+    },
+    [refreshProtocolIncidents, refreshProxy, pushToast],
+  )
+
+  const handleStartCleanSession = useCallback(
+    async (_incidentId: string) => {
+      try {
+        const handoff = await ipc.buildCleanSessionHandoff()
+        await refreshProtocolIncidents()
+        setPendingHandoff({
+          agentId: 'codex',
+          projectPath: '',
+          prompt: handoff.summaryPrompt,
+        })
+        setActiveTab('workspace')
+        pushToast('已保留纯净对话摘要并准备新会话（已剔除异常协议项）', 'success')
+      } catch (err) {
+        pushToast(`提取摘要失败：${String(err)}`, 'error')
+      }
+    },
+    [refreshProtocolIncidents, pushToast],
+  )
+
+  const handleDismissProtocolIncident = useCallback(
+    async (incidentId: string) => {
+      try {
+        await ipc.resolveProtocolIncident(incidentId)
+        await refreshProtocolIncidents()
+      } catch {
+        // ignore
+      }
+    },
+    [refreshProtocolIncidents],
+  )
 
   const refreshAgents = useCallback(async (forceRefresh = false) => {
     try {
@@ -230,7 +294,7 @@ export const App: React.FC = () => {
         setPrefs(effective)
       })
       .catch(() => {})
-    void Promise.all([refreshAuth(), refreshProxy(), refreshProviders()]).finally(() => {
+    void Promise.all([refreshAuth(), refreshProxy(), refreshProviders(), refreshProtocolIncidents()]).finally(() => {
       setBootChecked(true)
     })
     void refreshAgents(false).catch(() => {})
@@ -243,6 +307,20 @@ export const App: React.FC = () => {
       clearTimeout(updateTimer)
     }
   }, [refreshAuth, refreshProxy, refreshAgents, refreshProviders])
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null
+    void ipc
+      .listenEvent<ProtocolDiagnosticEvent>('protocol:incident', () => {
+        void refreshProtocolIncidents()
+      })
+      .then((fn) => {
+        unlisten = fn
+      })
+    return () => {
+      if (unlisten) unlisten()
+    }
+  }, [refreshProtocolIncidents])
 
   useEffect(() => {
     let unlisten: (() => void) | null = null
@@ -290,7 +368,7 @@ export const App: React.FC = () => {
       }
     }
     if (!target || !target.hasUpdate) {
-      pushToast(`当前已是最新版本 v${target?.currentVersion || '0.1.18'}`, 'success')
+      pushToast(`当前已是最新版本 v${target?.currentVersion || '0.1.19'}`, 'success')
       return
     }
     if (target.assetUrl && target.assetName) {
@@ -528,7 +606,18 @@ export const App: React.FC = () => {
           onOpenRecharge={() => setRechargeOpen(true)}
         />
 
-        <main className="flex-1 min-w-0 h-full overflow-hidden">
+        <main className="flex-1 min-w-0 h-full overflow-hidden flex flex-col">
+          {protocolIncidents.length > 0 && (
+            <div className="px-5 pt-3.5 shrink-0">
+              <ProtocolIncidentBanner
+                incidents={protocolIncidents}
+                onRepairAndRetry={handleRepairProtocolHistory}
+                onStartCleanSession={handleStartCleanSession}
+                onDismiss={handleDismissProtocolIncident}
+              />
+            </div>
+          )}
+          <div className="flex-1 min-h-0 overflow-hidden">
           {activeTab === 'quickstart' && (
             <QuickStartPage
               auth={auth}
@@ -628,6 +717,7 @@ export const App: React.FC = () => {
               onToast={pushToast}
             />
           )}
+          </div>
         </main>
 
         <CommandPalette

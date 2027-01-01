@@ -427,6 +427,24 @@ impl Database {
                 synced_agents_json TEXT NOT NULL DEFAULT '[]',
                 updated_at INTEGER NOT NULL
             );
+
+            -- Strictly redacted protocol diagnostic events (zero prompts, zero tool outputs)
+            CREATE TABLE IF NOT EXISTS protocol_diagnostics (
+                id TEXT PRIMARY KEY,
+                ts INTEGER NOT NULL,
+                event_kind TEXT NOT NULL,
+                app_version TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                client_ua TEXT NOT NULL,
+                input_len INTEGER NOT NULL DEFAULT 0,
+                body_bytes INTEGER NOT NULL DEFAULT 0,
+                just_compacted INTEGER NOT NULL DEFAULT 0,
+                error_kind TEXT,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                items_meta_json TEXT NOT NULL DEFAULT '[]',
+                summary_zh TEXT NOT NULL DEFAULT '',
+                resolved INTEGER NOT NULL DEFAULT 0
+            );
             ",
         )
         .map_err(|e| format!("init schema: {e}"))?;
@@ -1563,6 +1581,103 @@ impl Database {
             params![now, slug],
         )
         .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn insert_protocol_diagnostic(
+        &self,
+        ev: &crate::responses_sanitizer::ProtocolDiagnosticEvent,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let meta_json = serde_json::to_string(&ev.items_meta).unwrap_or_else(|_| "[]".into());
+        conn.execute(
+            "INSERT INTO protocol_diagnostics(
+                id, ts, event_kind, app_version, agent_id, client_ua,
+                input_len, body_bytes, just_compacted, error_kind, retry_count,
+                items_meta_json, summary_zh, resolved
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0)",
+            params![
+                ev.id,
+                ev.ts,
+                ev.event_kind,
+                ev.app_version,
+                ev.agent_id,
+                ev.client_ua,
+                ev.input_len as i64,
+                ev.body_bytes as i64,
+                if ev.just_compacted { 1 } else { 0 },
+                ev.error_kind,
+                ev.retry_count as i64,
+                meta_json,
+                ev.summary_zh
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        // Cap table to latest 500 redacted events to prevent unbounded growth
+        let _ = conn.execute(
+            "DELETE FROM protocol_diagnostics WHERE id NOT IN (SELECT id FROM protocol_diagnostics ORDER BY ts DESC LIMIT 500)",
+            [],
+        );
+        Ok(())
+    }
+
+    pub fn list_protocol_diagnostics(
+        &self,
+        limit: i64,
+        only_unresolved_incidents: bool,
+    ) -> Result<Vec<crate::responses_sanitizer::ProtocolDiagnosticEvent>, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let sql = if only_unresolved_incidents {
+            "SELECT id, ts, event_kind, app_version, agent_id, client_ua, input_len, body_bytes, just_compacted, error_kind, retry_count, items_meta_json, summary_zh
+             FROM protocol_diagnostics
+             WHERE resolved = 0 AND event_kind IN ('http_400_breaker', 'sanitizer_hit', 'snapshot_repair', 'snapshot_rollback')
+             ORDER BY ts DESC LIMIT ?1"
+        } else {
+            "SELECT id, ts, event_kind, app_version, agent_id, client_ua, input_len, body_bytes, just_compacted, error_kind, retry_count, items_meta_json, summary_zh
+             FROM protocol_diagnostics
+             ORDER BY ts DESC LIMIT ?1"
+        };
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![limit.clamp(1, 200)], |r| {
+                let meta_raw: String = r.get(11)?;
+                let items_meta = serde_json::from_str(&meta_raw).unwrap_or_default();
+                Ok(crate::responses_sanitizer::ProtocolDiagnosticEvent {
+                    id: r.get(0)?,
+                    ts: r.get(1)?,
+                    event_kind: r.get(2)?,
+                    app_version: r.get(3)?,
+                    agent_id: r.get(4)?,
+                    client_ua: r.get(5)?,
+                    input_len: r.get::<_, i64>(6)?.max(0) as usize,
+                    body_bytes: r.get::<_, i64>(7)?.max(0) as usize,
+                    just_compacted: r.get::<_, i32>(8)? != 0,
+                    error_kind: r.get(9)?,
+                    retry_count: r.get::<_, i64>(10)?.max(0) as u32,
+                    items_meta,
+                    summary_zh: r.get(12)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn resolve_protocol_diagnostics(&self, id: Option<&str>) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        if let Some(target_id) = id.map(str::trim).filter(|s| !s.is_empty()) {
+            conn.execute(
+                "UPDATE protocol_diagnostics SET resolved = 1 WHERE id = ?1",
+                params![target_id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute("UPDATE protocol_diagnostics SET resolved = 1", [])
+                .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 }

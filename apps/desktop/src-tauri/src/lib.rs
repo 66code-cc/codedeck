@@ -6,6 +6,7 @@ pub mod db;
 pub mod local_proxy;
 pub mod model_catalog;
 pub mod protocol_bridge;
+pub mod responses_sanitizer;
 pub mod security;
 pub mod session_vault;
 pub mod system_settings;
@@ -281,14 +282,24 @@ async fn probe_provider_models_cmd(
 
     let client = system_settings::build_http_client(&state.db, 20)?;
 
-    model_catalog::probe_provider_models(
+    let probed = model_catalog::probe_provider_models(
         &client,
         &resolved_url,
         &resolved_key,
         resolved_fmt.as_deref(),
         include_non_chat.unwrap_or(false),
     )
-    .await
+    .await?;
+
+    // Sync live canonical `/v1/models` IDs into the local proxy casing normalizer
+    let cache_pid = provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("66code-official");
+    let canonical_ids: Vec<String> = probed.iter().map(|m| m.id.clone()).collect();
+    state.proxy.set_canonical_models(cache_pid, &canonical_ids);
+    Ok(probed)
 }
 
 #[tauri::command]
@@ -1217,6 +1228,8 @@ async fn apply_agent_config_cmd(
             .unwrap_or_default();
 
             if !probed.is_empty() {
+                let canon_ids: Vec<String> = probed.iter().map(|m| m.id.clone()).collect();
+                state.proxy.set_canonical_models(&provider.id, &canon_ids);
                 let saved = model_catalog::load_model_catalog(&state.db, &catalog_scope);
                 let merged = model_catalog::merge_live_models_with_saved_catalog(
                     &probed,
@@ -1831,6 +1844,87 @@ fn get_plaza_auth_token(state: State<'_, AppState>) -> Option<String> {
     state.vault.get_access_token()
 }
 
+// ==================== Protocol Sanitizer, Integrity Repair & Diagnostics ====================
+
+#[tauri::command]
+fn list_protocol_diagnostics_cmd(
+    state: State<'_, AppState>,
+    limit: Option<i64>,
+    only_unresolved: Option<bool>,
+) -> Result<Vec<responses_sanitizer::ProtocolDiagnosticEvent>, String> {
+    state
+        .db
+        .list_protocol_diagnostics(limit.unwrap_or(50), only_unresolved.unwrap_or(false))
+}
+
+#[tauri::command]
+fn resolve_protocol_incident_cmd(
+    state: State<'_, AppState>,
+    id: Option<String>,
+) -> Result<(), String> {
+    state.proxy.clear_fatal_4xx_breakers();
+    state.db.resolve_protocol_diagnostics(id.as_deref())
+}
+
+#[tauri::command]
+async fn scan_codex_session_integrity_cmd() -> Result<Vec<responses_sanitizer::CodexSessionIntegrityFile>, String> {
+    tokio::task::spawn_blocking(responses_sanitizer::scan_codex_sessions_integrity)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn repair_codex_session_history_cmd(
+    state: State<'_, AppState>,
+    target_path: Option<String>,
+) -> Result<responses_sanitizer::CodexSessionRepairReport, String> {
+    let report = tokio::task::spawn_blocking(move || {
+        responses_sanitizer::repair_codex_sessions(target_path.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Reset 4xx circuit breakers & mark active protocol incidents resolved after verified repair
+    state.proxy.clear_fatal_4xx_breakers();
+    if report.remaining_violations == 0 {
+        let _ = state.db.resolve_protocol_diagnostics(None);
+    }
+    state.proxy.record_protocol_event(responses_sanitizer::ProtocolDiagnosticEvent {
+        id: uuid::Uuid::new_v4().to_string(),
+        ts: chrono::Utc::now().timestamp(),
+        event_kind: "history_repaired".into(),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        agent_id: "codex".into(),
+        client_ua: "codedeck-ui".into(),
+        input_len: report.converted_injections + report.removed_orphans,
+        body_bytes: 0,
+        just_compacted: false,
+        error_kind: None,
+        retry_count: 0,
+        items_meta: report.items_meta.clone(),
+        summary_zh: format!(
+            "已修复 {} 个本地会话文件（转换上下文注入 {} 项、清理孤儿输出 {} 项，已自动创建备份）。",
+            report.repaired_files, report.converted_injections, report.removed_orphans
+        ),
+    });
+    Ok(report)
+}
+
+#[tauri::command]
+async fn build_clean_session_handoff_cmd(
+    state: State<'_, AppState>,
+    target_path: Option<String>,
+) -> Result<responses_sanitizer::CleanSessionHandoffResult, String> {
+    let res = tokio::task::spawn_blocking(move || {
+        responses_sanitizer::build_clean_codex_handoff(target_path.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    state.proxy.clear_fatal_4xx_breakers();
+    let _ = state.db.resolve_protocol_diagnostics(None);
+    Ok(res)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Suppress Windows system error popups ("This app can't run on your PC") during background CLI probes
@@ -1868,6 +1962,9 @@ pub fn run() {
             pty,
         })
         .setup(move |app| {
+            // Attach Tauri AppHandle so proxy can emit real-time sanitized `protocol:incident` events
+            proxy_for_boot.attach_app_handle(app.handle().clone());
+
             // Start dual-track 127.0.0.1 local proxy on background Tokio runtime
             tauri::async_runtime::spawn(async move {
                 let _ = local_proxy::start_local_proxy(proxy_for_boot).await;
@@ -2044,7 +2141,12 @@ pub fn run() {
             compact_vault_db_cmd,
             get_app_setting,
             set_app_setting,
-            get_plaza_auth_token
+            get_plaza_auth_token,
+            list_protocol_diagnostics_cmd,
+            resolve_protocol_incident_cmd,
+            scan_codex_session_integrity_cmd,
+            repair_codex_session_history_cmd,
+            build_clean_session_handoff_cmd
         ])
         .build(tauri::generate_context!())
         .expect("error while building CodeDeck")

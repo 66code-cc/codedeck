@@ -6,6 +6,12 @@ use crate::protocol_bridge::{
     extract_usage_from_json, openai_sse_to_anthropic_sse_stream, openai_to_anthropic_request,
     openai_to_anthropic_response, parse_sse_lines_for_usage, TokenUsage,
 };
+use crate::responses_sanitizer::{
+    classify_protocol_error, normalize_model_case, sanitize_responses_request,
+    sanitize_user_agent, ProtocolDiagnosticEvent, SanitizedItemMeta,
+};
+use sha2::{Digest, Sha256};
+use tauri::Emitter;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
@@ -121,6 +127,14 @@ pub struct LocalProxyState {
     pub pricing_cache: Mutex<HashMap<String, (f64, f64)>>,
     /// Dedicated streaming HTTP client (connect timeout only; NO 30s total cap so long reasoning streams succeed!)
     pub stream_http: reqwest::Client,
+    /// Canonical model casing table per provider from `/v1/models`: provider_id -> (lower -> exact canonical)
+    pub canonical_models: Mutex<HashMap<String, HashMap<String, String>>>,
+    /// Per-route last successful request payload metadata: route_key -> (body_bytes, ts_sec)
+    last_ok_request_meta: Mutex<HashMap<String, (usize, i64)>>,
+    /// Fatal 4xx breaker cache keyed by SHA-256 fingerprint (never stores raw request body!)
+    fatal_4xx_breakers: Mutex<HashMap<String, (u16, String, String, String, i64)>>,
+    /// Optional Tauri handle for emitting real-time sanitized `protocol:incident` notifications
+    pub app_handle: Mutex<Option<tauri::AppHandle>>,
     circuits: Mutex<HashMap<String, ProviderCircuit>>,
 }
 
@@ -162,7 +176,108 @@ impl LocalProxyState {
             today_saved_yuan: Mutex::new(0.0),
             pricing_cache: Mutex::new(HashMap::new()),
             stream_http,
+            canonical_models: Mutex::new(HashMap::new()),
+            last_ok_request_meta: Mutex::new(HashMap::new()),
+            fatal_4xx_breakers: Mutex::new(HashMap::new()),
+            app_handle: Mutex::new(None),
             circuits: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn attach_app_handle(&self, handle: tauri::AppHandle) {
+        if let Ok(mut g) = self.app_handle.lock() {
+            *g = Some(handle);
+        }
+    }
+
+    pub fn set_canonical_models(&self, provider_id: &str, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut map = HashMap::with_capacity(ids.len());
+        for raw in ids {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                map.insert(trimmed.to_ascii_lowercase(), trimmed.to_string());
+            }
+        }
+        if !map.is_empty() {
+            if let Ok(mut guard) = self.canonical_models.lock() {
+                guard.insert(provider_id.to_string(), map);
+            }
+        }
+    }
+
+    pub fn get_canonical_models_for(&self, provider_id: &str) -> HashMap<String, String> {
+        self.canonical_models
+            .lock()
+            .ok()
+            .and_then(|m| m.get(provider_id).cloned())
+            .unwrap_or_default()
+    }
+
+    pub async fn refresh_canonical_models(
+        &self,
+        provider_id: &str,
+        base_url: &str,
+        api_key: &str,
+        api_format: Option<&str>,
+    ) {
+        if api_key.trim().is_empty() {
+            return;
+        }
+        if let Ok(probed) = crate::model_catalog::probe_provider_models(
+            &self.vault.http,
+            base_url,
+            api_key,
+            api_format,
+            true,
+        )
+        .await
+        {
+            let ids: Vec<String> = probed.into_iter().map(|m| m.id).collect();
+            self.set_canonical_models(provider_id, &ids);
+        }
+    }
+
+    pub fn clear_fatal_4xx_breakers(&self) {
+        if let Ok(mut g) = self.fatal_4xx_breakers.lock() {
+            g.clear();
+        }
+    }
+
+    pub fn record_protocol_event(&self, ev: ProtocolDiagnosticEvent) {
+        let _ = self.db.insert_protocol_diagnostic(&ev);
+        if let Ok(handle_opt) = self.app_handle.lock() {
+            if let Some(ref handle) = *handle_opt {
+                let _ = handle.emit("protocol:incident", &ev);
+            }
+        }
+    }
+
+    fn is_just_compacted(&self, route_key: &str, body_bytes: usize, intent: &str) -> bool {
+        if intent == "compact" {
+            return true;
+        }
+        let now = Utc::now().timestamp();
+        self.last_ok_request_meta
+            .lock()
+            .ok()
+            .and_then(|m| m.get(route_key).copied())
+            .is_some_and(|(prev_bytes, prev_ts)| {
+                prev_bytes >= 100_000
+                    && (now - prev_ts).abs() <= 30
+                    && body_bytes > 0
+                    && body_bytes.saturating_mul(100) <= prev_bytes.saturating_mul(60)
+            })
+    }
+
+    fn record_ok_request_size(&self, route_key: &str, body_bytes: usize) {
+        if body_bytes == 0 {
+            return;
+        }
+        if let Ok(mut m) = self.last_ok_request_meta.lock() {
+            m.insert(route_key.to_string(), (body_bytes, Utc::now().timestamp()));
         }
     }
 
@@ -559,10 +674,17 @@ pub async fn start_local_proxy(state: Arc<LocalProxyState>) -> Result<u16, Strin
         let _ = axum::serve(listener, router).await;
     });
 
-    // Warm up live pricing table asynchronously
+    // Warm up live pricing table & canonical `/v1/models` casing map asynchronously
     let state_for_pricing = Arc::clone(&state);
     tokio::spawn(async move {
         state_for_pricing.refresh_pricing_cache().await;
+        let (pid, _kind, fmt, base, key) = resolve_upstream(&state_for_pricing, None, None);
+        if !key.is_empty() {
+            let fmt_opt = if fmt != "auto" { Some(fmt.as_str()) } else { None };
+            state_for_pricing
+                .refresh_canonical_models(&pid, &base, &key, fmt_opt)
+                .await;
+        }
     });
 
     Ok(actual_port)
@@ -643,6 +765,53 @@ async fn proxy_forward(
         .as_ref()
         .map(|b| b.agent_id.clone())
         .unwrap_or_else(|| "global".into());
+    let clean_rest_for_fp = rest_path.trim_start_matches('/');
+    let client_ua = sanitize_user_agent(
+        incoming_headers
+            .get("user-agent")
+            .and_then(|v| v.to_str().ok()),
+    );
+    let request_fingerprint = {
+        let mut h = Sha256::new();
+        h.update(agent_id.as_bytes());
+        h.update(b"|");
+        h.update(method.as_str().as_bytes());
+        h.update(b"|");
+        h.update(clean_rest_for_fp.as_bytes());
+        h.update(b"|");
+        h.update(&body_bytes);
+        hex::encode(h.finalize())
+    };
+    let route_key = format!(
+        "{agent_id}|{}",
+        session_token.as_deref().unwrap_or("global")
+    );
+
+    // 4xx Tiered Circuit Breaker: short-circuit identical repeated fatal payloads (0 blind retries!)
+    if !body_bytes.is_empty() {
+        let cached_hit = state.fatal_4xx_breakers.lock().ok().and_then(|m| {
+            m.get(&request_fingerprint).and_then(|(st, ct, body, hint, ts)| {
+                if Utc::now().timestamp() - *ts <= 600 {
+                    Some((*st, ct.clone(), body.clone(), hint.clone()))
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some((st, ct, body, hint)) = cached_hit {
+            let mut resp = Response::builder()
+                .status(StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_REQUEST))
+                .header("content-type", ct)
+                .header(HeaderName::from_static("x-codedeck-circuit"), "short-circuited-no-retry")
+                .header(HeaderName::from_static("x-codedeck-retry-count"), "0");
+            if let Ok(hv) = HeaderValue::from_str(&urlencoding::encode(&hint)) {
+                resp = resp.header(HeaderName::from_static("x-codedeck-hint"), hv);
+            }
+            return resp
+                .body(Body::from(body))
+                .unwrap_or_else(|_| StatusCode::BAD_REQUEST.into_response());
+        }
+    }
 
     // Budget circuit breaker check (P1-4 & P1-5: date-scoped daily bonus + per-session bonus)
     let budget = state.budget.lock().unwrap().clone();
@@ -803,6 +972,108 @@ async fn proxy_forward(
         BridgeMode::OpenAiToAnthropic => Some("openai->anthropic".into()),
     };
 
+    // Pre-send Protocol Sanitizer & Canonical Model Case Normalization
+    let canonical_map = state.get_canonical_models_for(&provider_id);
+    let is_responses_post = method == Method::POST
+        && (normalize_upstream_api_path(clean_rest) == "v1/responses"
+            || normalize_upstream_api_path(clean_rest).starts_with("v1/responses?"));
+    let mut sanitized_input_len = 0usize;
+    let mut sanitized_header_val: Option<String> = None;
+    let mut detected_just_compacted = false;
+
+    if let Some(ref mut jv) = req_json_opt {
+        let intent_for_meta = classify_request_intent(jv, &routed_model);
+        detected_just_compacted =
+            state.is_just_compacted(&route_key, body_bytes.len(), &intent_for_meta);
+        sanitized_input_len = jv
+            .get("input")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+
+        if is_responses_post {
+            let outcome = sanitize_responses_request(jv, &canonical_map, body_bytes.len());
+            if outcome.modified {
+                if let Some((_old_m, ref canon_m)) = outcome.model_normalized {
+                    routed_model = canon_m.clone();
+                }
+                for w in &outcome.warn_lines {
+                    eprintln!("{w}");
+                }
+                sanitized_header_val = Some(format!(
+                    "converted={};dropped={}",
+                    outcome.converted_count, outcome.dropped_count
+                ));
+                let event_kind = if outcome.converted_count > 0 || outcome.dropped_count > 0 {
+                    "sanitizer_hit"
+                } else {
+                    "model_case_normalized"
+                };
+                let error_kind = if outcome.dropped_count > 0 {
+                    Some("orphan_output".to_string())
+                } else if outcome.converted_count > 0 {
+                    Some("context_injection".to_string())
+                } else {
+                    Some("model_case_drift".to_string())
+                };
+                let summary_zh = if outcome.converted_count > 0 || outcome.dropped_count > 0 {
+                    format!(
+                        "发送前已拦截并修复异常工具输出（转换 {} 项上下文注入、剔除 {} 项孤儿/无效 call_id 输出），未发出非法请求。",
+                        outcome.converted_count, outcome.dropped_count
+                    )
+                } else {
+                    format!(
+                        "已按服务端 /v1/models 规范自动修正模型名大小写为「{routed_model}」。"
+                    )
+                };
+                state.record_protocol_event(ProtocolDiagnosticEvent {
+                    id: Uuid::new_v4().to_string(),
+                    ts: Utc::now().timestamp(),
+                    event_kind: event_kind.into(),
+                    app_version: env!("CARGO_PKG_VERSION").into(),
+                    agent_id: agent_id.clone(),
+                    client_ua: client_ua.clone(),
+                    input_len: outcome.input_len,
+                    body_bytes: outcome.body_bytes,
+                    just_compacted: detected_just_compacted,
+                    error_kind,
+                    retry_count: 0,
+                    items_meta: outcome.items_meta,
+                    summary_zh,
+                });
+            }
+        } else if let Some(m) = jv.get("model").and_then(|v| v.as_str()).map(str::to_string) {
+            if let Some(canon) = normalize_model_case(&m, &canonical_map) {
+                jv["model"] = Value::String(canon.clone());
+                routed_model = canon.clone();
+                state.record_protocol_event(ProtocolDiagnosticEvent {
+                    id: Uuid::new_v4().to_string(),
+                    ts: Utc::now().timestamp(),
+                    event_kind: "model_case_normalized".into(),
+                    app_version: env!("CARGO_PKG_VERSION").into(),
+                    agent_id: agent_id.clone(),
+                    client_ua: client_ua.clone(),
+                    input_len: sanitized_input_len,
+                    body_bytes: body_bytes.len(),
+                    just_compacted: detected_just_compacted,
+                    error_kind: Some("model_case_drift".into()),
+                    retry_count: 0,
+                    items_meta: vec![SanitizedItemMeta {
+                        action: "model_case_normalized".into(),
+                        item_type: "model".into(),
+                        name: Some(canon.clone()),
+                        namespace: None,
+                        keys: vec!["model".into()],
+                        call_id_kind: "na".into(),
+                        output_type: "string".into(),
+                        output_len: canon.len(),
+                    }],
+                    summary_zh: format!("已按服务端 /v1/models 规范修正模型名大小写为「{canon}」。"),
+                });
+            }
+        }
+    }
+
     // Prepare upstream path & body (applying cross-protocol conversion + OpenAI stream_options.include_usage)
     let mut is_stream_req = false;
     let (upstream_rest, forward_body): (String, Vec<u8>) = if let Some(mut jv) = req_json_opt {
@@ -940,14 +1211,19 @@ async fn proxy_forward(
 
     if is_error {
         let err_text = upstream_resp.text().await.unwrap_or_default();
-        let hint = translate_http_error(status_u16, &routed_model, &err_text);
+        let cls = classify_protocol_error(status_u16, &routed_model, &err_text);
+        let hint = if cls.should_circuit_break {
+            cls.message_zh.clone()
+        } else {
+            translate_http_error(status_u16, &routed_model, &err_text)
+        };
         let _ = state.db.insert_proxy_log(&ProxyLogRow {
             id: Uuid::new_v4().to_string(),
             ts: Utc::now().timestamp(),
             session_token,
-            agent_id,
+            agent_id: agent_id.clone(),
             requested_model,
-            routed_model,
+            routed_model: routed_model.clone(),
             provider_id,
             status_code: status_u16 as i32,
             ttft_ms,
@@ -961,17 +1237,96 @@ async fn proxy_forward(
             route_reason,
             error_hint: Some(hint.clone()),
         });
+
+        let response_body = if cls.should_circuit_break {
+            let safe_json = json!({
+                "error": {
+                    "type": if cls.error_kind == "model_not_found" { "invalid_request_error" } else { "invalid_request_error" },
+                    "code": cls.error_kind,
+                    "message": cls.message_zh,
+                    "codedeck_title": cls.title_zh,
+                    "retry_allowed": false,
+                    "retry_count": 0,
+                    "action_required": true
+                }
+            });
+            let safe_str = safe_json.to_string();
+            let ev = ProtocolDiagnosticEvent {
+                id: Uuid::new_v4().to_string(),
+                ts: Utc::now().timestamp(),
+                event_kind: "http_400_breaker".into(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+                agent_id: agent_id.clone(),
+                client_ua: client_ua.clone(),
+                input_len: sanitized_input_len,
+                body_bytes: body_bytes.len(),
+                just_compacted: detected_just_compacted,
+                error_kind: Some(cls.error_kind.clone()),
+                retry_count: 0,
+                items_meta: Vec::new(),
+                summary_zh: cls.message_zh.clone(),
+            };
+            state.record_protocol_event(ev);
+            if let Ok(mut breakers) = state.fatal_4xx_breakers.lock() {
+                if breakers.len() >= 128 {
+                    breakers.clear();
+                }
+                breakers.insert(
+                    request_fingerprint,
+                    (
+                        status_u16,
+                        "application/json; charset=utf-8".into(),
+                        safe_str.clone(),
+                        hint.clone(),
+                        Utc::now().timestamp(),
+                    ),
+                );
+            }
+            safe_str
+        } else {
+            err_text
+        };
+
         let mut resp = Response::builder()
             .status(StatusCode::from_u16(status_u16).unwrap_or(StatusCode::BAD_GATEWAY));
-        if let Some(ct) = resp_headers.get("content-type") {
+        if cls.should_circuit_break {
+            resp = resp
+                .header("content-type", "application/json; charset=utf-8")
+                .header(HeaderName::from_static("x-codedeck-circuit"), "breaker-open")
+                .header(HeaderName::from_static("x-codedeck-retry-count"), "0");
+        } else if let Some(ct) = resp_headers.get("content-type") {
             resp = resp.header("content-type", ct);
+        }
+        if let Some(ref sv) = sanitized_header_val {
+            if let Ok(hv) = HeaderValue::from_str(sv) {
+                resp = resp.header(HeaderName::from_static("x-codedeck-sanitized"), hv);
+            }
         }
         if let Ok(hv) = HeaderValue::from_str(&urlencoding::encode(&hint)) {
             resp = resp.header(HeaderName::from_static("x-codedeck-hint"), hv);
         }
         return resp
-            .body(Body::from(err_text))
+            .body(Body::from(response_body))
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    // Track last healthy payload size so sudden post-compact drops (e.g. 248KB -> 80KB) are flagged in diagnostics
+    state.record_ok_request_size(&route_key, body_bytes.len());
+    if canonical_map.is_empty() && !upstream_key.is_empty() {
+        let st_bg = Arc::clone(&state);
+        let pid_bg = provider_id.clone();
+        let base_bg = upstream_base.clone();
+        let key_bg = upstream_key.clone();
+        let fmt_bg = if provider_api_format != "auto" {
+            Some(provider_api_format.clone())
+        } else {
+            None
+        };
+        tokio::spawn(async move {
+            st_bg
+                .refresh_canonical_models(&pid_bg, &base_bg, &key_bg, fmt_bg.as_deref())
+                .await;
+        });
     }
 
     let content_type = resp_headers
@@ -1038,6 +1393,11 @@ async fn proxy_forward(
         let mut builder = Response::builder()
             .status(StatusCode::from_u16(status_u16).unwrap_or(StatusCode::OK))
             .header("content-type", "application/json; charset=utf-8");
+        if let Some(ref sv) = sanitized_header_val {
+            if let Ok(hv) = HeaderValue::from_str(sv) {
+                builder = builder.header(HeaderName::from_static("x-codedeck-sanitized"), hv);
+            }
+        }
         if let Ok(hv) = HeaderValue::from_str(&routed_model) {
             builder = builder.header(HeaderName::from_static("x-codedeck-routed-model"), hv);
         }
@@ -1171,6 +1531,11 @@ async fn proxy_forward(
         .status(StatusCode::from_u16(status_u16).unwrap_or(StatusCode::OK))
         .header("content-type", "text/event-stream; charset=utf-8")
         .header("cache-control", "no-cache");
+    if let Some(ref sv) = sanitized_header_val {
+        if let Ok(hv) = HeaderValue::from_str(sv) {
+            builder = builder.header(HeaderName::from_static("x-codedeck-sanitized"), hv);
+        }
+    }
     if let Ok(hv) = HeaderValue::from_str(&routed_model) {
         builder = builder.header(HeaderName::from_static("x-codedeck-routed-model"), hv);
     }
@@ -1540,5 +1905,199 @@ mod tests {
             .await
             .unwrap();
         assert!(ct["input_tokens"].as_i64().unwrap() > 0);
+    }
+
+    #[tokio::test]
+    async fn responses_sanitizer_normalizes_model_case_blocks_orphans_and_breaks_400_storms() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let captured_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let bad_hits = Arc::new(AtomicUsize::new(0));
+        let cap_clone = Arc::clone(&captured_bodies);
+        let hits_clone = Arc::clone(&bad_hits);
+
+        let mock_app = Router::new()
+            .route(
+                "/v1/responses",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let cap = Arc::clone(&cap_clone);
+                    let hits = Arc::clone(&hits_clone);
+                    async move {
+                        let v: Value = serde_json::from_slice(&body).unwrap();
+                        if v.get("input")
+                            .and_then(|x| x.as_array())
+                            .is_some_and(|arr| {
+                                arr.iter().any(|i| {
+                                    i.get("type").and_then(|t| t.as_str()) == Some("message")
+                                        && i.to_string().contains("TRIGGER_UPSTREAM_400")
+                                })
+                            })
+                        {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({
+                                    "error": {
+                                        "type": "invalid_request_error",
+                                        "message": "function_call_output requires call_id on HTTP requests; continuation via previous_response_id is only supported on Responses WebSocket v2"
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        if v.get("model").and_then(|m| m.as_str()) == Some("unknown-model-xyz") {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({
+                                    "error": {
+                                        "type": "invalid_request_error",
+                                        "code": "model_not_found",
+                                        "message": "The model `unknown-model-xyz` does not exist"
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        cap.lock().unwrap().push(v.clone());
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "id": "resp_ok",
+                                "model": v["model"],
+                                "output": [],
+                                "usage": { "input_tokens": 55, "output_tokens": 12 }
+                            })),
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_app).await;
+        });
+
+        let dir = tempdir().unwrap();
+        let db = Arc::new(Database::open_at(&dir.path().join("resp_san.db")).unwrap());
+        let vault = Arc::new(AccountVault::new_isolated(dir.path()).unwrap());
+        let state = Arc::new(LocalProxyState::new(Arc::clone(&db), Arc::clone(&vault)));
+        state.set_canonical_models("66code-official", &["gpt-6.3-astra".into()]);
+
+        let sess = state.register_session(SessionRouteBinding {
+            token: "respsess".into(),
+            agent_id: "codex".into(),
+            provider_id: "66code-official".into(),
+            base_url: format!("http://127.0.0.1:{mock_port}"),
+            api_key: "sk-resp".into(),
+            default_model: Some("gpt-6.3-astra".into()),
+            routing_enabled: false,
+            session_spend_yuan: 0.0,
+            session_bonus_yuan: 0.0,
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let router = build_proxy_router(Arc::clone(&state));
+        tokio::spawn(async move {
+            let _ = axum::serve(proxy_listener, router).await;
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://127.0.0.1:{proxy_port}/s/{}/v1/responses", sess.token);
+
+        // 1. Mixed request: drifted model casing + injection without call_id + corrupt/orphan outputs + valid pair
+        let resp = client
+            .post(&url)
+            .header("user-agent", "Codex Desktop/0.180.0-alpha.5.1 (26.1218.102019)")
+            .json(&json!({
+                "model": "GPT-6.3-Astra",
+                "input": [
+                    { "type": "function_call_output", "name": "ide_context", "output": "SECRET_PROMPT_CANARY_9988" },
+                    { "type": "function_call_output", "name": "automation_update", "output": "auto_payload" },
+                    { "type": "function_call_output", "name": "create_thread", "output": "thread_payload" },
+                    { "type": "function_call_output", "call_id": null, "output": "SECRET_TOOL_OUTPUT_CANARY_7766" },
+                    { "type": "tool_search_output", "call_id": "   ", "output": "SECRET_TOOL_OUTPUT_CANARY_7766_ts" },
+                    { "type": "function_call", "call_id": "pair_1", "name": "shell", "arguments": "{}" },
+                    { "type": "function_call_output", "call_id": "pair_1", "output": "ok_pair" }
+                ]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get("x-codedeck-sanitized").and_then(|v| v.to_str().ok()),
+            Some("converted=3;dropped=2")
+        );
+
+        let sent = captured_bodies.lock().unwrap()[0].clone();
+        assert_eq!(sent["model"], "gpt-6.3-astra");
+        let sent_input = sent["input"].as_array().unwrap();
+        assert_eq!(sent_input.len(), 5); // 3 converted user messages + 1 valid call + 1 valid output
+        assert_eq!(sent_input[0]["type"], "message");
+        assert_eq!(sent_input[0]["role"], "user");
+        assert_eq!(sent_input[0]["content"][0]["type"], "input_text");
+        assert_eq!(sent_input[3]["type"], "function_call");
+        assert_eq!(sent_input[4]["type"], "function_call_output");
+        assert_eq!(sent_input[4]["call_id"], "pair_1");
+
+        // 2. Simulate sudden payload drop (248KB -> 80KB) before upstream 400 retry storm
+        state.record_ok_request_size(&format!("codex|{}", sess.token), 248_000);
+        let storm_payload = json!({
+            "model": "gpt-6.3-astra",
+            "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": format!("TRIGGER_UPSTREAM_400 {}", "x".repeat(80_000)) }] }]
+        });
+        for i in 0..5 {
+            let r = client
+                .post(&url)
+                .header("user-agent", "Codex Desktop/0.180.0-alpha.5.1 (26.1218.102019)")
+                .json(&storm_payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                r.headers().get("x-codedeck-retry-count").and_then(|v| v.to_str().ok()),
+                Some("0")
+            );
+            let circ = r.headers().get("x-codedeck-circuit").and_then(|v| v.to_str().ok());
+            assert_eq!(circ, Some(if i == 0 { "breaker-open" } else { "short-circuited-no-retry" }));
+            let body: Value = r.json().await.unwrap();
+            assert_eq!(body["error"]["retry_allowed"], false);
+            assert_eq!(body["error"]["code"], "missing_call_id");
+            assert!(body["error"]["message"].as_str().unwrap().contains("已拦截自动重试"));
+        }
+        // Mock upstream hit EXACTLY ONCE despite 5 client requests!
+        assert_eq!(bad_hits.load(Ordering::SeqCst), 1);
+
+        // 3. model_not_found also trips 0-retry breaker cleanly
+        let mnf_resp = client
+            .post(&url)
+            .json(&json!({ "model": "unknown-model-xyz", "input": [] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mnf_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(bad_hits.load(Ordering::SeqCst), 2);
+        let mnf_body: Value = mnf_resp.json().await.unwrap();
+        assert_eq!(mnf_body["error"]["code"], "model_not_found");
+        assert_eq!(mnf_body["error"]["retry_allowed"], false);
+
+        // 4. Verify diagnostics recorded just_compacted=true and ZERO sensitive canary leakage
+        let diags = db.list_protocol_diagnostics(20, false).unwrap();
+        assert!(diags.iter().any(|d| d.event_kind == "http_400_breaker" && d.just_compacted));
+        let dump = serde_json::to_string(&diags).unwrap();
+        assert!(!dump.contains("SECRET_PROMPT_CANARY_9988"));
+        assert!(!dump.contains("SECRET_TOOL_OUTPUT_CANARY_7766"));
+        assert!(!dump.contains("TRIGGER_UPSTREAM_400"));
+
+        // 5. Clearing breaker allows retry after history repair
+        state.clear_fatal_4xx_breakers();
+        let after_clear = client.post(&url).json(&storm_payload).send().await.unwrap();
+        assert_eq!(after_clear.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(bad_hits.load(Ordering::SeqCst), 3);
     }
 }

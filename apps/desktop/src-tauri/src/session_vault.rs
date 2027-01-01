@@ -127,6 +127,37 @@ pub fn scan_and_archive_local_sessions(db: &Database) -> Result<ScanSessionsResu
         if count > 0 {
             agents_found.push("codex".into());
         }
+        // Post-scan integrity invariant check: record strictly redacted metadata if any Codex JSONL has orphan outputs
+        let integrity_issues = crate::responses_sanitizer::scan_codex_sessions_integrity_at(&codex_root);
+        if !integrity_issues.is_empty() {
+            let total_inj: usize = integrity_issues.iter().map(|f| f.injection_without_call_id).sum();
+            let total_orph: usize = integrity_issues.iter().map(|f| f.orphan_or_invalid_outputs).sum();
+            let sample_meta: Vec<_> = integrity_issues
+                .iter()
+                .flat_map(|f| f.items_meta.iter().cloned())
+                .take(20)
+                .collect();
+            let _ = db.insert_protocol_diagnostic(&crate::responses_sanitizer::ProtocolDiagnosticEvent {
+                id: Uuid::new_v4().to_string(),
+                ts: Utc::now().timestamp(),
+                event_kind: "snapshot_repair".into(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+                agent_id: "codex".into(),
+                client_ua: "local-session-scan".into(),
+                input_len: total_inj + total_orph,
+                body_bytes: 0,
+                just_compacted: false,
+                error_kind: Some("missing_call_id".into()),
+                retry_count: 0,
+                items_meta: sample_meta,
+                summary_zh: format!(
+                    "本地 Codex 会话巡检发现 {} 个文件包含异常工具输出（上下文注入缺 call_id {} 项、孤儿/无效输出 {} 项），建议确认后一键清理。",
+                    integrity_issues.len(),
+                    total_inj,
+                    total_orph
+                ),
+            });
+        }
     }
 
     // 3. OpenCode SQLite (~/.local/share/opencode/opencode.db) — imports real messages & parts!
