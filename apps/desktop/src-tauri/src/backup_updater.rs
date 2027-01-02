@@ -574,20 +574,25 @@ pub(crate) fn parse_official_manifest(current_version: &str, body: &Value) -> Op
 pub async fn check_app_update(http: &reqwest::Client) -> Result<AppUpdateInfo, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
 
-    // 1. Primary: fast 66code official CDN manifest with cache-busting query param so CDN never serves stale version!
-    let bust_url = format!("{OFFICIAL_UPDATE_MANIFEST_URL}?t={}", Utc::now().timestamp());
-    if let Ok(resp) = http
-        .get(&bust_url)
-        .header("User-Agent", CODEDECK_UA)
-        .header("Cache-Control", "no-cache")
-        .timeout(std::time::Duration::from_secs(6))
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(body) = resp.json::<Value>().await {
-                if let Some(info) = parse_official_manifest(&current_version, &body) {
-                    return Ok(info);
+    // 1. Primary: fast 66code official CDN manifest (10s timeout + 1 retry so jitter never falls back to slow GitHub!)
+    for attempt in 0..2 {
+        let bust_url = format!(
+            "{OFFICIAL_UPDATE_MANIFEST_URL}?t={}-{attempt}",
+            Utc::now().timestamp()
+        );
+        if let Ok(resp) = http
+            .get(&bust_url)
+            .header("User-Agent", CODEDECK_UA)
+            .header("Cache-Control", "no-cache")
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    if let Some(info) = parse_official_manifest(&current_version, &body) {
+                        return Ok(info);
+                    }
                 }
             }
         }
@@ -663,6 +668,242 @@ pub async fn check_app_update(http: &reqwest::Client) -> Result<AppUpdateInfo, S
     })
 }
 
+const RANGE_DOWNLOAD_MIN_BYTES: u64 = 1024 * 1024;
+const RANGE_DOWNLOAD_PARTS: u64 = 4;
+const FILE_BUF_CAPACITY: usize = 256 * 1024;
+
+/// Computes inclusive `(start, end)` byte ranges for `parts` parallel HTTP Range downloads.
+pub(crate) fn compute_byte_ranges(total: u64, parts: u64) -> Vec<(u64, u64)> {
+    let n = parts.max(1).min(total.max(1));
+    let chunk = total / n;
+    (0..n)
+        .map(|i| {
+            let start = i * chunk;
+            let end = if i == n - 1 {
+                total - 1
+            } else {
+                (i + 1) * chunk - 1
+            };
+            (start, end)
+        })
+        .collect()
+}
+
+/// Downloads `url` to `dest` using 4-way parallel HTTP Range requests (with 256 KB BufWriter
+/// and per-chunk retry) whenever the server advertises `Accept-Ranges: bytes` and size >= 1 MB;
+/// falls back cleanly to a buffered single stream otherwise.
+pub(crate) async fn download_file_accelerated<F>(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &std::path::Path,
+    mut on_progress: F,
+) -> Result<(u64, u64), String>
+where
+    F: FnMut(u64, u64, u64) + Send,
+{
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    let started = std::time::Instant::now();
+    let probe_head = client
+        .head(url)
+        .header("User-Agent", CODEDECK_UA)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .ok();
+
+    let (head_total, supports_ranges) = match probe_head {
+        Some(r) if r.status().is_success() => {
+            let len = r
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let accept_ranges = r
+                .headers()
+                .get(reqwest::header::ACCEPT_RANGES)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.to_ascii_lowercase().contains("bytes"));
+            (len, accept_ranges)
+        }
+        _ => (0, false),
+    };
+
+    if supports_ranges && head_total >= RANGE_DOWNLOAD_MIN_BYTES {
+        let ranges = compute_byte_ranges(head_total, RANGE_DOWNLOAD_PARTS);
+        let shared_downloaded = Arc::new(AtomicU64::new(0));
+        let mut handles = Vec::with_capacity(ranges.len());
+        let mut part_paths = Vec::with_capacity(ranges.len());
+
+        for (idx, (start, end)) in ranges.into_iter().enumerate() {
+            let part_path = dest.with_extension(format!("part{idx}"));
+            part_paths.push(part_path.clone());
+            let cli = client.clone();
+            let u = url.to_string();
+            let dl_counter = Arc::clone(&shared_downloaded);
+            let expected_len = end - start + 1;
+
+            handles.push(tokio::spawn(async move {
+                let mut last_err = String::new();
+                for attempt in 0..3 {
+                    let mut attempt_added = 0u64;
+                    let res = async {
+                        let resp = cli
+                            .get(&u)
+                            .header("User-Agent", CODEDECK_UA)
+                            .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                            .send()
+                            .await
+                            .map_err(|e| format!("分片 {idx} 请求失败: {e}"))?;
+                        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                            return Err(format!("分片 {idx} 未返回 206 (HTTP {})", resp.status().as_u16()));
+                        }
+                        let raw_file = std::fs::File::create(&part_path)
+                            .map_err(|e| format!("创建分片文件失败: {e}"))?;
+                        let mut writer = std::io::BufWriter::with_capacity(FILE_BUF_CAPACITY, raw_file);
+                        let mut stream = resp.bytes_stream();
+                        while let Some(chunk_res) = stream.next().await {
+                            let chunk = chunk_res.map_err(|e| format!("读取分片 {idx} 失败: {e}"))?;
+                            writer.write_all(&chunk).map_err(|e| e.to_string())?;
+                            let n = chunk.len() as u64;
+                            attempt_added += n;
+                            dl_counter.fetch_add(n, Ordering::Relaxed);
+                        }
+                        writer.flush().map_err(|e| e.to_string())?;
+                        if attempt_added != expected_len {
+                            return Err(format!(
+                                "分片 {idx} 大小不完整 ({attempt_added}/{expected_len})"
+                            ));
+                        }
+                        Ok::<(), String>(())
+                    }
+                    .await;
+
+                    match res {
+                        Ok(()) => return Ok::<(), String>(()),
+                        Err(e) => {
+                            if attempt_added > 0 {
+                                dl_counter.fetch_sub(attempt_added, Ordering::Relaxed);
+                            }
+                            last_err = e;
+                            if attempt < 2 {
+                                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            }
+                        }
+                    }
+                }
+                Err(last_err)
+            }));
+        }
+
+        // Poll progress cleanly while parallel chunks download
+        let mut last_pct = 999u64;
+        let mut last_emit = std::time::Instant::now();
+        loop {
+            let all_done = handles.iter().all(|h| h.is_finished());
+            let cur = shared_downloaded.load(Ordering::Relaxed);
+            let pct = ((cur * 100) / head_total).min(99);
+            if pct != last_pct || last_emit.elapsed().as_millis() >= 250 {
+                last_pct = pct;
+                last_emit = std::time::Instant::now();
+                let secs = started.elapsed().as_secs_f64().max(0.05);
+                let speed = (cur as f64 / secs) as u64;
+                on_progress(cur, head_total, speed);
+            }
+            if all_done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+
+        let mut all_ok = true;
+        for h in handles {
+            match h.await {
+                Ok(Ok(())) => {}
+                _ => {
+                    all_ok = false;
+                }
+            }
+        }
+
+        if all_ok {
+            let tmp_dest = dest.with_extension("download-tmp");
+            let merge_res = (|| -> Result<u64, String> {
+                let out_file =
+                    std::fs::File::create(&tmp_dest).map_err(|e| format!("创建安装文件失败: {e}"))?;
+                let mut writer = std::io::BufWriter::with_capacity(FILE_BUF_CAPACITY, out_file);
+                let mut total_written = 0u64;
+                for pp in &part_paths {
+                    let mut in_file =
+                        std::fs::File::open(pp).map_err(|e| format!("读取分片失败: {e}"))?;
+                    total_written +=
+                        std::io::copy(&mut in_file, &mut writer).map_err(|e| e.to_string())?;
+                }
+                writer.flush().map_err(|e| e.to_string())?;
+                drop(writer);
+                if total_written != head_total {
+                    return Err(format!("合并后文件大小不匹配 ({total_written}/{head_total})"));
+                }
+                let _ = std::fs::remove_file(dest);
+                std::fs::rename(&tmp_dest, dest).map_err(|e| e.to_string())?;
+                Ok(total_written)
+            })();
+            for pp in &part_paths {
+                let _ = std::fs::remove_file(pp);
+            }
+            if let Ok(written) = merge_res {
+                return Ok((written, head_total));
+            }
+            let _ = std::fs::remove_file(&tmp_dest);
+        } else {
+            for pp in &part_paths {
+                let _ = std::fs::remove_file(pp);
+            }
+        }
+    }
+
+    // Fallback: single-stream with 256 KB BufWriter
+    let resp = client
+        .get(url)
+        .header("User-Agent", CODEDECK_UA)
+        .send()
+        .await
+        .map_err(|e| format!("下载更新包失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载返回 HTTP {}", resp.status().as_u16()));
+    }
+    let total = resp.content_length().unwrap_or(head_total);
+    let raw_file = std::fs::File::create(dest).map_err(|e| format!("创建安装文件失败: {e}"))?;
+    let mut writer = std::io::BufWriter::with_capacity(FILE_BUF_CAPACITY, raw_file);
+    let mut stream = resp.bytes_stream();
+    let mut downloaded = 0u64;
+    let mut last_pct = 999u64;
+    let mut last_emit = std::time::Instant::now();
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("读取下载流失败: {e}"))?;
+        writer.write_all(&chunk).map_err(|e| e.to_string())?;
+        downloaded += chunk.len() as u64;
+        let pct = if total > 0 {
+            ((downloaded * 100) / total).min(100)
+        } else {
+            0
+        };
+        if pct != last_pct || last_emit.elapsed().as_millis() >= 250 {
+            last_pct = pct;
+            last_emit = std::time::Instant::now();
+            let secs = started.elapsed().as_secs_f64().max(0.05);
+            let speed = (downloaded as f64 / secs) as u64;
+            on_progress(downloaded, total, speed);
+        }
+    }
+    writer.flush().map_err(|e| e.to_string())?;
+    Ok((downloaded, total))
+}
+
 pub async fn download_and_install_update(
     app: &tauri::AppHandle,
     db: &Database,
@@ -681,44 +922,21 @@ pub async fn download_and_install_update(
 
     let dl_client = crate::system_settings::build_http_client(db, 180)
         .unwrap_or_else(|_| http.clone());
-    let resp = dl_client
-        .get(asset_url)
-        .header("User-Agent", CODEDECK_UA)
-        .send()
-        .await
-        .map_err(|e| format!("下载更新包失败: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("下载返回 HTTP {}", resp.status().as_u16()));
-    }
-    let total = resp.content_length().unwrap_or(0);
-    let mut file = std::fs::File::create(&dest).map_err(|e| format!("创建安装文件失败: {e}"))?;
-    let mut stream = resp.bytes_stream();
-    let mut downloaded = 0u64;
-    let mut last_pct = 999u64;
-
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| format!("读取下载流失败: {e}"))?;
-        std::io::Write::write_all(&mut file, &chunk).map_err(|e| e.to_string())?;
-        downloaded += chunk.len() as u64;
-        let pct = if total > 0 {
-            ((downloaded * 100) / total).min(100)
-        } else {
-            0
-        };
-        if pct != last_pct {
-            last_pct = pct;
-            let _ = app.emit(
-                "updater:progress",
-                json!({
-                    "downloaded": downloaded,
-                    "total": total,
-                    "percent": pct,
-                    "done": false
-                }),
-            );
-        }
-    }
-    drop(file);
+    let app_for_prog = app.clone();
+    let (downloaded, total) = download_file_accelerated(&dl_client, asset_url, &dest, move |cur, tot, speed| {
+        let pct = if tot > 0 { ((cur * 100) / tot).min(100) } else { 0 };
+        let _ = app_for_prog.emit(
+            "updater:progress",
+            json!({
+                "downloaded": cur,
+                "total": tot,
+                "percent": pct,
+                "speedBytesPerSec": speed,
+                "done": false
+            }),
+        );
+    })
+    .await?;
 
     if downloaded < 64 * 1024 || !dest.exists() {
         return Err(format!("下载的安装包不完整（仅 {downloaded} 字节），请重试"));
@@ -903,6 +1121,74 @@ mod tests {
         assert!(is_newer_version("0.1.0", "0.1.1"));
         assert!(!is_newer_version("0.1.0", "v0.1.0"));
         assert!(!is_newer_version("0.2.0", "0.1.9"));
+    }
+
+    #[test]
+    fn range_downloader_splits_and_merges_exact_bytes_in_parallel() {
+        let ranges = compute_byte_ranges(10, 4);
+        assert_eq!(ranges, vec![(0, 1), (2, 3), (4, 5), (6, 9)]);
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            use axum::http::{HeaderMap, HeaderValue, StatusCode};
+            use axum::response::IntoResponse;
+            use std::sync::Arc;
+
+            let payload: Arc<Vec<u8>> =
+                Arc::new((0..(1_500_000usize)).map(|i| (i % 251) as u8).collect());
+            let p_head = Arc::clone(&payload);
+            let p_get = Arc::clone(&payload);
+
+            let app = axum::Router::new().route(
+                "/pkg.exe",
+                axum::routing::head(move || {
+                    let len = p_head.len();
+                    async move {
+                        let mut h = HeaderMap::new();
+                        h.insert("content-length", HeaderValue::from_str(&len.to_string()).unwrap());
+                        h.insert("accept-ranges", HeaderValue::from_static("bytes"));
+                        (StatusCode::OK, h)
+                    }
+                })
+                .get(move |headers: HeaderMap| {
+                    let data = Arc::clone(&p_get);
+                    async move {
+                        if let Some(rng) = headers.get("range").and_then(|v| v.to_str().ok()) {
+                            let spec = rng.trim_start_matches("bytes=");
+                            let (s, e) = spec.split_once('-').unwrap();
+                            let start: usize = s.parse().unwrap();
+                            let end: usize = e.parse().unwrap();
+                            return (StatusCode::PARTIAL_CONTENT, data[start..=end].to_vec())
+                                .into_response();
+                        }
+                        (StatusCode::OK, (*data).clone()).into_response()
+                    }
+                }),
+            );
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("setup.exe");
+            let client = reqwest::Client::new();
+            let mut ticks = 0usize;
+            let (got, total) =
+                download_file_accelerated(&client, &format!("http://127.0.0.1:{port}/pkg.exe"), &dest, |_, _, _| {
+                    ticks += 1;
+                })
+                .await
+                .unwrap();
+
+            assert_eq!(got, payload.len() as u64);
+            assert_eq!(total, payload.len() as u64);
+            assert!(ticks > 0);
+            let actual = std::fs::read(&dest).unwrap();
+            assert_eq!(actual, *payload);
+        });
     }
 
     #[test]

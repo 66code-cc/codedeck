@@ -371,6 +371,25 @@ export const App: React.FC = () => {
     }
   }, [])
 
+  useEffect(() => {
+    let unlisten: (() => void) | null = null
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null
+    void ipc
+      .listenEvent<{ ts: number }>('proxy:usage-updated', () => {
+        if (debounceTimer) clearTimeout(debounceTimer)
+        debounceTimer = setTimeout(() => {
+          void refreshProxy()
+        }, 300)
+      })
+      .then((fn) => {
+        unlisten = fn
+      })
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer)
+      if (unlisten) unlisten()
+    }
+  }, [refreshProxy])
+
   const handleCheckUpdate = useCallback(async () => {
     if (checkingUpdate) return
     setCheckingUpdate(true)
@@ -403,7 +422,7 @@ export const App: React.FC = () => {
       }
     }
     if (!target || !target.hasUpdate) {
-      pushToast(`当前已是最新版本 v${target?.currentVersion || '0.1.20'}`, 'success')
+      pushToast(`当前已是最新版本 v${target?.currentVersion || '0.1.21'}`, 'success')
       return
     }
     if (target.assetUrl && target.assetName) {

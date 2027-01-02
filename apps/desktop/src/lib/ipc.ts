@@ -49,6 +49,7 @@ export const PLAZA_DEFAULT_BASE = 'https://api.66code.cc'
 
 export const AUTH_SNAPSHOT_STORAGE_KEY = 'codedeck.auth.snapshot.v1'
 export const CLOUD_SPEND_STORAGE_KEY = 'codedeck.cloud_today_spend.v1'
+export const CLOUD_USAGE_CACHE_KEY = 'codedeck.cloud_usage_cache.v1'
 
 export interface AuthState {
   loggedIn: boolean
@@ -89,6 +90,7 @@ export function writeLocalAuthSnapshot(st: AuthState): void {
     if (!st.loggedIn) {
       window.localStorage.removeItem(AUTH_SNAPSHOT_STORAGE_KEY)
       window.localStorage.removeItem(CLOUD_SPEND_STORAGE_KEY)
+      window.localStorage.removeItem(CLOUD_USAGE_CACHE_KEY)
       return
     }
     // Strictly non-secret display fields only — never persist tokens or API keys in localStorage
@@ -111,8 +113,56 @@ export function clearLocalAuthSnapshot(): void {
   try {
     window.localStorage.removeItem(AUTH_SNAPSHOT_STORAGE_KEY)
     window.localStorage.removeItem(CLOUD_SPEND_STORAGE_KEY)
+    window.localStorage.removeItem(CLOUD_USAGE_CACHE_KEY)
   } catch {
     // ignore
+  }
+}
+
+interface CloudUsageCacheEntry {
+  ts: number
+  data: CloudUsageBundle
+}
+
+const CLOUD_USAGE_CACHE_MAX_KEYS = 8
+
+export function readCloudUsageCache(key: string): CloudUsageBundle | null {
+  if (typeof window === 'undefined' || !window.localStorage || !key) return null
+  try {
+    const raw = window.localStorage.getItem(CLOUD_USAGE_CACHE_KEY)
+    if (!raw) return null
+    const map = JSON.parse(raw) as Record<string, CloudUsageCacheEntry>
+    const entry = map?.[key]
+    if (!entry || !entry.data || typeof entry.data !== 'object') return null
+    return entry.data
+  } catch {
+    return null
+  }
+}
+
+export function writeCloudUsageCache(key: string, data: CloudUsageBundle): void {
+  if (typeof window === 'undefined' || !window.localStorage || !key) return
+  try {
+    let map: Record<string, CloudUsageCacheEntry> = {}
+    const raw = window.localStorage.getItem(CLOUD_USAGE_CACHE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object') {
+        map = parsed as Record<string, CloudUsageCacheEntry>
+      }
+    }
+    delete map[key]
+    map[key] = { ts: Date.now(), data }
+    const entries = Object.entries(map)
+      .reverse()
+      .sort((a, b) => (b[1]?.ts ?? 0) - (a[1]?.ts ?? 0))
+      .slice(0, CLOUD_USAGE_CACHE_MAX_KEYS)
+      .reverse()
+    const pruned: Record<string, CloudUsageCacheEntry> = {}
+    for (const [k, v] of entries) pruned[k] = v
+    window.localStorage.setItem(CLOUD_USAGE_CACHE_KEY, JSON.stringify(pruned))
+  } catch {
+    // ignore storage quota / privacy mode errors
   }
 }
 
@@ -2440,15 +2490,15 @@ export const ipc = {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('mockUpdate') === '1'
     return {
-      currentVersion: '0.1.20',
-      latestVersion: mockUpgrade ? '0.1.21' : '0.1.20',
+      currentVersion: '0.1.21',
+      latestVersion: mockUpgrade ? '0.1.22' : '0.1.21',
       hasUpdate: mockUpgrade,
       isPrerelease: true,
       releaseUrl: 'https://www.66code.cc/codedeck.html',
-      notes: 'CodeDeck v0.1.21\n• 持续优化应用内一键静默升级体验',
-      assetName: mockUpgrade ? 'CodeDeck_0.1.21_x64-setup.exe' : 'CodeDeck_0.1.20_x64-setup.exe',
+      notes: 'CodeDeck v0.1.22\n• 持续优化应用内一键静默升级体验',
+      assetName: mockUpgrade ? 'CodeDeck_0.1.22_x64-setup.exe' : 'CodeDeck_0.1.21_x64-setup.exe',
       assetUrl: mockUpgrade
-        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.21_x64-setup.exe'
+        ? 'https://www.66code.cc/downloads/codedeck/CodeDeck_0.1.22_x64-setup.exe'
         : null,
       assetSizeBytes: mockUpgrade ? 13_000_000 : 0,
       publishedAt: new Date().toISOString(),

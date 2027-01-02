@@ -19,6 +19,8 @@ import {
 } from 'lucide-react'
 import {
   ipc,
+  readCloudUsageCache,
+  writeCloudUsageCache,
   type AuthState,
   type ChannelHealthSummary,
   type CloudUsageBundle,
@@ -172,9 +174,23 @@ export const RouterPage: React.FC<RouterPageProps> = ({
     return formatLocalDateInput(d)
   })
   const [customEnd, setCustomEnd] = useState(() => formatLocalDateInput(new Date()))
-  const [cloudData, setCloudData] = useState<CloudUsageBundle | null>(null)
+  const cacheKey = `${rangePreset}|${customStart}|${customEnd}`
+  const [cloudData, setCloudData] = useState<CloudUsageBundle | null>(() =>
+    auth?.loggedIn ? readCloudUsageCache(`7d|${(() => { const d = new Date(); d.setDate(d.getDate() - 7); return formatLocalDateInput(d) })()}|${formatLocalDateInput(new Date())}`) : null,
+  )
   const [refreshing, setRefreshing] = useState(false)
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string>('')
+  const localReqIdRef = useRef(0)
+  const cloudReqIdRef = useRef(0)
+  const lastCloudFetchMsRef = useRef(0)
+
+  useEffect(() => {
+    if (!auth?.loggedIn) {
+      setCloudData(null)
+      return
+    }
+    setCloudData(readCloudUsageCache(cacheKey))
+  }, [auth?.loggedIn, cacheKey])
 
   useEffect(() => {
     if (!auth?.loggedIn) {
@@ -230,22 +246,10 @@ export const RouterPage: React.FC<RouterPageProps> = ({
     [rangePreset, customStart, customEnd],
   )
 
-  const loadAll = useCallback(async (silent = false) => {
-    if (!silent) setRefreshing(true)
+  const loadLocal = useCallback(async () => {
+    const reqId = ++localReqIdRef.current
     try {
-      const cloudPromise = auth?.loggedIn
-        ? ipc
-            .get66codeCloudUsage({
-              startDate: timeWindow.startDate,
-              endDate: timeWindow.endDate,
-              granularity: timeWindow.granularity,
-              sinceTs: rangePreset === '24h' ? timeWindow.sinceTs : undefined,
-              untilTs: rangePreset === '24h' ? timeWindow.untilTs : undefined,
-            })
-            .catch(() => null)
-        : Promise.resolve(null)
-
-      const [r, b, l, an, h, diag, cloud] = await Promise.all([
+      const [r, b, l, an, diag] = await Promise.all([
         ipc.listRoutingRules(),
         ipc.getProxyBudget(),
         ipc.listProxyLogs(50, timeWindow.sinceTs, timeWindow.untilTs),
@@ -254,34 +258,112 @@ export const RouterPage: React.FC<RouterPageProps> = ({
           sinceTs: timeWindow.sinceTs,
           untilTs: timeWindow.untilTs,
         }),
-        ipc.get66codeChannelStatus(),
         ipc.listProtocolDiagnostics(20, false).catch(() => []),
-        cloudPromise,
         onRefreshProxy(),
       ])
+      if (reqId !== localReqIdRef.current) return
       setRules(r)
       setBudget(b)
       setLogs(l)
       setAnalytics(an)
-      setHealth(h)
       setDiagnostics(diag)
-      setCloudData(cloud)
-      if (cloud && onSyncCloudTodaySpend) {
-        onSyncCloudTodaySpend(cloud.todaySpendYuan)
-      }
       setLastUpdatedAt(new Date().toLocaleTimeString())
-    } finally {
-      if (!silent) setRefreshing(false)
+    } catch {
+      // keep previous snapshot on transient read errors
     }
-  }, [auth?.loggedIn, timeWindow, rangePreset, onRefreshProxy, onSyncCloudTodaySpend])
+  }, [timeWindow, onRefreshProxy])
+
+  const loadCloud = useCallback(async () => {
+    if (!auth?.loggedIn) return
+    const reqId = ++cloudReqIdRef.current
+    lastCloudFetchMsRef.current = Date.now()
+    try {
+      const cloud = await ipc.get66codeCloudUsage({
+        startDate: timeWindow.startDate,
+        endDate: timeWindow.endDate,
+        granularity: timeWindow.granularity,
+        sinceTs: rangePreset === '24h' ? timeWindow.sinceTs : undefined,
+        untilTs: rangePreset === '24h' ? timeWindow.untilTs : undefined,
+      })
+      if (reqId !== cloudReqIdRef.current) return
+      if (cloud) {
+        setCloudData(cloud)
+        writeCloudUsageCache(cacheKey, cloud)
+        if (onSyncCloudTodaySpend) {
+          onSyncCloudTodaySpend(cloud.todaySpendYuan)
+        }
+        setLastUpdatedAt(new Date().toLocaleTimeString())
+      }
+    } catch {
+      // keep cached/previous cloud data visible on network hiccup
+    }
+  }, [auth?.loggedIn, timeWindow, rangePreset, cacheKey, onSyncCloudTodaySpend])
+
+  const loadHealth = useCallback(async () => {
+    try {
+      const h = await ipc.get66codeChannelStatus()
+      setHealth(h)
+    } catch {
+      // ignore transient connectivity check failures
+    }
+  }, [])
+
+  const loadAll = useCallback(
+    async (silent = false) => {
+      if (!silent) setRefreshing(true)
+      const localP = loadLocal()
+      const cloudP = loadCloud()
+      const healthP = loadHealth()
+      try {
+        await Promise.allSettled([localP, cloudP, healthP])
+      } finally {
+        if (!silent) setRefreshing(false)
+      }
+    },
+    [loadLocal, loadCloud, loadHealth],
+  )
 
   useEffect(() => {
     void loadAll(false)
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
       void loadAll(true)
-    }, 15_000)
-    return () => clearInterval(timer)
-  }, [loadAll])
+    }, 5_000)
+
+    const refreshOnVisible = () => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      void loadLocal()
+      if (Date.now() - lastCloudFetchMsRef.current > 2_000) {
+        void loadCloud()
+      }
+    }
+    window.addEventListener('focus', refreshOnVisible)
+    document.addEventListener('visibilitychange', refreshOnVisible)
+
+    let unlisten: (() => void) | null = null
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null
+    void ipc
+      .listenEvent<{ ts: number }>('proxy:usage-updated', () => {
+        if (debounceTimer) clearTimeout(debounceTimer)
+        debounceTimer = setTimeout(() => {
+          void loadLocal()
+          if (auth?.loggedIn && Date.now() - lastCloudFetchMsRef.current > 3_000) {
+            void loadCloud()
+          }
+        }, 250)
+      })
+      .then((fn) => {
+        unlisten = fn
+      })
+
+    return () => {
+      clearInterval(timer)
+      if (debounceTimer) clearTimeout(debounceTimer)
+      if (unlisten) unlisten()
+      window.removeEventListener('focus', refreshOnVisible)
+      document.removeEventListener('visibilitychange', refreshOnVisible)
+    }
+  }, [loadAll, loadLocal, loadCloud, auth?.loggedIn])
 
   const handleToggleGlobal = async () => {
     if (togglingGlobal) return
@@ -767,7 +849,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
               onClick={() => void loadAll(false)}
               disabled={refreshing}
               className="btn-ghost !h-8 !px-2.5 text-[12px]"
-              title={pick('每 15 秒自动刷新，点击立即拉取最新用量', 'Auto-refreshes every 15s')}
+              title={pick('本地请求结束实时推送 · 每 5 秒自动刷新，点击立即拉取最新用量', 'Real-time local updates · Auto-refreshes every 5s')}
             >
               <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} />
               <span className="font-mono num text-fg-tertiary">

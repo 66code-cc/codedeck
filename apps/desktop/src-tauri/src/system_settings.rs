@@ -169,12 +169,109 @@ pub fn save_preferences(db: &Database, mut prefs: SystemPreferences) -> Result<S
     Ok(prefs)
 }
 
+pub fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains('=') {
+        let mut https_val: Option<&str> = None;
+        let mut http_val: Option<&str> = None;
+        for part in trimmed.split(';') {
+            let p = part.trim();
+            if let Some(v) = p.strip_prefix("https=").or_else(|| p.strip_prefix("HTTPS=")) {
+                let vv = v.trim();
+                if !vv.is_empty() {
+                    https_val = Some(vv);
+                }
+            } else if let Some(v) = p.strip_prefix("http=").or_else(|| p.strip_prefix("HTTP=")) {
+                let vv = v.trim();
+                if !vv.is_empty() {
+                    http_val = Some(vv);
+                }
+            }
+        }
+        let chosen = https_val.or(http_val)?;
+        return Some(normalize_proxy_url(chosen));
+    }
+    Some(normalize_proxy_url(trimmed))
+}
+
+fn normalize_proxy_url(raw: &str) -> String {
+    let t = raw.trim();
+    if t.contains("://") {
+        t.to_string()
+    } else {
+        format!("http://{t}")
+    }
+}
+
+fn has_proxy_env_var() -> bool {
+    ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+        .iter()
+        .any(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+}
+
+/// Detect the OS-level HTTP/HTTPS proxy (e.g. Windows Registry `ProxyEnable=1` + `ProxyServer`),
+/// used only when neither `custom_http_proxy` nor proxy env vars are configured so GUI launches
+/// match browser routing instead of bypassing local proxies to distant edge nodes.
+pub fn detect_os_system_proxy() -> Option<String> {
+    if has_proxy_env_var() {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut c = Command::new("reg.exe");
+        c.args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            "/v",
+            "ProxyEnable",
+        ]);
+        c.creation_flags(CREATE_NO_WINDOW);
+        let enable_out = c.output().ok()?;
+        let enable_txt = String::from_utf8_lossy(&enable_out.stdout);
+        let enabled = enable_txt.contains("0x1");
+        if !enabled {
+            return None;
+        }
+
+        let mut c2 = Command::new("reg.exe");
+        c2.args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            "/v",
+            "ProxyServer",
+        ]);
+        c2.creation_flags(CREATE_NO_WINDOW);
+        let srv_out = c2.output().ok()?;
+        let srv_txt = String::from_utf8_lossy(&srv_out.stdout);
+        for line in srv_txt.lines() {
+            if line.contains("ProxyServer") {
+                if let Some(pos) = line.find("REG_SZ") {
+                    let val = line[pos + "REG_SZ".len()..].trim();
+                    return parse_windows_proxy_server(val);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 pub fn build_http_client(db: &Database, timeout_secs: u64) -> Result<reqwest::Client, String> {
     let prefs = load_preferences(db);
     let mut builder = reqwest::Client::builder()
         .user_agent(crate::account_vault::CODEDECK_UA)
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(8)
+        .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(timeout_secs));
-    if let Some(ref proxy_url) = prefs.custom_http_proxy {
+    let effective_proxy = prefs.custom_http_proxy.or_else(detect_os_system_proxy);
+    if let Some(ref proxy_url) = effective_proxy {
         if let Ok(proxy) = reqwest::Proxy::all(proxy_url) {
             builder = builder.proxy(proxy);
         }
@@ -551,5 +648,22 @@ mod tests {
         assert!(res.removed_files >= 1);
         assert!(res.freed_bytes >= 2048);
         assert!(!upd.join("old-setup.exe").exists());
+    }
+
+    #[test]
+    fn parses_windows_proxy_server_formats() {
+        assert_eq!(
+            parse_windows_proxy_server("127.0.0.1:7890"),
+            Some("http://127.0.0.1:7890".into())
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891"),
+            Some("http://127.0.0.1:7891".into())
+        );
+        assert_eq!(
+            parse_windows_proxy_server("socks5://127.0.0.1:10808"),
+            Some("socks5://127.0.0.1:10808".into())
+        );
+        assert_eq!(parse_windows_proxy_server("   "), None);
     }
 }

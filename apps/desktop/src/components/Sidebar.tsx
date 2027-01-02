@@ -92,7 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenFeedback,
   onOpenRecharge,
 }) => {
-  const appVer = updateInfo?.currentVersion || '0.1.20'
+  const appVer = updateInfo?.currentVersion || '0.1.21'
   return (
     <aside
       style={{

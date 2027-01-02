@@ -54,9 +54,18 @@ pub struct AccountVault {
 
 impl AccountVault {
     pub fn new() -> Result<Self, String> {
-        let http = Client::builder()
+        let mut builder = Client::builder()
             .user_agent(CODEDECK_UA)
-            .timeout(std::time::Duration::from_secs(90))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(8)
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(90));
+        if let Some(proxy_url) = crate::system_settings::detect_os_system_proxy() {
+            if let Ok(proxy) = reqwest::Proxy::all(&proxy_url) {
+                builder = builder.proxy(proxy);
+            }
+        }
+        let http = builder
             .build()
             .map_err(|e| format!("init http client: {e}"))?;
 

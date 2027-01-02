@@ -4,9 +4,12 @@ import { describe, expect, it } from 'vitest'
 import {
   clearLocalAuthSnapshot,
   ipc,
+  readCloudUsageCache,
   readLocalAuthSnapshot,
   SEEDED_PLAZA_ITEMS,
+  writeCloudUsageCache,
   writeLocalAuthSnapshot,
+  type CloudUsageBundle,
   type ProtocolDiagnosticEvent,
 } from './ipc'
 import { I18nProvider } from './i18n'
@@ -133,6 +136,60 @@ describe('CodeDeck desktop IPC & adapter integration', () => {
       // Ensure clearing removes everything
       clearLocalAuthSnapshot()
       expect(readLocalAuthSnapshot()).toBeNull()
+      expect(store.size).toBe(0)
+    } finally {
+      ;(globalThis as { window?: unknown }).window = origWin
+    }
+  })
+
+  it('caches cloud usage bundles per range key, prunes old entries, and clears on logout', () => {
+    const store = new Map<string, string>()
+    const origWin = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = {
+      location: { search: '' },
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v)
+        },
+        removeItem: (k: string) => {
+          store.delete(k)
+        },
+      },
+    }
+    const makeBundle = (todaySpendYuan: number): CloudUsageBundle => ({
+      todaySpendYuan,
+      todayRequests: 3,
+      todayTokens: 1200,
+      rpm: 1.5,
+      tpm: 600,
+      analytics: {
+        totalRequests: 3,
+        totalInputTokens: 900,
+        totalOutputTokens: 300,
+        totalCacheReadTokens: 0,
+        totalCostYuan: todaySpendYuan,
+        daily: [],
+        byModel: [],
+        byAgent: [],
+      },
+      logs: [],
+    })
+    try {
+      expect(readCloudUsageCache('7d|2026-12-25|2027-01-01')).toBeNull()
+      writeCloudUsageCache('7d|2026-12-25|2027-01-01', makeBundle(1.23))
+      writeCloudUsageCache('30d|2026-12-02|2027-01-01', makeBundle(9.87))
+      expect(readCloudUsageCache('7d|2026-12-25|2027-01-01')?.todaySpendYuan).toBe(1.23)
+      expect(readCloudUsageCache('30d|2026-12-02|2027-01-01')?.todaySpendYuan).toBe(9.87)
+
+      for (let i = 0; i < 10; i++) {
+        writeCloudUsageCache(`custom-${i}`, makeBundle(i))
+      }
+      expect(readCloudUsageCache('custom-9')?.todaySpendYuan).toBe(9)
+      expect(readCloudUsageCache('7d|2026-12-25|2027-01-01')).toBeNull()
+
+      clearLocalAuthSnapshot()
+      expect(readCloudUsageCache('custom-9')).toBeNull()
       expect(store.size).toBe(0)
     } finally {
       ;(globalThis as { window?: unknown }).window = origWin

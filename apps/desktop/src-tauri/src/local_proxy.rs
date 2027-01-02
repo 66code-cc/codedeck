@@ -255,6 +255,17 @@ impl LocalProxyState {
         }
     }
 
+    pub fn emit_usage_updated(&self) {
+        if let Ok(handle_opt) = self.app_handle.lock() {
+            if let Some(ref handle) = *handle_opt {
+                let _ = handle.emit(
+                    "proxy:usage-updated",
+                    json!({ "ts": Utc::now().timestamp() }),
+                );
+            }
+        }
+    }
+
     fn is_just_compacted(&self, route_key: &str, body_bytes: usize, intent: &str) -> bool {
         if intent == "compact" {
             return true;
@@ -1163,6 +1174,7 @@ async fn proxy_forward(
                 route_reason,
                 error_hint: Some(format!("上游网络错误: {e}")),
             });
+            state.emit_usage_updated();
             return (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({ "error": { "message": format!("CodeDeck 上游连接异常: {e}") } })),
@@ -1197,6 +1209,7 @@ async fn proxy_forward(
             route_reason: "local-count-tokens-fallback".into(),
             error_hint: None,
         });
+        state.emit_usage_updated();
         return (StatusCode::OK, Json(json!({ "input_tokens": est_tokens }))).into_response();
     }
 
@@ -1237,6 +1250,7 @@ async fn proxy_forward(
             route_reason,
             error_hint: Some(hint.clone()),
         });
+        state.emit_usage_updated();
 
         let response_body = if cls.should_circuit_break {
             let safe_json = json!({
@@ -1377,6 +1391,7 @@ async fn proxy_forward(
             route_reason,
             error_hint: None,
         });
+        state.emit_usage_updated();
 
         let out_body = match (bridge_mode, parsed) {
             (BridgeMode::AnthropicToOpenAi, Some(v)) => {
@@ -1432,6 +1447,7 @@ async fn proxy_forward(
         route_reason,
         error_hint: None,
     });
+    state.emit_usage_updated();
 
     let usage_acc = Arc::new(Mutex::new(TokenUsage::default()));
     let st_for_cb = Arc::clone(&state);
@@ -1459,6 +1475,7 @@ async fn proxy_forward(
             real_cost,
             started.elapsed().as_millis() as i64,
         );
+        st_for_cb.emit_usage_updated();
     };
 
     let body = match bridge_mode {
